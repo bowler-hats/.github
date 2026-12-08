@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="banner.png" alt="Men in bowler hats looking at an endless picture within a picture" width="100%">
+  <img src="banner.png" alt="Men in bowler hats looking at a painting of a bareheaded man standing among scattered bowler hats" width="100%">
 </p>
 
 Small, open tools, built with care and kept secure.
