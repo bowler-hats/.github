@@ -1,0 +1,5 @@
+.DS_Store
+# Handover tools installed per session from the maintainers' skills (passation.sh --maj-outils), not distributed
+dev/outils/passation.sh
+dev/outils/verifier-memoires.sh
+dev/outils/hooks/
