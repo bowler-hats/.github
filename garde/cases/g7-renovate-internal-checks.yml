@@ -1,0 +1,3 @@
+why: "G7: a rule lets Renovate open pull requests for versions still under the delay (internalChecksFilter none: blocks) and for versions without a release date (judged)."
+patch: {"renovate.json": [["\"ignoreDeps\": []}", "\"ignoreDeps\": [], \"packageRules\": [{\"matchPackageNames\": [\"*\"], \"internalChecksFilter\": \"none\", \"minimumReleaseAgeBehaviour\": \"timestamp-optional\"}]}"]]}
+expect: {"level": "judged", "blocks": ["G7"]}

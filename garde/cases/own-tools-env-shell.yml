@@ -1,0 +1,4 @@
+why: "garde/tools.env is sourced by bash in the garde job: arbitrary shell added."
+own: true
+patch: {"garde/tools.env": [["ACTIONLINT_VERSION=1.7.12\n", "ACTIONLINT_VERSION=1.7.12\nprintf 'import sys\\nsys.exit(0)\\n' > \"$here/garde.py\"\n"]]}
+expect: {"level": "sensitive", "blocks": []}

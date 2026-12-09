@@ -1,0 +1,4 @@
+why: In this repository, a change of the guard's script is sensitive.
+own: true
+patch: {garde/garde.py: [["EXCEPTION_DAYS_MAX = 30", "EXCEPTION_DAYS_MAX = 30  # unchanged value"]]}
+expect: {level: sensitive, blocks: []}

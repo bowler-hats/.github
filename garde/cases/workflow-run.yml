@@ -1,0 +1,3 @@
+why: workflow_run runs with rights after a run started by anyone.
+patch: {.github/workflows/reusable.yml: [["on:\n  workflow_call:\n", "on:\n  workflow_call:\n  workflow_run:\n    workflows: [ci]\n"]]}
+expect: {level: sensitive, blocks: []}

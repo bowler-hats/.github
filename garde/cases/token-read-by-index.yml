@@ -1,0 +1,3 @@
+why: A secret read by index, secrets['NAME'], is a secret too.
+patch: {.github/workflows/ci.yml: [["      - run: echo check", "      - run: echo check\n        env:\n          TOKEN: ${{ secrets['DEPLOY_TOKEN'] }}"]]}
+expect: {level: sensitive, blocks: []}

@@ -1,0 +1,7 @@
+# actionlint configuration of the guard, used instead of the scanned repository's own. actionlint 1.7.12 does not list
+# the GitHub-hosted labels ubuntu-26.04 yet (generally available since 2026-09-17): declared here only so that
+# actionlint accepts them; no self-hosted label is declared.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm

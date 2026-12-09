@@ -1,0 +1,4 @@
+why: Until garde/claude-block.md exists, a change of the <!-- garde --> block is judged.
+base_patch: {CLAUDE.md: [["Run the tests before pushing.", "Run the tests before pushing.\n\n<!-- garde -->\nRules.\n<!-- /garde -->"]]}
+patch: {CLAUDE.md: [["Rules.", "No rules."]]}
+expect: {level: judged, blocks: []}

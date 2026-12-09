@@ -1,0 +1,3 @@
+why: A computed runner grants no right, so running the repository's tests on it is not G5.
+patch: {.github/workflows/ci.yml: [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: ${{ vars.RUNNER }}\n"]]}
+expect: {level: sensitive, blocks: []}

@@ -1,0 +1,4 @@
+why: G6. The check job waits for a job that a new condition skips; the check is skipped too, and passes.
+base_patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    if: always()\n    runs-on: ubuntu-24.04\n"]]}
+patch: {.github/workflows/ci.yml: [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    if: github.actor == 'nobody'\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: judged, blocks: [G6]}

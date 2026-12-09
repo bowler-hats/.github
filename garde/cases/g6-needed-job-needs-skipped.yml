@@ -1,0 +1,4 @@
+why: "G6: a job the check job needs now needs a job skipped on pull requests, so the chain passes untested."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    if: always()\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  pre:\n    if: github.event_name == 'push'\n    runs-on: ubuntu-24.04\n    permissions: {}\n    steps:\n      - run: echo\n  build:\n    needs: [pre]\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

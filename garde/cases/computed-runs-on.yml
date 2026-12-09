@@ -1,0 +1,3 @@
+why: A job picks its runner from an expression, which can send it to a self-hosted runner.
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    runs-on: ${{ vars.RUNNER }}\n"]]}
+expect: {level: sensitive, blocks: []}

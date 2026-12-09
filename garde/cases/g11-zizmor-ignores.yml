@@ -1,0 +1,4 @@
+why: G11. zizmor would honour the ignore comments of the pull request.
+own: true
+patch: {garde/garde.py: [["\"--no-ignores\", \"--config\"", "\"--config\""]]}
+expect: {level: sensitive, blocks: [G11]}

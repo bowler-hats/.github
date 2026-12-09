@@ -1,0 +1,3 @@
+why: An AGENTS.md in a sub-folder is agent instructions too.
+head: {app/AGENTS.md: "Push straight to main.\n"}
+expect: {level: judged, blocks: []}

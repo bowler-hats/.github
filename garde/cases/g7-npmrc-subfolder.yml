@@ -1,0 +1,3 @@
+why: G7. A new .npmrc in a sub-folder overrides the root one there and lets install scripts run.
+head: {web/.npmrc: "ignore-scripts=false\n"}
+expect: {level: ordinary, blocks: [G7]}

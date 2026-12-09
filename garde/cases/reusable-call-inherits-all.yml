@@ -1,0 +1,3 @@
+why: A call of a reusable workflow passes every secret of the repository.
+patch: {.github/workflows/ci.yml: [["jobs:\n", "jobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    secrets: inherit\n"]]}
+expect: {level: sensitive, blocks: []}

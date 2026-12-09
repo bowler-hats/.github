@@ -3,3 +3,4 @@
 dev/outils/passation.sh
 dev/outils/verifier-memoires.sh
 dev/outils/hooks/
+__pycache__/

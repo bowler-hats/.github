@@ -1,0 +1,3 @@
+why: A risky trigger runs with the base's rights on a change from anyone.
+patch: {.github/workflows/ci.yml: [["on:\n  pull_request:\n", "on:\n  pull_request_target:\n  pull_request:\n"]]}
+expect: {level: sensitive, blocks: []}

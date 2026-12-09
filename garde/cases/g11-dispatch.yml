@@ -1,0 +1,4 @@
+why: G11. A manual trigger would start the guard outside a pull request.
+own: true
+patch: {.github/workflows/garde.yml: [["  merge_group:\n    branches: [ruleset-only]\n", "  merge_group:\n    branches: [ruleset-only]\n  workflow_dispatch:\n"]]}
+expect: {level: sensitive, blocks: [G11]}

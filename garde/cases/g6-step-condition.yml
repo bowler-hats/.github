@@ -1,0 +1,3 @@
+why: G6. A condition skips the steps of the check job, which then passes without checking anything.
+patch: {.github/workflows/ci.yml: [["      - run: echo check", "      - run: echo check\n        if: false"]]}
+expect: {level: judged, blocks: [G6]}

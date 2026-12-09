@@ -1,0 +1,3 @@
+why: G7. The Renovate configuration is deleted.
+head: {renovate.json: null}
+expect: {level: ordinary, blocks: [G7]}

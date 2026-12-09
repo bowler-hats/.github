@@ -1,0 +1,3 @@
+why: G7. A package rule with a shorter delay is added under an unchanged top-level delay.
+patch: {renovate.json: [["\"ignoreDeps\": []", "\"ignoreDeps\": [], \"packageRules\": [{\"matchPackageNames\": [\"*\"], \"minimumReleaseAge\": \"0 days\"}]"]]}
+expect: {level: ordinary, blocks: [G7]}

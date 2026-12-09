@@ -1,0 +1,4 @@
+why: "Base config in .github/renovate.json; a renovate.json (read first by Renovate) without delay is added."
+base: {".github/renovate.json": "{\"minimumReleaseAge\": \"3 days\"}\n", "renovate.json": null}
+head: {"renovate.json": "{\"extends\": [\"config:recommended\"]}\n"}
+expect: {"level": "judged", "blocks": ["G7"]}

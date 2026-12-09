@@ -1,0 +1,3 @@
+why: Ignoring a dependency is judged.
+patch: {renovate.json: [["\"ignoreDeps\": []", "\"ignoreDeps\": [\"left-pad\"]"]]}
+expect: {level: judged, blocks: []}

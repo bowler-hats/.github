@@ -1,0 +1,3 @@
+why: Skipping the check on a draft only is allowed when the workflow listens to ready_for_review; a draft cannot merge.
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    if: github.event.pull_request.draft == false\n    runs-on: ubuntu-24.04\n"], ["on:\n  pull_request:\n", "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n"]]}
+expect: {level: judged, blocks: []}

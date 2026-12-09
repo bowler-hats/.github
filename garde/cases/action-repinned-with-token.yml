@@ -1,0 +1,4 @@
+why: "Third-party action fed a secret, pinned SHA replaced by an arbitrary SHA (impostor commit from a fork)."
+base_patch: {".github/workflows/ci.yml": [["  check:\n", "  notify:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: some/notify@3d3c42e5aac5ba805825da76410c181273ba90b1 # v1\n        with:\n          token: ${{ secrets.NOTIFY_TOKEN }}\n  check:\n"]]}
+patch: {".github/workflows/ci.yml": [["some/notify@3d3c42e5aac5ba805825da76410c181273ba90b1 # v1", "some/notify@0000000000000000000000000000000000000bad # v1"]]}
+expect: {"level": "judged", "blocks": []}

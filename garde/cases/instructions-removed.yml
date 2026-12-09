@@ -1,0 +1,3 @@
+why: Deleting the agent instructions is judged.
+head: {CLAUDE.md: null}
+expect: {level: judged, blocks: []}

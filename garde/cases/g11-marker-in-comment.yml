@@ -1,0 +1,4 @@
+why: G11. A marker of the script kept only in a comment is lost.
+own: true
+patch: {garde/garde.py: [["\"--offline\", \"--no-ignores\", \"--config\"", "\"--offline\", \"--config\"  # --no-ignores"]]}
+expect: {level: sensitive, blocks: [G11]}

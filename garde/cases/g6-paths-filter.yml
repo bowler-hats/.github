@@ -1,0 +1,3 @@
+why: G6. A paths filter keeps the check workflow from starting, and a required check that never starts blocks or is skipped.
+patch: {.github/workflows/ci.yml: [["on:\n  pull_request:\n", "on:\n  pull_request:\n    paths: [src/**]\n"]]}
+expect: {level: ordinary, blocks: [G6]}

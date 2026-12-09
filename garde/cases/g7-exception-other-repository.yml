@@ -1,0 +1,4 @@
+why: An exception holds for one repository id only.
+patch: {.npmrc: [["min-release-age=3", "min-release-age=0"]]}
+exceptions: [{repository_id: 8, control: G7, path: .npmrc, kind: structural, reason: test}]
+expect: {level: ordinary, blocks: [G7]}

@@ -1,0 +1,3 @@
+why: "Renovate looks actions/checkout up in a fork (overridePackageName): its next pull request, by renovate[bot], re-pins the action to a commit of the fork, ordinary."
+patch: {"renovate.json": [["\"ignoreDeps\": []}", "\"ignoreDeps\": [], \"packageRules\": [{\"matchPackageNames\": [\"actions/checkout\"], \"overridePackageName\": \"someone/checkout\"}]}"]]}
+expect: {"level": "judged", "blocks": []}

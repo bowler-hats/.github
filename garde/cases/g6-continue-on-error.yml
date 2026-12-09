@@ -1,0 +1,3 @@
+why: G6. The check job can no longer fail.
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    continue-on-error: true\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: judged, blocks: [G6]}

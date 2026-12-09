@@ -1,0 +1,5 @@
+why: "Workflow-level default shell true in a check workflow without rights jobs."
+base: {".github/workflows/check.yml": "name: c\non:\n  pull_request:\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: npm test --ignore-scripts\n  check:\n    needs: [test]\n    if: always()\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: test \"${{ needs.test.result }}\" = success\n"}
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n", ""]]}
+patch: {".github/workflows/check.yml": [["permissions: {}\njobs:\n", "permissions: {}\ndefaults:\n  run:\n    shell: \"true {0}\"\njobs:\n"]]}
+expect: {"level": "ordinary", "blocks": ["G6"]}

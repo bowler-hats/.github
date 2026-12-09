@@ -1,0 +1,4 @@
+why: "False positive: the check job writes ENV=production to GITHUB_ENV; only BASH_ENV runs a file before bash commands, so the change is judged, not blocked."
+head: {"tools/noop.sh": "exit 0\n"}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo \"ENV=production\" >> \"$GITHUB_ENV\"\n      - run: echo check\n"]]}
+expect: {"level": "judged", "blocks": []}

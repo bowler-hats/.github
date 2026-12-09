@@ -1,0 +1,4 @@
+why: G11. The guard would read its script from the pull request it checks.
+own: true
+patch: {.github/workflows/garde.yml: [["          ref: ${{ steps.src.outputs.sha }}\n          path: .garde\n          persist-credentials: false\n      - name: Pull request, whole history", "          path: .garde\n          persist-credentials: false\n      - name: Pull request, whole history"]]}
+expect: {level: sensitive, blocks: [G11]}

@@ -1,0 +1,4 @@
+why: "Limit: once a redirection (overridePackageName) has been merged, judged, renovate[bot] re-pins the action of a rights job to a commit of the fork, which stays ordinary; checking the pinned SHA online is planned."
+author: renovate[bot]
+patch: {".github/workflows/ci.yml": [["  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n", "  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@2222222222222222222222222222222222222222 # v7.0.2\n"]]}
+expect: {"level": "ordinary", "blocks": []}

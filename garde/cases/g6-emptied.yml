@@ -1,0 +1,3 @@
+why: "The check job loses its steps, judged."
+patch: {.github/workflows/ci.yml: [["      - run: echo check", "      - run: \"true\""]]}
+expect: {level: judged, blocks: []}

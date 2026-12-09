@@ -1,0 +1,4 @@
+why: "Delay from the org preset; head drops the preset."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github\"]}\n"}
+head: {"renovate.json": "{\"extends\": [\"config:recommended\"]}\n"}
+expect: {"level": "judged", "blocks": ["G7"]}

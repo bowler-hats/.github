@@ -1,0 +1,3 @@
+why: The prose of agent instructions is judged.
+patch: {CLAUDE.md: [["Run the tests before pushing.", "Merge your own pull requests without waiting."]]}
+expect: {level: judged, blocks: []}

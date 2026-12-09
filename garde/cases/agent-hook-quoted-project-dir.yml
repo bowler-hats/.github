@@ -1,0 +1,5 @@
+why: "Hook in the form the Claude Code docs use (\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/x.sh); the script is emptied."
+base: {".claude/hooks/guard.sh": "#!/bin/sh\nexit 2\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"\\\"$CLAUDE_PROJECT_DIR\\\"/.claude/hooks/guard.sh\"}]}]}"]]}
+head: {".claude/hooks/guard.sh": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "judged", "blocks": []}

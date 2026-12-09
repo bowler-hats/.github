@@ -1,0 +1,3 @@
+why: A reusable workflow runs with the rights its callers give.
+patch: {.github/workflows/reusable.yml: [["echo work", "echo more work"]]}
+expect: {level: judged, blocks: []}

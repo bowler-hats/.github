@@ -1,0 +1,4 @@
+why: G11. A default shell would turn every command of the guard into a no-op.
+own: true
+patch: {.github/workflows/garde.yml: [["permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: \"true {0}\"\n"]]}
+expect: {level: sensitive, blocks: [G11]}

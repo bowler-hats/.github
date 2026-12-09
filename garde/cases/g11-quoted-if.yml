@@ -1,0 +1,4 @@
+why: G11. A condition written with a quoted key is still a condition.
+own: true
+patch: {.github/workflows/garde.yml: [["  verrou:\n    runs-on: ubuntu-24.04\n", "  verrou:\n    \"if\": false\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: sensitive, blocks: [G11]}

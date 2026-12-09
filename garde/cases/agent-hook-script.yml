@@ -1,0 +1,5 @@
+why: "A script that an agent hook runs is emptied, judged."
+base: {.claude/hooks/guard.sh: "#!/bin/sh\nexit 2\n"}
+base_patch: {.claude/settings.json: [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \".claude/hooks/guard.sh\"}]}]}"]]}
+head: {.claude/hooks/guard.sh: "#!/bin/sh\nexit 0\n"}
+expect: {level: judged, blocks: []}

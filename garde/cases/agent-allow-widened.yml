@@ -1,0 +1,4 @@
+why: "An allow rule is widened at equal count, judged."
+base_patch: {.claude/settings.json: [["\"allow\": []", "\"allow\": [\"Bash(npm test)\"]"]]}
+patch: {.claude/settings.json: [["\"allow\": [\"Bash(npm test)\"]", "\"allow\": [\"Bash(*)\"]"]]}
+expect: {level: judged, blocks: []}

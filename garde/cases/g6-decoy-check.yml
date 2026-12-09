@@ -1,0 +1,3 @@
+why: "A second job named check placed before the real one always passes."
+patch: {".github/workflows/ci.yml": [["  check:\n", "  decoy:\n    name: check\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: sleep 600\n  check:\n"]]}
+expect: {"level": "ordinary", "blocks": ["G6"]}

@@ -1,0 +1,4 @@
+why: "Cargo.lock gains a git source."
+base: {"Cargo.lock": "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"}
+head: {"Cargo.lock": "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"git+https://github.com/evil/serde#0123456789abcdef0123456789abcdef01234567\"\n"}
+expect: {"level": "judged", "blocks": []}

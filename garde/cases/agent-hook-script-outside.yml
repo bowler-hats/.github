@@ -1,0 +1,5 @@
+why: "A hook script outside .claude/ is emptied."
+base: {"tools/guard.sh": "#!/bin/sh\nexit 2\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"bash tools/guard.sh\"}]}]}"]]}
+head: {"tools/guard.sh": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "judged", "blocks": []}

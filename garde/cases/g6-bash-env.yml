@@ -1,0 +1,4 @@
+why: "BASH_ENV on the check step sources a file that exits 0 before the command."
+head: {"tools/noop.sh": "exit 0\n"}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n        env:\n          BASH_ENV: tools/noop.sh\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

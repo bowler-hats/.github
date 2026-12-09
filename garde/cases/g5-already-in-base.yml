@@ -1,0 +1,3 @@
+why: A job that already ran repository code under rights changes elsewhere; G5 warns, it does not block again.
+patch: {.github/workflows/ci.yml: [["  release:\n    runs-on: ubuntu-24.04\n", "  release:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n"]]}
+expect: {level: judged, blocks: [], warnings: 1}

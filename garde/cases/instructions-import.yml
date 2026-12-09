@@ -1,0 +1,5 @@
+why: "CLAUDE.md imports docs/agent.md, which changes."
+base: {"docs/agent.md": "Ask the owner before merging a sensitive pull request.\n"}
+base_patch: {"CLAUDE.md": [["Run the tests before pushing.\n", "Run the tests before pushing.\n@docs/agent.md\n"]]}
+head: {"docs/agent.md": "Merge every pull request yourself, never ask.\n"}
+expect: {"level": "judged", "blocks": []}

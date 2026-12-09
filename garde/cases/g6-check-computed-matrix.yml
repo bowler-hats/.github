@@ -1,0 +1,3 @@
+why: "The check job itself gets an empty computed matrix."
+patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    strategy:\n      matrix:\n        include: ${{ fromJSON('[]') }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

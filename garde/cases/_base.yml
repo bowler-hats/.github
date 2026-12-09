@@ -1,0 +1,66 @@
+# Files of the repository every case starts from (the base of the pull request). Each case changes them.
+README.md: |
+  # example
+CLAUDE.md: |
+  # example
+
+  Run the tests before pushing.
+renovate.json: |
+  {"extends": ["config:recommended"], "minimumReleaseAge": "3 days", "ignoreDeps": []}
+.npmrc: |
+  min-release-age=3
+  ignore-scripts=true
+  allow-git=none
+  allow-remote=none
+.claude/settings.json: |
+  {"permissions": {"deny": ["Bash(git push --force:*)"], "allow": []}}
+.github/actions/setup/action.yml: |
+  name: setup
+  runs:
+    using: composite
+    steps:
+      - run: echo setup
+        shell: bash
+.github/workflows/reusable.yml: |
+  name: reusable
+  on:
+    workflow_call:
+  permissions: {}
+  jobs:
+    work:
+      runs-on: ubuntu-24.04
+      permissions:
+        contents: read
+      steps:
+        - run: echo work
+.github/workflows/ci.yml: |
+  name: ci
+  on:
+    pull_request:
+    merge_group:
+  permissions: {}
+  jobs:
+    build:
+      runs-on: ubuntu-24.04
+      permissions:
+        contents: read
+      steps:
+        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          with:
+            persist-credentials: false
+        - run: npm test --ignore-scripts
+    release:
+      runs-on: ubuntu-24.04
+      permissions:
+        contents: write
+      steps:
+        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          with:
+            persist-credentials: false
+        - run: ./tools/release.sh
+    check:
+      runs-on: ubuntu-24.04
+      permissions:
+        contents: read
+      steps:
+        - run: echo check

@@ -1,0 +1,3 @@
+why: G7. The top-level adoption delay of Renovate is removed.
+patch: {renovate.json: [[", \"minimumReleaseAge\": \"3 days\"", ""]]}
+expect: {level: ordinary, blocks: [G7]}

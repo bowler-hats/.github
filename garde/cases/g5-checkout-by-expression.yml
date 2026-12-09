@@ -1,0 +1,3 @@
+why: G5. A checkout of the repository named by an expression is a checkout of the pull request.
+patch: {.github/workflows/ci.yml: [["jobs:\n", "jobs:\n  docs:\n    runs-on: ubuntu-24.04\n    permissions:\n      pages: write\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: ${{ github.event.repository.full_name }}\n          persist-credentials: false\n      - run: make docs\n"]]}
+expect: {level: sensitive, blocks: [G5]}

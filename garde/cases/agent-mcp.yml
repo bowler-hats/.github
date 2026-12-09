@@ -1,0 +1,3 @@
+why: "An MCP server configuration for agents is added, judged."
+head: {.mcp.json: "{\"mcpServers\": {\"x\": {\"command\": \"npx\", \"args\": [\"some-server\"]}}}\n"}
+expect: {level: judged, blocks: []}
