@@ -1,0 +1,189 @@
+# Versions of the organization (rule 7): the number is computed by changie from one fragment per pull request and
+# written in the pull request before it merges (tools/pret.sh of the starter kit), never typed; after the merge, the CI
+# alone tags it and publishes an immutable GitHub release. Three modes, one job each, each with only its rights:
+#   check    on a pull request: the version it carries was computed by changie on the base (release/version-check.sh);
+#            on a merge queue or a push to the default branch, where a squash leaves no release commit, the version
+#            the head opens on is above the base's, its notes are there and no fragment is left; read-only;
+#   plan     on a push to the default branch: the version to publish, if it has no tag yet (outputs `version`, `new`),
+#            for a repository that builds an image first (image.yml) and attaches its files; read-only;
+#   release  on a push to the default branch: tags the version and publishes its release, with the files of the
+#            artifact `assets` (uploaded earlier in the same run), scanned by gitleaks, attached before it is published;
+#            reports a release GitHub did not make immutable; contents: write.
+# Scripts and the pinned changie are read from this repository at the commit of this file, never from the calling
+# repository, whose files are read as data (its tools/pret.conf is parsed, never run). No secret.
+name: version
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: check, plan or release
+        type: string
+        required: true
+      assets:
+        description: release mode only, name of an artifact of this run whose files are attached to the release
+        type: string
+        default: ''
+    outputs:
+      version:
+        description: the version CHANGELOG.md opens on (vX.Y.Z), empty when it has none
+        value: ${{ jobs.verify.outputs.version || jobs.plan.outputs.version || jobs.release.outputs.version }}
+      new:
+        description: plan and release modes, true when that version had no tag
+        value: ${{ jobs.plan.outputs.new || jobs.release.outputs.new }}
+      released:
+        description: release mode, true when this run published it
+        value: ${{ jobs.release.outputs.released }}
+permissions: {}
+jobs:
+  verify:
+    # Not named `check`: that name belongs to the job the rulesets require (G6).
+    if: inputs.mode == 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
+          case $EVENT in pull_request | merge_group | push) ;; *) echo "::error::mode check does not run on $EVENT"; exit 1 ;; esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository, whole history (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version computed by changie on the base
+        id: check
+        working-directory: target
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          SQUASHED: ${{ github.event_name != 'pull_request' && '--squashed' || '' }}
+        run: |
+          set -euo pipefail
+          if [[ ! $BASE =~ ^[0-9a-f]{40}$ ]] || [[ $BASE =~ ^0+$ ]]; then echo "no base commit ('$BASE'): nothing to compare"; exit 0; fi
+          export CHANGIE="$GITHUB_WORKSPACE/.common/kit/template/tools/changie.sh"
+          v=$(bash "$GITHUB_WORKSPACE/.common/release/version-check.sh" ${SQUASHED:+"$SQUASHED"} "$BASE" HEAD)
+          [[ $v =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)?$ ]] || { echo "::error::version-check gave '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+  plan:
+    if: inputs.mode == 'plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      new: ${{ steps.plan.outputs.new }}
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
+          [ "$EVENT" = push ] && [ "$REF" = "refs/heads/$DEFAULT" ] || { echo "::error::mode plan runs on a push to the default branch"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository at the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Version to publish
+        id: plan
+        working-directory: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$GITHUB_WORKSPACE/.common/release/version-release.sh" plan
+  release:
+    if: inputs.mode == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: version-release-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # tag and GitHub release
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      new: ${{ steps.release.outputs.new }}
+      released: ${{ steps.release.outputs.released }}
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          ASSETS: ${{ inputs.assets }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
+          [ "$EVENT" = push ] && [ "$REF" = "refs/heads/$DEFAULT" ] || { echo "::error::mode release runs on a push to the default branch"; exit 1; }
+          [[ $ASSETS =~ ^[A-Za-z0-9._-]*$ ]] || { echo "::error::artifact name '$ASSETS' refused"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository at the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Files to attach
+        if: inputs.assets != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.assets }}
+          path: ${{ runner.temp }}/assets
+      - name: Pinned gitleaks, for the files to attach
+        if: inputs.assets != ''
+        run: bash .common/garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
+      - name: Tag and immutable release
+        id: release
+        working-directory: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSETS: ${{ inputs.assets != '' && format('{0}/assets', runner.temp) || '' }}
+          GITLEAKS: ${{ runner.temp }}/garde-tools/gitleaks
+          GITLEAKS_CONFIG: ${{ github.workspace }}/.common/garde/config/gitleaks.toml
+          GITLEAKS_NO_IGNORE: ${{ runner.temp }}/garde-tools/no-ignore
+        run: bash "$GITHUB_WORKSPACE/.common/release/version-release.sh" release "$ASSETS"

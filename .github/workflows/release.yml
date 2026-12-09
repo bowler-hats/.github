@@ -1,0 +1,17 @@
+# Versions of this repository (rule 7), as for every repository of the organization: after a merge to `main`, the
+# version CHANGELOG.md opens on, computed by changie in the pull request, is tagged and published as an immutable
+# GitHub release (.github/workflows/version.yml, mode release, called at this very commit with `$/`). The other
+# repositories call this repository's shared workflows at a commit pinned with its version tag in a comment, which
+# Renovate advances.
+name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  version:
+    uses: $/.github/workflows/version.yml
+    with:
+      mode: release
+    permissions:
+      contents: write # tag and GitHub release

@@ -116,7 +116,24 @@ class CheckJobOfTheKit(unittest.TestCase):
     def test_calls_the_common_check(self):
         text = read(KIT_CHECK)
         self.assertIn("uses: bowler-hats/.github/.github/workflows/common-check.yml@", text)
-        self.assertRegex(text, r"\n  check:\n    needs: \[(common, tests|tests, common)\]\n    if: \$\{\{ always\(\) \}\}\n")
+        self.assertIn("uses: bowler-hats/.github/.github/workflows/version.yml@", text)
+        self.assertIn("    with:\n      mode: check\n", text)
+        self.assertRegex(text, r"\n  check:\n    needs: \[common, version, tests\]\n    if: \$\{\{ always\(\) \}\}\n")
+
+    def test_release_of_the_kit(self):
+        text = read(os.path.join(ROOT, "kit", "template", ".github", "workflows", "release.yml"))
+        self.assertIn("uses: bowler-hats/.github/.github/workflows/version.yml@", text)
+        self.assertIn("    with:\n      mode: release\n    permissions:\n      contents: write", text)
+        self.assertRegex(text, r"(?m)^permissions: \{\}$")
+
+
+class CopiesOfTheKit(unittest.TestCase):
+    """This repository versions itself with the kit's own files: its copies stay equal to the kit's."""
+
+    def test_equal(self):
+        for path in (".changie.yaml", ".changes/header.tpl.md", "tools/changie.sh", "tools/pret.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(read(os.path.join(ROOT, path)), read(os.path.join(ROOT, "kit", "template", path)))
 
 
 if __name__ == "__main__":

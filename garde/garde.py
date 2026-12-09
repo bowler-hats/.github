@@ -472,9 +472,10 @@ def excepted(exceptions, control, **keys):
     return False
 
 
-def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, author=None):
+def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, author=None, private=False):
     """`author`: login of the pull request's author; only Renovate's bumps of pinned actions stay ordinary, since a
-    commit given by anyone else may come from a fork (an impostor commit that GitHub still resolves)."""
+    commit given by anyone else may come from a fork (an impostor commit that GitHub still resolves). `private`: the
+    repository is private (read from the event; public when unknown)."""
     today = today or datetime.date.today()
     a = Analysis()
     a.renovate = author == "renovate[bot]"
@@ -483,6 +484,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     a.warnings += notes
     a.exceptions = exceptions
     a.repo = repo
+    a.private = private is True
     changed = sorted(p for p in base.paths | head.paths if base.read(p) != head.read(p))
     a.changed = changed
 
@@ -565,7 +567,17 @@ def compare_workflows(a, base, head, exceptions):
             bcaps = job_caps(bw, bjob) if isinstance(bjob, dict) else set()
             hcaps = job_caps(hw, hjob)
             new = hcaps - bcaps
-            if new:
+            if new and new <= RUNNER_CAPS and a.private and not set(triggers(hw)) & RISKY_TRIGGERS:
+                # A runner choice grants no right (rule 3): in a private repository, on a workflow without a risky
+                # trigger, moving a job to the organization's own runners and back is judged, never waved through:
+                # an outage of the judge fails it, and a job that holds rights says so.
+                a.raise_to("judged", "%s job %s: new runner choice %s (private repository)" %
+                           (path, name, ", ".join(sorted(new))), path)
+                if rights(hcaps):
+                    a.raise_to("judged", "%s job %s holds %s and changes" % (path, name, ", ".join(sorted(hcaps))),
+                               path)
+                a.rights_changed = True
+            elif new:
                 a.raise_to("sensitive", "%s job %s: new capability %s" % (path, name, ", ".join(sorted(new))), path)
                 a.rights_changed = True
             elif rights(hcaps) and (not same(a, bjob, hjob) or context(bw) != context(hw)):
@@ -1095,10 +1107,15 @@ def imported(tree, path, seen):
 def instructions(a, base, head, changed, garde_dir):
     """Agent instructions: prose judged, deletion judged. The `<!-- garde -->` block: once garde/claude-block.md
     exists, a file that had one, or has one, must hold exactly one, equal to it (G7); until then, any change of the
-    block is judged."""
+    block is judged. In this repository the model is the one the pull request proposes: a change of the block and of
+    its copy in the kit go together, and the change of the model is the guard's logic (sensitive)."""
     model_path = os.path.join(garde_dir, "garde", "claude-block.md")
     model = None
-    if os.path.exists(model_path):
+    model_changed = False
+    if a.repo == GARDE_REPO and head.read("garde/claude-block.md") is not None:
+        model = head.read("garde/claude-block.md").strip()
+        model_changed = base.read("garde/claude-block.md") != head.read("garde/claude-block.md")
+    elif os.path.exists(model_path):
         with open(model_path, encoding="utf-8") as f:
             model = f.read().strip()
     paths = {p for p in head.paths | base.paths if is_instructions(p)}
@@ -1108,7 +1125,7 @@ def instructions(a, base, head, changed, garde_dir):
                 paths |= imported(tree, p, set())
     for path in sorted(paths):
         bt, ht = base.read(path), head.read(path)
-        if bt == ht:
+        if bt == ht and not (model_changed and ht is not None):     # a copy left behind by a new model is checked
             continue
         if ht is None:
             a.raise_to("judged", "%s: agent instructions removed" % path, path)
@@ -1629,14 +1646,16 @@ def event():
     name = os.environ.get("GITHUB_EVENT_NAME", "")
     repo = ev["repository"]["full_name"]
     repo_id = ev["repository"]["id"]
+    private = ev["repository"].get("private") is True
     if name == "merge_group":
         mg = ev["merge_group"]
         m = re.search(r"/pr-(\d+)-", mg.get("head_ref", ""))
         return dict(repo=repo, repo_id=repo_id, base=mg["base_sha"], head="HEAD", head_sha=mg["head_sha"],
-                    number=int(m.group(1)) if m else None, draft=False, author=None)
+                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private)
     pr = ev["pull_request"]
     return dict(repo=repo, repo_id=repo_id, base=pr["base"]["sha"], head="HEAD", head_sha=pr["head"]["sha"],
-                number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"))
+                number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"),
+                private=private)
 
 
 def api(method, url, token, body=None, headers=None):
@@ -1842,10 +1861,12 @@ def main(argv=None):
     p.add_argument("--repo-id", type=int, default=0)
     p.add_argument("--today")
     p.add_argument("--author", help="login of the pull request's author (mode analyse)")
+    p.add_argument("--private", action="store_true", help="the repository is private (mode analyse)")
     args = p.parse_args(argv)
     today = datetime.date.fromisoformat(args.today) if args.today else None
     if args.mode == "analyse":
-        a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author)
+        a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author,
+                    args.private)
         if args.tools:
             run_tools(a, args.target, args.garde, args.tools, a.exceptions)
             dependencies(a, args.target, args.base, args.head, a.exceptions)
@@ -1858,7 +1879,8 @@ def main(argv=None):
         parents = git(args.target, "rev-list", "--parents", "-n", "1", "HEAD").split()
         if len(parents) == 3:
             ev["base"] = parents[1]
-    a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"])
+    a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"],
+                ev["private"])
     if args.mode == "garde":
         run_tools(a, os.path.abspath(args.target), args.garde, args.tools, a.exceptions)
         dependencies(a, args.target, ev["base"], ev["head"], a.exceptions)

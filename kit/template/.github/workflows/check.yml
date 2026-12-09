@@ -1,6 +1,7 @@
 # Check of this repository. Its `check` job, the one the organization's rulesets require, passes only when every job it
-# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor), called at
-# a pinned commit that Renovate advances, and `tests`, this repository's own checks. `check` always runs (`always()`) and
+# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor), and
+# `version`, the version the pull request carries, computed by changie (tools/pret.sh writes it), both called at a pinned
+# commit that Renovate advances; and `tests`, this repository's own checks. `check` always runs (`always()`) and
 # fails when a job it needs failed, was skipped or was cancelled: a skipped required check would count as passed.
 # Read-only token; no secret.
 name: check
@@ -15,6 +16,12 @@ jobs:
     uses: bowler-hats/.github/.github/workflows/common-check.yml@<commit of bowler-hats/.github> # <its version tag>
     permissions:
       contents: read
+  version:
+    uses: bowler-hats/.github/.github/workflows/version.yml@<commit of bowler-hats/.github> # <its version tag>
+    with:
+      mode: check
+    permissions:
+      contents: read
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -27,7 +34,7 @@ jobs:
       - name: <this repository's checks>
         run: <the commands of this repository's check>
   check:
-    needs: [common, tests]
+    needs: [common, version, tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

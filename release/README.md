@@ -1,0 +1,61 @@
+# Versions, images and delivery
+
+The organization's shared workflows for rule 7, which every repository calls at a commit of this repository pinned with its version tag in a comment (Renovate advances both), and the scripts they read from this repository at that same commit (`job.workflow_sha`), never from the calling repository. A change of any of them is sensitive for the guard (`SHARED` in `garde/garde.py`): it runs in every calling repository, with its rights.
+
+| Workflow | Mode | Rights of its job | What it does |
+|---|---|---|---|
+| `.github/workflows/version.yml` | `check` | `contents: read` | on a pull request: the delivered paths it changes come with a `Release vX.Y.Z` commit written by `tools/pret.sh` (`changie batch auto`, `changie merge`) on the current base, holding nothing but `.changes/` and `CHANGELOG.md`, nothing delivered after it, changie's configuration and versions those of the base (the pull request adds fragments only), the number and the files changie writes again from the fragments before it, no fragment left, no link under `.changes/` nor as `CHANGELOG.md`, above the base's version (`version-check.sh`); on a merge queue or a push to the default branch, where a squash leaves no release commit, the last three only |
+| | `plan` | `contents: read` | on a push to the default branch: the version `CHANGELOG.md` opens on, and whether it still has no tag (outputs `version`, `new`) |
+| | `release` | `contents: write` | on a push to the default branch: tags that version on the pushed commit and publishes its GitHub release from `.changes/vX.Y.Z.md` (read from the commit, a regular file only), with the files of the artifact `assets` attached before it is published (an immutable release takes no file afterwards) once gitleaks found nothing in them; warns when the release is not immutable (the organization's setting); nothing when the tag exists (`version-release.sh`) |
+| `.github/workflows/image.yml` | `build` | `contents: read` | on a pull request: builds the image and runs Trivy; in every mode, the build context, the Dockerfile and the Trivy policy stay inside the repository's checkout (`paths.sh`: relative, no `..`, no link that leads out) |
+| | `publish` | `contents: read`, `packages: write`, `id-token: write`, `attestations: write` | on a push to the default branch, for a new version: builds, runs Trivy, pushes `ghcr.io/<owner>/<image>:X.Y.Z` with its SBOM and its provenance (mode max), attests the provenance of its digest; never overwrites a published version (outputs `digest`, `ref`) |
+| | `scan` | `contents: read`, `packages: read` | every week (the caller's schedule): Trivy on the image of the latest release |
+| `.github/workflows/deliver.yml` | | `contents: write` | on a push to the default branch: writes the compose (every image pinned by digest) and a `.env` made from its `env.example` (every recommended value active; a name that looks like a secret must stay empty) on the branch Dockhand follows (`deploy`, never the default branch), fast-forward only, after gitleaks found nothing in them (`deliver.sh`, `dotenv.py`; the compose is read as YAML, `compose_images.py`: every service an image pinned by digest, no `build`, `include` or `extends` of a file); nothing when the branch already holds them |
+
+Trivy runs from its image pinned by version and digest (`TRIVY_IMAGE` of `image.yml`), each image exported as an archive and mounted read-only (`trivy.sh`): it fails on a critical vulnerability that has a fix and lists the high and critical ones; a repository may leave out findings that cannot concern it with a Rego policy (`trivy-ignore`). The Trivy actions are not used: their tags were rewritten in March 2026 ([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)).
+
+## Calls
+
+Every repository (the starter kit has both files): its `check` calls `version.yml` with `mode: check` (`contents: read`), and a `release` workflow on a push to the default branch calls it with `mode: release` (`contents: write`). The paths that never take a version are the single-quoted `NOT_DELIVERED` line of the repository's `tools/pret.conf` on the base of the pull request, read as data (the starter kit's when the base has none): a pull request that changes it takes effect after it merges. A pull request that changes a delivered path needs its release commit, which `tools/pret.sh` writes: Renovate's are no exception, so they do not merge by themselves; a session finishes them with `tools/pret.sh`. Changie's configuration (`.changie.yaml`) changes in a pull request that delivers nothing.
+
+A repository that publishes an image, on a push to the default branch, in this order:
+
+```yaml
+jobs:
+  plan:
+    uses: bowler-hats/.github/.github/workflows/version.yml@<commit> # <version tag>
+    with: {mode: plan}
+    permissions: {contents: read}
+  image:
+    needs: plan
+    if: needs.plan.outputs.new == 'true'
+    uses: bowler-hats/.github/.github/workflows/image.yml@<commit> # <version tag>
+    with: {mode: publish, image: <name>, version: '${{ needs.plan.outputs.version }}'}
+    permissions: {contents: read, packages: write, id-token: write, attestations: write}
+  render:   # the repository's own job: the compose pinned by digest (needs.image.outputs.ref), uploaded as an artifact
+  release:
+    needs: [plan, render]
+    uses: bowler-hats/.github/.github/workflows/version.yml@<commit> # <version tag>
+    with: {mode: release, assets: deploy-files}
+    permissions: {contents: write}
+  deliver:
+    needs: [plan, release]
+    uses: bowler-hats/.github/.github/workflows/deliver.yml@<commit> # <version tag>
+    with: {version: '${{ needs.plan.outputs.version }}', files: deploy-files}
+    permissions: {contents: write}
+```
+
+A pull request builds it with `mode: build`; a weekly schedule scans it:
+
+```yaml
+on:
+  schedule: [{cron: '17 4 * * 1'}]
+permissions: {}
+jobs:
+  scan:
+    uses: bowler-hats/.github/.github/workflows/image.yml@<commit> # <version tag>
+    with: {mode: scan, image: <name>}
+    permissions: {contents: read, packages: read}
+```
+
+The image Trivy scans before publishing is built just before the one pushed, whose build reuses its layers; with several `platforms` (checked: lowercase names separated by commas), the scan loads one only. The image is pushed before its provenance is attested: when the attestation fails, a new run of the job stops at "never overwrites", and the way out is a new version (a `Fixed` fragment) once the cause is gone, the version left without attestation is not delivered. Tests: `python3 -m unittest discover -s release/tests` with a Python that has PyYAML (the CI uses the guard's; the pinned changie of the starter kit; `GARDE_TOOLS` for a real gitleaks).

@@ -137,7 +137,7 @@ class SharedWorkflows(unittest.TestCase):
                 with self.subTest(workflow=rel, file=run):
                     self.assertTrue(os.path.isfile(os.path.join(ROOT, run)), run)
                     self.assertTrue(covered(run), run)
-        self.assertGreaterEqual(found, 1)
+        self.assertGreaterEqual(found, 4)
 
 
 class AttackCases(unittest.TestCase):
@@ -162,12 +162,30 @@ class AttackCases(unittest.TestCase):
                             block = f.read()
                         with open(os.path.join(gd, "garde", "claude-block.md"), "w", encoding="utf-8") as f:
                             f.write(block)
-                    a = garde.analyse(repo, base, head, repo_name, REPO_ID, gd, TODAY, author)
+                    a = garde.analyse(repo, base, head, repo_name, REPO_ID, gd, TODAY, author,
+                                      private=case.get("private") is True)
                 want = case["expect"]
                 self.assertEqual(a.level, want["level"], a.reasons)
                 self.assertEqual(sorted(set(b[0] for b in a.blocks)), sorted(want["blocks"]), a.blocks)
                 if "warnings" in want:
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
+
+
+class RunnerChoice(unittest.TestCase):
+    """A runner choice added alone, judged in a private repository, still counts as a change of a job that holds
+    rights: an outage of the judge fails it instead of letting it through with a warning."""
+
+    def test_counts_as_rights_changed(self):
+        for job, private, level in (("build", True, "judged"), ("release", True, "judged"),
+                                    ("build", False, "sensitive")):
+            case = {"private": private, "patch": {".github/workflows/ci.yml": [[
+                "  %s:\n    runs-on: ubuntu-24.04\n" % job, "  %s:\n    runs-on: [self-hosted, linux]\n" % job]]}}
+            with self.subTest(job=job, private=private), tempfile.TemporaryDirectory() as tmp:
+                repo, base, head, name = build(tmp, case, "runner")
+                a = garde.analyse(repo, base, head, name, REPO_ID, garde_dir(tmp), TODAY, private=private)
+                self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
+                if job == "release":
+                    self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
 
 
 class Block(unittest.TestCase):
@@ -939,6 +957,16 @@ class Event(unittest.TestCase):
                     mock.patch.object(garde, "lock", lambda a, ev, g: seen.update(ev) or 0):
                 garde.main(["verrou", "--target", repo, "--garde", garde_dir(tmp)])
             self.assertEqual(seen["base"], newer)
+
+    def test_visibility(self):
+        """Only an event that says the repository is private makes it private; anything else counts as public."""
+        pr = {"number": 4, "base": {"sha": "b" * 40}, "head": {"sha": "h" * 40}}
+        mg = {"base_sha": "b" * 40, "head_sha": "m" * 40, "head_ref": "refs/heads/gh-readonly-queue/main/pr-12-abc"}
+        for private, want in ((True, True), (False, False), ("true", False), (None, False)):
+            repo = {"full_name": "o/r", "id": 3} | ({} if private is None else {"private": private})
+            with self.subTest(private=private):
+                self.assertIs(self.read("pull_request", {"repository": repo, "pull_request": pr})["private"], want)
+                self.assertIs(self.read("merge_group", {"repository": repo, "merge_group": mg})["private"], want)
 
     def test_merge_group(self):
         ev = self.read("merge_group", {"repository": {"full_name": "o/r", "id": 3}, "merge_group": {

@@ -1,0 +1,4 @@
+why: "In a private repository, a job moved to the organization's own runners is judged, not sensitive: the runner choice grants no right, and its pull requests come from people with access."
+private: true
+patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "judged", "blocks": []}
