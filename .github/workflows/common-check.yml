@@ -1,0 +1,46 @@
+# Common check of the organization (rule 4): secrets in the whole history (gitleaks), workflow syntax (actionlint) and
+# workflow security (zizmor, no ignores), with the guard's pinned tools and configurations read from this repository at
+# the commit of this file, never from the calling repository, whose files are read as data. Each repository calls it
+# from its `check` workflow at a pinned commit that Renovate advances, and its `check` job reads the result (pattern:
+# kit/template/.github/workflows/check.yml). No input, no secret, read-only token.
+name: common-check
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  common:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::common check defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the common check ('$sha')"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Guard files at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository, whole history (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pinned tools
+        run: bash .common/garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
+      - name: gitleaks, actionlint, zizmor
+        env:
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .common/garde/garde.py analyse --target target --garde .common --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo "$REPO" --repo-id "$REPO_ID"'
