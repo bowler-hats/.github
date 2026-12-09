@@ -1,0 +1,60 @@
+# Versions of the organization (rule 7), before a release: on a push to the default branch, the version to publish, if
+# it has no tag yet (outputs `version`, `new`), for a repository that builds an image first (image.yml) and attaches its
+# files to the release (version.yml). Read-only.
+# One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
+# asks for, a skipped one included, or the run does not start.
+# Scripts and the pinned changie are read from this repository at the commit of this file, never from the calling
+# repository, whose files are read as data (its tools/pret.conf is parsed, never run). No secret.
+name: version-plan
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: the version CHANGELOG.md opens on (vX.Y.Z), empty when it has none
+        value: ${{ jobs.plan.outputs.version }}
+      new:
+        description: true when that version had no tag
+        value: ${{ jobs.plan.outputs.new }}
+permissions: {}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      new: ${{ steps.plan.outputs.new }}
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
+          [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::version-plan runs on a push to the default branch"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository at the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Version to publish
+        id: plan
+        working-directory: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$GITHUB_WORKSPACE/.common/release/version-release.sh" plan

@@ -1,0 +1,85 @@
+# Delivery to Dockhand (rule 7): writes a published version's compose (every image pinned by digest) and a `.env` made
+# from its env.example (every recommended value active, no secret) as one commit on the deploy branch, which Dockhand
+# follows and which only this workflow advances. The calling repository renders those files (its own rendering: image
+# digests from image.yml) and uploads them as an artifact of the same run, holding `docker-compose.yml` and, optionally,
+# `env.example`; release/deliver.sh refuses an image not pinned by digest, a value given to a name that looks like a
+# secret, and anything gitleaks finds, before writing through the Git data API. Call it after the release, in the same
+# run: running the failed job again repairs a failed write (nothing is written when the branch already holds the
+# files). Scripts and pinned tools are read from this repository at the commit of this file.
+name: deliver
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the published version (vX.Y.Z)
+        type: string
+        required: true
+      files:
+        description: name of the artifact of this run holding docker-compose.yml and, optionally, env.example
+        type: string
+        required: true
+      branch:
+        description: the branch Dockhand follows
+        type: string
+        default: deploy
+      keep-commented:
+        description: names of env.example left commented in the `.env` (an image override, for a rollback only)
+        type: string
+        default: ''
+      header:
+        description: first lines of the `.env` (they replace the first comment line of env.example)
+        type: string
+        default: ''
+permissions: {}
+jobs:
+  deliver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: deliver-${{ github.repository }}-${{ inputs.branch }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # the deploy branch, through the Git data API
+    steps:
+      - name: Source of this workflow, inputs
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          FILES: ${{ inputs.files }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::deliver workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the deliver workflow ('$sha')"; exit 1; }
+          [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::deliver runs on a push to the default branch"; exit 1; }
+          [[ $FILES =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::artifact name '$FILES' refused"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Pinned gitleaks
+        run: bash .common/garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
+      - name: Deploy files of the release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.files }}
+          path: ${{ runner.temp }}/deploy-files
+      - name: Deploy branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DEPLOY_BRANCH: ${{ inputs.branch }}
+          KEEP_COMMENTED: ${{ inputs.keep-commented }}
+          DEPLOY_HEADER: ${{ inputs.header }}
+          GITLEAKS: ${{ runner.temp }}/garde-tools/gitleaks
+          GITLEAKS_CONFIG: .common/garde/config/gitleaks.toml
+          GITLEAKS_NO_IGNORE: ${{ runner.temp }}/garde-tools/no-ignore
+          PYTHON: ${{ runner.temp }}/garde-tools/venv/bin/python
+        run: bash .common/release/deliver.sh "$RUNNER_TEMP/deploy-files" "$VERSION"

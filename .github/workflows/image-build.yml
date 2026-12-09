@@ -1,0 +1,93 @@
+# Container images of the organization (rule 7), check of a pull request: builds the image and runs Trivy (fails
+# on a critical vulnerability that has a fix); read-only. Publishing is image.yml, the weekly scan image-scan.yml.
+# One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
+# asks for, a skipped one included, or the run does not start.
+# The calling repository's files are its own: the Dockerfile and its build context are built, its Trivy policy
+# (`trivy-ignore`, Rego) leaves out findings that cannot concern it; each path stays inside its checkout (paths.sh).
+# Scripts are read from this repository at the commit of this file. Trivy runs from its image pinned by version and
+# digest (never the Trivy actions, whose tags were rewritten in March 2026).
+name: image-build
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: image name under ghcr.io/<owner>/ (lowercase)
+        type: string
+        required: true
+      context:
+        description: build context, relative to the repository
+        type: string
+        default: .
+      file:
+        description: Dockerfile, relative to the repository (default <context>/Dockerfile)
+        type: string
+        default: ''
+      build-args:
+        description: build arguments, one NAME=value per line
+        type: string
+        default: ''
+      platforms:
+        type: string
+        default: linux/amd64
+      trivy-ignore:
+        description: Rego policy of the repository that leaves out Trivy findings, relative to the repository
+        type: string
+        default: ''
+permissions: {}
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Source of this workflow, inputs
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::image workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the image workflow ('$sha')"; exit 1; }
+          [[ $IMAGE =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "::error::image name '$IMAGE' refused"; exit 1; }
+          [[ $PLATFORMS =~ ^[a-z0-9._/-]+(,[a-z0-9._/-]+)*$ ]] || { echo "::error::platforms '$PLATFORMS' refused"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "scanned=${PLATFORMS%%,*}" >> "$GITHUB_OUTPUT"   # loaded for Trivy: one platform (docker load)
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Paths of the calling repository
+        env:
+          CONTEXT: ${{ inputs.context }}
+          FILE: ${{ inputs.file }}
+          POLICY: ${{ inputs.trivy-ignore }}
+        run: bash .common/release/paths.sh target "$CONTEXT" "$FILE" "$POLICY"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: target/${{ inputs.context }}
+          file: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
+          build-args: ${{ inputs.build-args }}
+          platforms: ${{ steps.src.outputs.scanned }}
+          load: true
+          tags: ${{ inputs.image }}:test
+      - name: Trivy
+        env:
+          IMAGE: ${{ inputs.image }}
+          TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
+          TRIVY_ROOT: target
+        run: bash .common/release/trivy.sh "$IMAGE:test"

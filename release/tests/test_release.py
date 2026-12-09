@@ -1,0 +1,722 @@
+"""Tests of the release scripts read by the shared workflows (release/): the version check of a pull request, with
+the pinned changie of the starter kit (downloaded once, checked against its SHA-256) on scratch repositories; the
+publication of a version and the deploy branch, against a fake `gh`; the `.env` of a deploy branch; and the shape of
+the shared workflows (rights per job, sources read at their own commit). Standard library only.
+Run: python3 -m unittest discover -s release/tests   (GARDE_TOOLS: the guard's tools, for a real gitleaks)"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+RELEASE = os.path.join(ROOT, "release")
+KIT = os.path.join(ROOT, "kit", "template")
+CHANGIE = os.path.join(KIT, "tools", "changie.sh")
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+sys.path.insert(0, RELEASE)
+sys.path.insert(0, os.path.join(ROOT, "kit", "tests"))
+import dotenv  # noqa: E402
+from test_check_workflows import step_run  # noqa: E402
+
+DIGEST = "sha256:" + "b" * 64
+
+
+def sh(cwd, *args, env=None, check=True):
+    r = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, env={**os.environ, **(env or {})})
+    if check and r.returncode != 0:
+        raise AssertionError("%s failed: %s%s" % (args, r.stdout, r.stderr))
+    return r
+
+
+def git(d, *args):
+    return sh(d, "git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+              *args).stdout.strip()
+
+
+def write(d, files):
+    for p, t in files.items():
+        full = os.path.join(d, p)
+        if t is None:
+            os.remove(full)
+            continue
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(t)
+
+
+def text_of(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def commit(d, message, files=None):
+    write(d, files or {})
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "--allow-empty", "-m", message)
+    return git(d, "rev-parse", "HEAD")
+
+
+class VersionCheck(unittest.TestCase):
+    """release/version-check.sh: the version a pull request carries was computed by changie on its base."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.d = os.path.join(self.tmp, "repo")
+        shutil.copytree(KIT, self.d, ignore=shutil.ignore_patterns("dev", "README.md", "CLAUDE.md"))
+        git(self.d, "init", "-q", "-b", "main")
+        self.base = commit(self.d, "base", {"app.txt": "x\n"})
+        git(self.d, "checkout", "-q", "-b", "work")
+
+    def changie(self, *args):
+        return sh(self.d, "bash", CHANGIE, *args).stdout.strip()
+
+    def feature(self, kind="Feature", files=None):
+        commit(self.d, "change", files or {"app.txt": "y\n"})
+        self.changie("new", "--kind", kind, "--body", "Adds y. It was missing.")
+        commit(self.d, "fragment")
+
+    def release(self):
+        """What tools/pret.sh does: changie batch auto and merge, committed as Release vX.Y.Z."""
+        self.changie("batch", "auto")
+        self.changie("merge")
+        v = self.changie("latest")
+        commit(self.d, "Release " + v)
+        return v
+
+    def check(self, *flags, base=None):
+        return sh(self.d, "bash", os.path.join(RELEASE, "version-check.sh"), *flags, base or self.base, "HEAD",
+                  env={"CHANGIE": CHANGIE}, check=False)
+
+    def assertFails(self, r, text):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(text, r.stderr)
+
+    def test_no_delivered_change(self):
+        commit(self.d, "notes", {"dev/notes.md": "x\n", "README.md": "y\n"})
+        r = self.check()
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
+    def test_version_without_delivered_change(self):
+        commit(self.d, "notes", {"CHANGELOG.md": "# Changelog\n\n## v9.0.0 (2026-12-09)\nTyped.\n"})
+        self.assertFails(self.check(), "but no delivered path does")
+
+    def test_computed_by_changie(self):
+        self.feature()
+        v = self.release()
+        r = self.check()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, v), r.stderr)
+        self.assertEqual(v, "v0.1.0")
+
+    def test_first_version_where_the_base_has_no_changelog(self):
+        git(self.d, "checkout", "-q", "main")
+        git(self.d, "rm", "-q", "CHANGELOG.md")
+        commit(self.d, "no changelog yet")
+        self.base = git(self.d, "rev-parse", "HEAD")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        write(self.d, {"CHANGELOG.md": "# Changelog\n"})
+        self.feature()
+        v = self.release()
+        r = self.check()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, v), r.stderr)
+
+    def test_delivered_path_moved_out(self):
+        """A delivered file moved under a path that takes no version still changes what is delivered."""
+        os.makedirs(os.path.join(self.d, "dev"), exist_ok=True)
+        git(self.d, "mv", "app.txt", "dev/app.txt")
+        commit(self.d, "move")
+        self.assertFails(self.check(), "CHANGELOG.md has no version")
+
+    def test_delivered_change_without_release(self):
+        self.feature()
+        self.assertFails(self.check(), "CHANGELOG.md has no version")
+
+    def test_fragment_left(self):
+        self.feature()
+        self.release()
+        self.changie("new", "--kind", "Fix", "--body", "Another. Late.")
+        commit(self.d, "late fragment")
+        self.assertFails(self.check(), "fragments left")
+
+    def test_typed_number(self):
+        self.feature()
+        self.changie("batch", "auto")
+        self.changie("merge")
+        for p in os.listdir(os.path.join(self.d, ".changes")):
+            if p.startswith("v0.1.0"):
+                os.rename(os.path.join(self.d, ".changes", p), os.path.join(self.d, ".changes", "v2.0.0.md"))
+        with open(os.path.join(self.d, "CHANGELOG.md"), encoding="utf-8") as f:
+            text = f.read().replace("v0.1.0", "v2.0.0")
+        commit(self.d, "Release v2.0.0", {"CHANGELOG.md": text})
+        self.assertFails(self.check(), "names v2.0.0, changie computes v0.1.0")
+
+    def test_code_in_the_release_commit(self):
+        self.feature()
+        self.changie("batch", "auto")
+        self.changie("merge")
+        commit(self.d, "Release v0.1.0", {"app.txt": "smuggled\n"})
+        self.assertFails(self.check(), "changes more than .changes/ and CHANGELOG.md")
+
+    def test_change_after_the_release(self):
+        self.feature()
+        self.release()
+        commit(self.d, "after", {"app.txt": "z\n"})
+        self.assertFails(self.check(), "changed after the release commit")
+
+    def test_notes_after_the_release_pass(self):
+        self.feature()
+        v = self.release()
+        commit(self.d, "notes", {"dev/notes.md": "x\n"})
+        self.assertEqual(self.check().stdout.strip(), v)
+
+    def test_reverted_release_is_not_counted(self):
+        self.feature()
+        self.release()
+        git(self.d, "revert", "--no-edit", "HEAD")
+        self.assertFails(self.check(), "CHANGELOG.md has no version")
+
+    def test_written_on_an_older_base(self):
+        self.feature()
+        self.release()
+        git(self.d, "checkout", "-q", "main")
+        newer = commit(self.d, "main moves", {"other.txt": "o\n"})
+        git(self.d, "checkout", "-q", "work")
+        self.assertFails(self.check(base=newer), "written on an older base")
+        git(self.d, "merge", "-q", "--no-edit", "main")
+        self.assertFails(self.check(base=newer), "changed after the release commit")
+
+    def test_not_above_the_base(self):
+        git(self.d, "checkout", "-q", "main")
+        commit(self.d, "released", {"CHANGELOG.md": "# Changelog\n\n## v0.1.0 (2026-12-01)\nFirst.\n",
+                                    ".changes/v0.1.0.md": "## v0.1.0 (2026-12-01)\nFirst.\n"})
+        self.base = git(self.d, "rev-parse", "HEAD")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        commit(self.d, "change", {"app.txt": "y\n"})
+        commit(self.d, "Release v0.1.0", {".changes/v0.1.0.md": "## v0.1.0 (2026-12-01)\nFirst again.\n"})
+        self.assertFails(self.check(), "is not above v0.1.0")
+
+    def test_squashed(self):
+        self.feature()
+        v = self.release()
+        git(self.d, "checkout", "-q", "main")
+        git(self.d, "merge", "-q", "--squash", "work")
+        git(self.d, "commit", "-q", "-m", "Squashed")
+        r = self.check("--squashed")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, v), r.stderr)
+        self.assertFails(self.check(), "no \"Release vX.Y.Z\" commit")
+
+    def test_not_delivered_from_pret_conf(self):
+        write(self.d, {"tools/pret.conf": "NOT_DELIVERED='^(app\\.txt|dev/)'\n"})
+        commit(self.d, "conf")
+        self.base = git(self.d, "rev-parse", "HEAD")
+        commit(self.d, "change", {"app.txt": "y\n"})
+        self.assertEqual(self.check().returncode, 0)
+        write(self.d, {"tools/pret.conf": 'NOT_DELIVERED="$(touch /tmp/x)"\n'})
+        self.base = commit(self.d, "conf")
+        commit(self.d, "change", {"app.txt": "z\n"})
+        self.assertFails(self.check(), "must be one line, single-quoted")
+
+    def test_not_delivered_read_at_the_base(self):
+        """A pull request does not choose what it delivers: widening NOT_DELIVERED takes effect after it merges."""
+        commit(self.d, "change", {"app.txt": "y\n", "tools/pret.conf": "NOT_DELIVERED='.*'\n"})
+        self.assertFails(self.check(), "CHANGELOG.md has no version")
+
+    def test_links_under_changes(self):
+        self.feature()
+        v = self.release()
+        notes = os.path.join(self.d, ".changes", v + ".md")
+        os.remove(notes)
+        os.symlink("/proc/self/environ", notes)
+        commit(self.d, "Release " + v)
+        self.assertFails(self.check(), "not regular files")
+        self.assertFails(self.check("--squashed"), "not regular files")
+
+    def test_inputs_of_changie_are_the_base(self):
+        """Changie's configuration and versions are the base's: a version file, a configuration or notes changed by
+        the pull request do not make the number."""
+        cases = {
+            "version file": lambda: write(self.d, {".changes/v5.0.0.md": "## v5.0.0 (2026-12-01)\nFake.\n"}),
+            "configuration": lambda: write(self.d, {".changie.yaml": text_of(os.path.join(self.d, ".changie.yaml"))
+                                                    .replace("auto: major", "auto: patch")}),
+        }
+        for name, edit in cases.items():
+            with self.subTest(case=name):
+                git(self.d, "checkout", "-q", "-B", "work", self.base)
+                git(self.d, "clean", "-qfdx")
+                self.feature()
+                edit()
+                commit(self.d, "edit")
+                self.release()
+                self.assertFails(self.check(), "before the release commit")
+        git(self.d, "checkout", "-q", "-B", "work", self.base)
+        git(self.d, "clean", "-qfdx")
+        self.feature()
+        v = self.release()
+        notes = os.path.join(self.d, ".changes", v + ".md")
+        with open(notes, encoding="utf-8") as f:
+            text = f.read()
+        git(self.d, "reset", "-q", "--soft", "HEAD~1")
+        write(self.d, {".changes/%s.md" % v: text + "Typed by hand.\n"})
+        commit(self.d, "Release " + v)
+        self.assertFails(self.check(), "is not what changie writes")
+
+
+class FakeGh(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "gh"), "w") as f:
+            f.write("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_gh.py")))
+        os.chmod(os.path.join(self.bin, "gh"), 0o755)
+        self.state = os.path.join(self.tmp, "state.json")
+        self.log = os.path.join(self.tmp, "log")
+        self.set_state({})
+        tools = os.environ.get("GARDE_TOOLS", "")
+        self.gitleaks = os.path.join(tools, "gitleaks") if tools else ""
+        if not os.path.exists(self.gitleaks):
+            self.gitleaks = os.path.join(self.bin, "gitleaks")
+            with open(self.gitleaks, "w") as f:
+                f.write("#!/bin/sh\nexit ${FAKE_GITLEAKS_EXIT:-0}\n")
+            os.chmod(self.gitleaks, 0o755)
+        self.noignore = os.path.join(self.tmp, "no-ignore")
+        os.makedirs(self.noignore)
+
+    def set_state(self, state):
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+
+    def get_state(self):
+        with open(self.state) as f:
+            return json.load(f)
+
+    def env(self, **extra):
+        return {"PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_STATE": self.state, "FAKE_LOG": self.log,
+                "GITHUB_REPOSITORY": "bowler-hats/example", **extra}
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+
+class VersionRelease(FakeGh):
+    """release/version-release.sh: after a merge, the version is tagged and published once, files attached first."""
+
+    def setUp(self):
+        super().setUp()
+        self.d = os.path.join(self.tmp, "repo")
+        os.makedirs(self.d)
+        git(self.d, "init", "-q", "-b", "main")
+        self.sha = commit(self.d, "Merged", {
+            "CHANGELOG.md": "# Changelog\n\nIntro.\n\n## v1.2.0 (2026-12-09)\nAdds y. It was missing.\n\n"
+                            "## v1.1.0 (2026-12-01)\nOlder.\n",
+            ".changes/v1.2.0.md": "## v1.2.0 (2026-12-09)\nAdds y. It was missing.\n"})
+
+    def run_release(self, *args, **extra):
+        out = os.path.join(self.tmp, "out")
+        r = sh(self.d, "bash", os.path.join(RELEASE, "version-release.sh"), *args,
+               env=self.env(GITHUB_SHA=self.sha, GITHUB_OUTPUT=out, GITLEAKS=self.gitleaks,
+                            GITLEAKS_NO_IGNORE=self.noignore, **extra), check=False)
+        outputs = {}
+        if os.path.exists(out):
+            with open(out) as f:
+                outputs = dict(line.split("=", 1) for line in f.read().splitlines())
+        return r, outputs
+
+    def test_plan_of_a_new_version(self):
+        r, o = self.run_release("plan")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(o, {"version": "v1.2.0", "new": "true", "released": "false"})
+        self.assertNotIn("releases", self.get_state())
+
+    def test_release_with_files(self):
+        assets = os.path.join(self.tmp, "assets")
+        write(assets, {"docker-compose.yml": "services: {}\n", "env.example": "# A=1\n"})
+        r, o = self.run_release("release", assets)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(o, {"version": "v1.2.0", "new": "true", "released": "true"})
+        [created] = self.get_state()["releases"]
+        self.assertEqual(created[:5], ["v1.2.0", "--repo", "bowler-hats/example", "--target", self.sha])
+        self.assertEqual(sorted(os.path.basename(p) for p in created if p.startswith(assets)),
+                         ["docker-compose.yml", "env.example"])
+
+    def test_links_are_not_read(self):
+        """A link in place of the notes or of CHANGELOG.md would publish a file of the runner (its environment)."""
+        os.remove(os.path.join(self.d, ".changes", "v1.2.0.md"))
+        os.symlink("/proc/self/environ", os.path.join(self.d, ".changes", "v1.2.0.md"))
+        self.sha = commit(self.d, "link")
+        r, _ = self.run_release("release", GH_TOKEN="ghs_SHOULD_NOT_LEAK")
+        self.assertIn("not a regular file", r.stderr)
+        self.assertNotIn("releases", self.get_state())
+        git(self.d, "rm", "-q", "--cached", ".changes/v1.2.0.md")
+        os.remove(os.path.join(self.d, ".changes", "v1.2.0.md"))
+        os.rename(os.path.join(self.d, "CHANGELOG.md"), os.path.join(self.d, "real.md"))
+        os.symlink("real.md", os.path.join(self.d, "CHANGELOG.md"))
+        self.sha = commit(self.d, "link")
+        self.assertIn("not a regular file", self.run_release("plan")[0].stderr)
+
+    def test_files_scanned_before_publishing(self):
+        assets = os.path.join(self.tmp, "assets")
+        if not self.gitleaks.startswith(self.bin):
+            write(assets, {"env.example": "# NOTE=ghp_%s\n" % ("A1b2C3d4E5" * 4)[:36]})
+            r, _ = self.run_release("release", assets)
+        else:
+            write(assets, {"env.example": "# A=1\n"})
+            r, _ = self.run_release("release", assets, FAKE_GITLEAKS_EXIT="1")
+        self.assertIn("gitleaks found a secret", r.stderr)
+        self.assertNotIn("releases", self.get_state())
+        self.gitleaks = ""
+        self.assertIn("GITLEAKS is not set", self.run_release("release", assets)[0].stderr)
+
+    def test_release_not_immutable_is_reported(self):
+        self.set_state({"immutable": False})
+        r, o = self.run_release("release")
+        self.assertEqual(o["released"], "true", r.stderr)
+        self.assertIn("is not immutable", r.stderr)
+
+    def test_already_tagged(self):
+        self.set_state({"tags": ["v1.2.0"]})
+        r, o = self.run_release("release")
+        self.assertEqual((r.returncode, o["new"], o["released"]), (0, "false", "false"), r.stderr)
+        self.assertEqual(self.get_state().get("releases"), None)
+
+    def test_no_version_yet(self):
+        self.sha = commit(self.d, "reset", {"CHANGELOG.md": "# Changelog\n"})
+        r, o = self.run_release("release")
+        self.assertEqual((r.returncode, o["version"], o["released"]), (0, "", "false"), r.stderr)
+
+    def test_refusals(self):
+        self.assertNotEqual(self.run_release("publish")[0].returncode, 0)
+        self.sha = "0" * 40
+        self.assertIn("not at", self.run_release("plan")[0].stderr)
+
+
+class Deliver(FakeGh):
+    """release/deliver.sh: the deploy branch gets the compose pinned by digest and a `.env` without secret, once."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = os.path.join(self.tmp, "files")
+        write(self.files, {"docker-compose.yml": "services:\n  app:\n    image: ghcr.io/bowler-hats/app:1.2.0@%s\n" % DIGEST,
+                           "env.example": "# app stack: values\n# PORT=8080\n# IMAGE_APP=\n# TOKEN_1=\n"})
+
+    def deliver(self, **extra):
+        env = self.env(GITLEAKS=self.gitleaks, GITLEAKS_NO_IGNORE=self.noignore, KEEP_COMMENTED="IMAGE_APP",
+                       PYTHON=os.environ.get("PYTHON", sys.executable), **extra)
+        return sh(self.tmp, "bash", os.path.join(RELEASE, "deliver.sh"), self.files, "v1.2.0", env=env, check=False)
+
+    def branch_files(self):
+        st = self.get_state()
+        tree = st["trees"][st["commits"][st["refs"]["heads/deploy"]]["tree"]]
+        return {e["path"]: st["blobs"][e["sha"]] for e in tree}
+
+    def test_first_write_then_nothing(self):
+        r = self.deliver()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        files = self.branch_files()
+        self.assertEqual(sorted(files), [".env", "README.md", "docker-compose.yml"])
+        self.assertIn("PORT=8080\n", files[".env"])
+        self.assertIn("# IMAGE_APP=\n", files[".env"])
+        self.assertIn("TOKEN_1=\n", files[".env"])
+        self.assertIn("# example v1.2.0, as deployed", files["README.md"])
+        first = self.get_state()["refs"]["heads/deploy"]
+        r = self.deliver()
+        self.assertIn("already holds v1.2.0", r.stdout)
+        self.assertEqual(self.get_state()["refs"]["heads/deploy"], first)
+
+    def test_next_version_fast_forwards(self):
+        self.deliver()
+        first = self.get_state()["refs"]["heads/deploy"]
+        write(self.files, {"docker-compose.yml": "services:\n  app:\n    image: ghcr.io/bowler-hats/app:1.3.0@sha256:%s\n"
+                           % ("c" * 64)})
+        self.assertEqual(self.deliver().returncode, 0)
+        st = self.get_state()
+        self.assertEqual(st["commits"][st["refs"]["heads/deploy"]]["parents"], [first])
+
+    def test_image_not_pinned(self):
+        write(self.files, {"docker-compose.yml": "services:\n  app:\n    image: ghcr.io/bowler-hats/app:1.2.0\n"})
+        r = self.deliver()
+        self.assertIn("not pinned by digest", r.stderr)
+        self.assertNotIn("refs", self.get_state())
+
+    def test_secret_value(self):
+        write(self.files, {"env.example": "# app stack\n# TOKEN_1=abc\n"})
+        self.assertIn("looks like a secret", self.deliver().stderr)
+        self.assertNotIn("refs", self.get_state())
+
+    def test_gitleaks_finding_or_missing(self):
+        if not self.gitleaks.startswith(self.bin):
+            write(self.files, {"env.example": "# app stack\n# NOTE=ghp_%s\n" % ("A1b2C3d4E5" * 4)[:36]})
+            r = self.deliver()
+        else:
+            r = self.deliver(FAKE_GITLEAKS_EXIT="1")
+        self.assertIn("gitleaks found a secret", r.stderr)
+        self.assertNotIn("refs", self.get_state())
+        self.gitleaks = ""
+        self.assertIn("GITLEAKS is not set", self.deliver().stderr)
+
+    def test_env_example_link_refused(self):
+        secret = os.path.join(self.tmp, "environ")
+        write(self.tmp, {"environ": "GH_TOKEN=x\n"})
+        os.remove(os.path.join(self.files, "env.example"))
+        os.symlink(secret, os.path.join(self.files, "env.example"))
+        self.assertIn("env.example is not a regular file", self.deliver().stderr)
+        self.assertNotIn("refs", self.get_state())
+
+    def test_branch_name_refused(self):
+        self.assertIn("refused", self.deliver(DEPLOY_BRANCH="../main").stderr)
+        self.assertIn("cannot be the default branch", self.deliver(DEPLOY_BRANCH="main").stderr)
+        self.assertNotIn("refs", self.get_state())
+
+    def test_compose_read_as_yaml(self):
+        """Flow style, a build, an include: the compose is read as YAML, not line by line."""
+        for text in ("services: {app: {image: 'ghcr.io/bowler-hats/app:latest'}}\n",
+                     "services:\n  app:\n    build: .\n    image: ghcr.io/bowler-hats/app:1.2.0@%s\n" % DIGEST,
+                     "include: [other.yml]\nservices:\n  app:\n    image: ghcr.io/bowler-hats/app:1.2.0@%s\n" % DIGEST,
+                     "services:\n  app:\n    image: >-\n      ghcr.io/bowler-hats/app:latest\n"):
+            with self.subTest(text=text):
+                write(self.files, {"docker-compose.yml": text})
+                self.assertIn("not pinned by digest, or more", self.deliver().stderr)
+                self.assertNotIn("refs", self.get_state())
+        write(self.files, {"docker-compose.yml": "services: {app: {image: 'ghcr.io/bowler-hats/app:1.2.0@%s'}}\n"
+                           % DIGEST})
+        self.assertEqual(self.deliver().returncode, 0)
+
+
+class Dotenv(unittest.TestCase):
+    def test_values_header_and_kept(self):
+        text = "# app stack: values\n# A=1\n# IMAGE_X=foo\nB=2\n"
+        self.assertEqual(dotenv.dotenv(text, {"IMAGE_X"}, "Deploy branch.\nSecond line."),
+                         "# Deploy branch.\n# Second line.\nA=1\n# IMAGE_X=foo\nB=2\n")
+        self.assertEqual(dotenv.dotenv("A=1\n", (), "Head"), "# Head\nA=1\n")
+
+    def test_secret_names(self):
+        for line in ("# GH_TOKEN=x", "# DB_PASSWORD='p'", "# PAT_1=x", "# API_KEY=x", "PRIVATE_PEM=x", "# APIKEY=x",
+                     "# DB_PASS=x", "# AUTH=x", "# BASIC_AUTH=u:p", "# SESSION_COOKIE=x", "# PASSWORD_SALT=x",
+                     "api_token=x", "export TOKEN=x", "  TOKEN=x", "TOKEN = x", "# JWT=x",
+                     "# DATABASE_URL=postgres://app:pw@db/app"):
+            with self.subTest(line=line):
+                self.assertRaises(ValueError, dotenv.dotenv, line + "\n")
+        for line in ("# GH_TOKEN=", "# KEYBOARD=fr", "# PATH_X=/a", "# MONKEY=1", "# AUTH_ENABLED=true",
+                     "# PASSIVE=1", "# URL=https://example.com/a:b", "# DATABASE_URL=postgres://db/app"):
+            with self.subTest(line=line):
+                dotenv.dotenv(line + "\n")
+
+
+class Trivy(unittest.TestCase):
+    def test_image_pinned_by_digest(self):
+        r = sh(ROOT, "bash", os.path.join(RELEASE, "trivy.sh"), "x", env={"TRIVY_IMAGE": "aquasec/trivy:0.77.0"},
+               check=False)
+        self.assertIn("not pinned by digest", r.stderr)
+
+    def test_policy_stays_in_the_repository(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        target = os.path.join(tmp, "target")
+        write(target, {"ok.rego": "package trivy\n"})
+        os.symlink("/etc/hostname", os.path.join(target, "link.rego"))
+        write(tmp, {"outside.rego": "package trivy\n"})
+        env = {"TRIVY_IMAGE": "aquasec/trivy:0.77.0@" + DIGEST, "TRIVY_ROOT": target}
+        for policy, why in (("target/link.rego", "not a regular file"), ("outside.rego", "outside the repository"),
+                            ("target/none.rego", "missing")):
+            with self.subTest(policy=policy):
+                r = sh(tmp, "bash", os.path.join(RELEASE, "trivy.sh"), env=dict(env, TRIVY_IGNORE=policy), check=False)
+                self.assertIn(why, r.stderr)
+
+    def test_paths_of_the_calling_repository(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        target = os.path.join(tmp, "target")
+        write(target, {"app/Dockerfile": "FROM scratch\n", "trivy.rego": "package trivy\n"})
+        os.symlink("/", os.path.join(target, "root"))
+        paths = os.path.join(RELEASE, "paths.sh")
+        self.assertEqual(sh(tmp, "bash", paths, "target", ".", "app/Dockerfile", "", "trivy.rego",
+                            check=False).returncode, 0)
+        for p, why in (("root", "leads outside"), ("app/../..", "climbs out"), ("/etc", "absolute"),
+                       ("root/etc/passwd", "leads outside"), ("a b", "letters, digits"), ("none", "does not exist")):
+            with self.subTest(path=p):
+                self.assertIn(why, sh(tmp, "bash", paths, "target", p, check=False).stderr)
+
+    def test_same_trivy_in_every_image_workflow(self):
+        pins = set()
+        for name in ("image-build.yml", "image.yml", "image-scan.yml"):
+            with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
+                pins |= set(re.findall(r"\n  TRIVY_IMAGE: (aquasec/trivy:[\d.]+@sha256:[0-9a-f]{64})\n", f.read()))
+        self.assertEqual(len(pins), 1, pins)
+
+
+def read(name):
+    with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def jobs(text):
+    """Job name -> its text, for a workflow written as these are (two-space job keys under `jobs:`)."""
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"(?m)^  ([\w-]+):\n", body)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def permissions(job):
+    m = re.search(r"(?m)^    permissions:(?: \{\})?\n((?:      [\w-]+: \w+.*\n)*)", job)
+    return {k: v for k, v in re.findall(r"([\w-]+): (\w+)", m.group(1))} if m else None
+
+
+class Workflows(unittest.TestCase):
+    """Rights per job, only the ones it needs; each job reads this repository's scripts at its own commit."""
+
+    WANT = {"version-check.yml": {"verify": {"contents": "read"}}, "version-plan.yml": {"plan": {"contents": "read"}},
+            "version.yml": {"release": {"contents": "write"}},
+            "image-build.yml": {"build": {"contents": "read"}},
+            "image.yml": {"publish": {"contents": "read", "packages": "write", "id-token": "write",
+                                      "attestations": "write"}},
+            "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
+            "deliver.yml": {"deliver": {"contents": "write"}}}
+
+    def test_rights_per_job(self):
+        for name, want in self.WANT.items():
+            text = read(name)
+            with self.subTest(workflow=name):
+                self.assertRegex(text, r"(?m)^on:\n  workflow_call:\n")
+                self.assertRegex(text, r"(?m)^permissions: \{\}$")
+                self.assertNotRegex(text, r"secrets\.|\n *secrets:|pull_request_target|workflow_run")
+                self.assertEqual({j: permissions(t) for j, t in jobs(text).items()}, want)
+
+    def test_one_job_per_file(self):
+        """A caller grants the rights of every job of the workflow it calls, a skipped one included: one job each."""
+        for name in self.WANT:
+            text = read(name)
+            with self.subTest(workflow=name):
+                self.assertEqual(len(jobs(text)), 1)
+                self.assertNotIn("inputs.mode", text)
+                self.assertNotIn("check", jobs(text), "the name of the job the rulesets require (G6)")
+
+    def test_callers_grant_what_the_called_jobs_ask(self):
+        """Every call of a shared workflow, in this repository, the kit and the README, grants at least the rights of
+        every job of the called file and gives only inputs it declares, all its required ones; otherwise GitHub does
+        not start the run (startup failure)."""
+        level = {"none": 0, "read": 1, "write": 2}
+        call = r"uses: (?:\$/|bowler-hats/\.github/)\.github/workflows/([\w.-]+\.yml)"
+        calls = lines = 0
+        sources = [os.path.join(WORKFLOWS, f) for f in os.listdir(WORKFLOWS)]
+        sources += [os.path.join(ROOT, "kit", "template", ".github", "workflows", f)
+                    for f in os.listdir(os.path.join(ROOT, "kit", "template", ".github", "workflows"))]
+        sources.append(os.path.join(RELEASE, "README.md"))
+        for path in sources:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            lines += len(re.findall(call, text))
+            for block in re.findall(r"(?m)^  [\w-]+:\n(?:    .*\n)*", text):
+                m = re.search(call, block)
+                if not m:
+                    continue
+                calls += 1
+                given = permissions(block) or {}
+                p = re.search(r"permissions: \{([^}]*)\}", block)
+                if p and not given:
+                    given = dict(re.findall(r"([\w-]+): (\w+)", p.group(1)))
+                need = {}
+                for body in jobs(read(m.group(1))).values():
+                    for k, v in (permissions(body) or {}).items():
+                        need[k] = max(need.get(k, "none"), v, key=level.get)
+                w = re.search(r"(?m)^    with: \{(.*)\}$", block)
+                if w:
+                    keys = set(re.findall(r"(?:^|, )([\w-]+):", w.group(1)))
+                else:
+                    w = re.search(r"(?m)^    with:\n((?:      .*\n)*)", block)
+                    keys = set(re.findall(r"(?m)^      ([\w-]+):", w.group(1))) if w else set()
+                callee = read(m.group(1))
+                declared = re.search(r"(?ms)^    inputs:\n(.*?)^    (?!  )", callee)
+                declared = declared.group(1) if declared else ""
+                inputs = set(re.findall(r"(?m)^      ([\w-]+):\n", declared))
+                required = set(re.findall(r"(?m)^      ([\w-]+):\n(?:        (?!required).*\n)*        required: true\n",
+                                          declared))
+                with self.subTest(file=os.path.relpath(path, ROOT), call=m.group(1)):
+                    for k, v in need.items():
+                        self.assertGreaterEqual(level[given.get(k, "none")], level[v], (k, given))
+                    self.assertLessEqual(keys, inputs, "undeclared input")
+                    self.assertLessEqual(required, keys, "required input missing")
+        self.assertEqual(calls, lines, "a call outside a job block the test reads")
+        self.assertGreaterEqual(calls, 10)
+
+    def test_sources_at_their_own_commit(self):
+        for name in self.WANT:
+            text = read(name)
+            for job, body in jobs(text).items():
+                with self.subTest(workflow=name, job=job):
+                    self.assertIn("      - name: Scripts at the commit of this workflow\n", body)
+                    own = body.split("- name: Scripts at the commit of this workflow\n", 1)[1].split("- ", 1)[0]
+                    self.assertIn("repository: bowler-hats/.github\n", own)
+                    self.assertIn("ref: ${{ steps.src.outputs.sha }}\n", own)
+                    self.assertIn("path: .common\n", own)
+                    self.assertEqual(body.count("persist-credentials: false"), body.count("actions/checkout@"))
+                    for script in re.findall(r"\.common/([\w./-]+\.(?:sh|py))", body):
+                        self.assertTrue(os.path.isfile(os.path.join(ROOT, script)), script)
+
+    def test_writing_jobs_check_their_event(self):
+        for name, job in (("version-plan.yml", "plan"), ("version.yml", "release"), ("image.yml", "publish"),
+                          ("deliver.yml", "deliver")):
+            body = jobs(read(name))[job]
+            with self.subTest(workflow=name, job=job):
+                self.assertIn('[[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]]', body)
+
+    def test_source_step(self):
+        """The first step of each job stops unless the workflow comes from this repository, at a full commit."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        cases = [({"workflow_repository": "bowler-hats/.github", "workflow_sha": sha}, 0),
+                 ({"workflow_repository": "someone/.github", "workflow_sha": sha}, 1),
+                 ({"workflow_repository": "bowler-hats/.github", "workflow_sha": "main"}, 1)]
+        for name in self.WANT:
+            for job_name, body in jobs(read(name)).items():
+                title = re.search(r"- name: (Source of this workflow[^\n]*)\n", body).group(1)
+                script = step_run(body, title)
+                for job, want in cases:
+                    env = {"JOB": json.dumps(job), "EVENT": "push", "REF": "refs/heads/main", "DEFAULT": "main",
+                           "IMAGE": "app", "VERSION": "v1.2.0", "FILES": "deploy-files", "ASSETS": "",
+                           "PLATFORMS": "linux/amd64,linux/arm64"}
+                    with self.subTest(workflow=name, step=job_name, job=job), tempfile.TemporaryDirectory() as d:
+                        out = os.path.join(d, "out")
+                        r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": out},
+                                           capture_output=True, text=True)
+                        self.assertEqual(r.returncode != 0, bool(want), r.stdout + r.stderr)
+
+    def test_platforms_cannot_add_an_output(self):
+        """An input written to GITHUB_OUTPUT is checked first: a newline in `platforms` would add a second `sha=`."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        job = json.dumps({"workflow_repository": "bowler-hats/.github", "workflow_sha": sha})
+        for job_name, body in [j for n in ("image-build.yml", "image.yml") for j in jobs(read(n)).items()]:
+            if "PLATFORMS" not in body:
+                continue
+            script = step_run(body, "Source of this workflow, inputs")
+            for platforms, ok in (("linux/amd64", True), ("linux/amd64,linux/arm64/v8", True),
+                                  ("linux/amd64\nsha=%s" % ("f" * 40), False), ("", False), ("linux/amd64,", False)):
+                env = {"JOB": job, "EVENT": "push", "REF": "refs/heads/main", "DEFAULT": "main", "IMAGE": "app",
+                       "VERSION": "v1.2.0", "PLATFORMS": platforms}
+                with self.subTest(job=job_name, platforms=platforms), tempfile.TemporaryDirectory() as d:
+                    out = os.path.join(d, "out")
+                    r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": out},
+                                       capture_output=True, text=True)
+                    self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                    if not ok:
+                        self.assertFalse(os.path.exists(out) and "sha=" in open(out).read())
+
+    def test_release_of_this_repository(self):
+        text = read("release.yml")
+        self.assertIn("uses: $/.github/workflows/version.yml\n    permissions:\n", text)
+        self.assertEqual(permissions(jobs(text)["version"]), {"contents": "write"})
+        check = read("check.yml")
+        self.assertIn("uses: $/.github/workflows/version-check.yml\n    permissions:\n", check)
+        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests\]\n    if: \$\{\{ always\(\) \}\}\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
