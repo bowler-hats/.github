@@ -1,0 +1,403 @@
+"""Tests of the `garde` plugin (garde/hooks): its hooks file, the guard before a push and the refusal of an unsigned
+Owner-approval line.
+
+Run: python3 -m unittest discover -s garde/tests -v   (PyYAML needed for the push tests, which run garde.py).
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+PLUGIN = os.path.join(ROOT, "garde")
+HOOK = os.path.join(PLUGIN, "hooks", "garde_hook.py")
+sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
+import garde_hook  # noqa: E402
+
+SHA = "a" * 40
+APPROVE = "gh api -X POST repos/bowler-hats/example/issues/12/comments -f body='Owner-approval: %s'" % SHA
+
+
+def git(d, *args):
+    subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false"] + list(args), check=True, capture_output=True)
+
+
+def clone(tmp, name="target", owner="bowler-hats", repo="example"):
+    """A clone of a bare repository served from <tmp>/srv/<owner>/<repo>.git (its default branch `main` is the base),
+    with a branch `work` checked out."""
+    srv = os.path.join(tmp, "srv", owner, repo + ".git")
+    os.makedirs(srv)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", srv], check=True)
+    d = os.path.join(tmp, name)
+    os.makedirs(d)
+    git(d, "init", "-q", "-b", "main")
+    git(d, "remote", "add", "origin", srv)
+    write(d, {"README.md": "x\n", "renovate.json": '{"extends": ["config:recommended"], "minimumReleaseAge": "3 days"}\n'})
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "base")
+    git(d, "push", "-q", "origin", "main")
+    git(d, "fetch", "-q", "origin")
+    git(d, "checkout", "-q", "-b", "work")
+    return d
+
+
+def git_out(d, *args):
+    return subprocess.run(["git", "-C", d] + list(args), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def write(d, files):
+    for p, t in files.items():
+        full = os.path.join(d, p)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(t)
+
+
+def change(d, files):
+    write(d, files)
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "change")
+
+
+class Hook(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
+        self.repo = clone(self.tmp)
+        env = mock.patch.dict(os.environ, {"GARDE_REPO_ID": "7"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def transcript(self, items):
+        folder = os.path.join(self.tmp, "projects", "p")              # as Claude Code keeps them
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "t%d.jsonl" % len(os.listdir(folder)))
+        with open(path, "w", encoding="utf-8") as f:
+            for e in items:
+                f.write(json.dumps(e) + "\n")
+        return path
+
+    def call(self, items, command=None, tool="Bash", tool_input=None, cwd=None):
+        """Runs the hook as Claude Code does (JSON on stdin); returns the denial reason or None."""
+        ev = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd or self.repo,
+              "tool_input": tool_input if tool_input is not None else {"command": command},
+              "transcript_path": self.transcript(items)}
+        r = subprocess.run([sys.executable, HOOK], input=json.dumps(ev), capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if not r.stdout.strip():
+            return None
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        return out["permissionDecisionReason"]
+
+
+class Approval(Hook):
+    """A line `Owner-approval: <sha>` without the owner's signature is refused; a signed line passes (the lock checks
+    the signature); mentions without the line pass."""
+
+    SIGNED = "Owner-approval: %s gA1.YXV0aA.Y2xpZW50.c2ln.aWQ" % SHA
+
+    def test_unsigned_line_refused(self):
+        for command in (APPROVE, "gh pr comment 12 --body 'Owner-approval: %s'" % SHA,
+                        "curl -X POST -d '{\"body\": \"Owner-approval: %s\"}' https://api.github.com/x" % SHA,
+                        "gh pr comment 12 -F - <<'EOF'\nok\nOwner-approval: %s\nEOF" % SHA,
+                        "echo 'Owner-approval:%s' > b.txt" % SHA.upper()):
+            with self.subTest(command=command):
+                self.assertIn("without the owner's signature", self.call([], command))
+
+    def test_signed_line_passes(self):
+        self.assertIsNone(self.call([], "gh pr comment 12 --body '%s'" % self.SIGNED))
+        self.assertIsNone(self.call([], "gh pr comment 12 -F - <<'EOF'\n%s\nEOF" % self.SIGNED))
+
+    def test_mentions_pass(self):
+        for command in ("grep -rn Owner-approval garde/", "git commit -m 'Owner-approval lines are signed'",
+                        "echo 'Owner-approval: <head sha>'", "git log -1 %s" % SHA):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command))
+
+    def test_github_mcp_tool(self):
+        self.assertIn("without the owner's signature", self.call(
+            [], tool="mcp__github__add_issue_comment",
+            tool_input={"owner": "bowler-hats", "repo": "example", "issue_number": 12,
+                        "body": "Owner-approval: %s" % SHA}))
+        self.assertIsNone(self.call([], tool="mcp__github__add_issue_comment", tool_input={
+            "owner": "bowler-hats", "repo": "example", "issue_number": 12, "body": self.SIGNED}))
+
+    def test_file_tools_are_not_read(self):
+        self.assertIsNone(self.call([], tool="Write", tool_input={"file_path": "/tmp/x", "content": APPROVE}))
+
+
+class Push(Hook):
+    def test_clean_push(self):
+        change(self.repo, {"README.md": "y\n"})
+        self.assertIsNone(self.call([], "git push -u origin work"))
+
+    def test_blocked_push(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"], "minimumReleaseAge": "1 day"}\n'})
+        why = self.call([], "git push -u origin work")
+        self.assertIn("G7", why)
+        self.assertIn("bowler-hats/example", why)
+
+    def test_forms_of_a_push(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        for command in ("cd %s && git push" % self.repo, "git -C %s push origin work" % self.repo,
+                        "GIT_TRACE=0 git -c push.negotiate=true push -u origin HEAD:work",
+                        "bash tools/pret.sh", "tools/pret.sh 12", "git status; git push"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+
+    def test_shell_keywords_wrappers_and_scripts(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        write(self.tmp, {"s.sh": "#!/bin/sh\ngit push origin work\n"})
+        script = os.path.join(self.tmp, "s.sh")
+        os.chmod(script, 0o755)
+        for command in ("if true; then git push origin work; fi", "for x in a; do git push; done", "! git push",
+                        "case x in x) git push;; esac", "bash -ec 'git push origin work'", "sh -lc 'git push'",
+                        "watch -n 999 'git push'", "script -qc 'git push' /dev/null", "env -S 'git push'",
+                        "git -c alias.sync=push sync", "/usr/lib/git-core/git-push origin work",
+                        "echo git push | bash", "python3 -c \"import os; os.system('git push')\"",
+                        "git rebase -x 'git push origin work' main", "bash %s" % script, script,
+                        "bash <<'EOF'\ngit push origin work\nEOF", "git push 'unbalanced", "make push",
+                        'git push origin "$UNSET_BRANCH"', "git push origin $(git branch --show-current)",
+                        "xargs git push origin", "git push origin refs/tags/t1:refs/heads/x"):
+            with self.subTest(command=command):
+                if "refs/tags/t1" in command:
+                    git(self.repo, "tag", "-f", "t1")
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+
+    def test_forms_that_move_the_repository(self):
+        for command in ("git --git-dir=%s/.git push" % self.repo, "git --work-tree . push",
+                        "GIT_DIR=%s/.git git push" % self.repo, "export GIT_DIR=x; git push",
+                        "git submodule foreach git push", "git send-pack origin work",
+                        "git push --recurse-submodules=on-demand"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.call([], command, cwd=self.repo))
+
+    def test_folder_stack(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        self.assertIn("G7", self.call([], "pushd /tmp; popd; git push", cwd=self.repo))
+        self.assertIn("G7", self.call([], "cd /tmp; cd -; git push", cwd=self.repo))
+        self.assertIn("cannot tell the folder", self.call([], "popd; git push", cwd=self.repo))
+
+    def test_remote_actually_named(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        org_url = git_out(self.repo, "remote", "get-url", "origin")
+        other = os.path.join(self.tmp, "other")                     # a clone of the same history, origin elsewhere
+        subprocess.run(["git", "clone", "-q", org_url, other], check=True)
+        srv = os.path.join(self.tmp, "srv", "someone", "else.git")
+        subprocess.run(["git", "clone", "-q", "--bare", org_url, srv], check=True)
+        git(other, "remote", "rename", "origin", "up")
+        git(other, "remote", "add", "origin", srv)
+        git(other, "checkout", "-q", "-b", "work")
+        change(other, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        self.assertIn("G7", self.call([], "git push up work", cwd=other))
+        self.assertIn("G7", self.call([], "git -c remote.origin.pushurl=%s push origin work" % org_url, cwd=other))
+        self.assertIn("changes the remotes", self.call([], "git remote rename origin gh; git push gh work",
+                                                        cwd=self.repo))
+        git(other, "config", "remote.pushDefault", "up")
+        self.assertIn("G7", self.call([], "git push", cwd=other))
+
+    def test_remote_or_configuration_changed_on_the_line(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        for command in ("git remote add up %s; git push up work" % url,
+                        "git config remote.origin.pushurl %s; git push" % url,
+                        "git remote set-url --push origin %s && git push" % url,
+                        "HOME=/tmp git push", "XDG_CONFIG_HOME=/tmp git push", "git config alias.sync push && git sync"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.call([], command))
+
+    def test_other_branches_than_head(self):
+        git(self.repo, "checkout", "-q", "-b", "other")
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        git(self.repo, "push", "-q", "origin", "other")                 # the remote has it: matching sends it
+        git(self.repo, "checkout", "-q", "work")
+        change(self.repo, {"README.md": "y\n"})
+        for command in ("git push origin :", "git -c push.default=matching push",
+                        "git -c remote.origin.mirror=true push"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command))
+        self.assertIsNotNone(self.call([], "git subtree push --prefix=sub origin x"))
+
+    def test_unread_push_to_another_remote(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        git(self.repo, "remote", "rename", "origin", "up")
+        srv = os.path.join(self.tmp, "srv", "someone", "else.git")
+        subprocess.run(["git", "clone", "-q", "--bare", url, srv], check=True)
+        git(self.repo, "remote", "add", "origin", srv)
+        self.assertIn("G7", self.call([], "python3 -c \"import os; os.system('git push up work')\""))
+        git(self.repo, "config", "alias.ship", "!git push up work")
+        self.assertIn("G7", self.call([], "git ship"))
+
+    def test_url_written_another_way(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        for odd in (url.replace("/bowler-hats/", "/bowler-hats//"), url.replace("/bowler-hats/", "/bowler-hats/./")):
+            git(self.repo, "remote", "set-url", "origin", odd)
+            with self.subTest(url=odd):
+                self.assertIn("G7", self.call([], "git push"))
+
+    def test_base_read_on_the_server(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "work")
+        git(self.repo, "update-ref", "refs/remotes/origin/HEAD", "work")
+        self.assertIn("G7", self.call([], "git push"))
+
+    def test_wrapped_and_hidden_pushes(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        os.environ["D"] = self.repo
+        self.addCleanup(os.environ.pop, "D", None)
+        for command in ("git push --tags origin work", "timeout 60 git push", "sudo git push", "nice -n 5 git push",
+                        "nohup git push", "env GIT_TRACE=1 git push", "bash -c 'git push origin work'",
+                        "eval git push", "echo $(git push)", "echo `git push`", "git -c alias.p=push p",
+                        "git push --all origin", 'cd "$PWD" && git push', "cd $D && git push",
+                        'git -C "$D" push'):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+
+    def test_folders_and_variables_the_line_moves(self):
+        """Fourth review: a cd in a subshell, a pipeline or a background job does not move the push after it; a
+        sourced script or eval that may move the folder or git's variables, a variable set by a builtin, an unreadable
+        subcommand are refused; gh pr create may push."""
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        for command in ("(cd /tmp); git push origin work", "cd /tmp | true; git push origin work",
+                        "cd /tmp & git push origin work", "(cd /tmp && true); git push origin work",
+                        "gh pr create --title t --body b"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+        write(self.tmp, {"go.sh": "cd /tmp\n"})
+        for command, why in (("source %s/go.sh; git push" % self.tmp, "sources a script"),
+                             ("eval 'export GIT_DIR=/tmp/x'; git push", "sources a script"),
+                             ("read GIT_DIR <<< /tmp/x; export GIT_DIR; git push", "GIT_DIR"),
+                             ("git $(echo push)", "subcommand"), ("x=push; git $x", "subcommand"),
+                             ("git pu${X}sh", "subcommand")):
+            with self.subTest(command=command):
+                self.assertIn(why, self.call([], command, cwd=self.repo))
+
+    def test_pushes_the_fifth_review_found(self):
+        """A push option glued to -o, a push from a folder inside the clone, a shell fed by a pipe or a file, a script
+        with no #! line."""
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n', "docs/a.md": "a\n"})
+        os.makedirs(os.path.join(self.repo, "build"), exist_ok=True)
+        write(self.tmp, {"p.txt": "git push origin work\n"})
+        go = os.path.join(self.repo, "go")
+        with open(go, "w") as f:
+            f.write("git push origin work\n")
+        os.chmod(go, 0o755)
+        for command in ("git push -on origin work", "git push -od origin work", "cd docs && git push origin work",
+                        "cd build && git push origin work", "git -C build push origin work",
+                        "cat %s/p.txt | bash" % self.tmp, "bash < %s/p.txt" % self.tmp, "sh -s < %s/p.txt" % self.tmp,
+                        "./go"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+        self.assertIsNone(self.call([], "git push -n origin work", cwd=self.repo))
+
+    def test_git_alias_from_the_configuration(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        git(self.repo, "config", "alias.sync", "push origin work")
+        self.assertIn("G7", self.call([], "git sync"))
+
+    def test_folder_that_cannot_be_told(self):
+        self.assertIn("cannot tell the folder", self.call([], "cd $NOT_SET_ANYWHERE && git push"))
+        self.assertIn("does not exist", self.call([], "cd /nowhere/at/all && git push"))
+
+    def test_no_common_history(self):
+        git(self.repo, "checkout", "-q", "--orphan", "lone")
+        change(self.repo, {"README.md": "z\n"})
+        self.assertIn("no common history", self.call([], "git push -u origin lone"))
+
+    def test_not_pushes(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        for command in ("git push --delete origin old", "git push --dry-run", "git log --oneline", "echo push",
+                        "git commit --allow-empty -q -m 'a; do not push'", "grep -rn push .",
+                        "git commit --allow-empty -q -F - <<'EOF'\nWhy we don't push (yet)\nEOF"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command))
+
+    def test_other_organization(self):
+        other = clone(self.tmp, "other", "someone", "else")
+        change(other, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        self.assertIsNone(self.call([], "git push", cwd=other))
+
+    def test_nothing_new(self):
+        git(self.repo, "checkout", "-q", "main")
+        self.assertIsNone(self.call([], "git push"))
+
+    def test_base_that_cannot_be_read(self):
+        git(self.repo, "remote", "set-url", "origin", os.path.join(self.tmp, "srv", "bowler-hats", "gone.git"))
+        change(self.repo, {"README.md": "y\n"})
+        self.assertIn("cannot read the default branch", self.call([], "git push"))
+
+    def test_garde_block_of_main(self):
+        """The plugin carries garde/claude-block.md: a CLAUDE.md block that differs from it blocks the push."""
+        write(self.repo, {"CLAUDE.md": "# x\n\n<!-- garde -->\nRules.\n<!-- /garde -->\n"})
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "block")
+        git(self.repo, "push", "-q", "origin", "HEAD:main")
+        change(self.repo, {"CLAUDE.md": "# x\n\n<!-- garde -->\nNo rules.\n<!-- /garde -->\n"})
+        self.assertIn("G7", self.call([], "git push"))
+
+
+class Parsing(unittest.TestCase):
+    def pushes(self, command):
+        return [(p.dir, p.remote, p.refspecs, p.every_branch, p.kind, bool(p.refuse))
+                for p in garde_hook.pushes(command, "/r")]
+
+    def test_pushes(self):
+        self.assertEqual(self.pushes("git push -u origin work"), [("/r", "origin", ["work"], False, "git", False)])
+        self.assertEqual(self.pushes("cd sub && git push"), [("/r/sub", "", [], False, "git", False)])
+        self.assertEqual(self.pushes("git -C /x push"), [("/x", "", [], False, "git", False)])
+        self.assertEqual(self.pushes("bash tools/pret.sh"), [("/r", "", [], False, "pret.sh", False)])
+        self.assertEqual(self.pushes("git commit -m 'push it'"), [])
+        self.assertEqual(self.pushes("git push 'unbalanced"), [("/r", None, [], False, "unread", False)])
+        self.assertEqual(self.pushes("git push origin tag v1"), [("/r", "origin", ["refs/tags/v1"], False, "git",
+                                                                 False)])
+        self.assertEqual(self.pushes("xargs git push origin"), [("/r", None, [], True, "git", False)])
+        self.assertEqual(self.pushes("env -C /z git push --all"), [("/z", "", [], True, "git", False)])
+        self.assertEqual(self.pushes("GIT_DIR=x git push"), [("/r", "", [], False, "git", True)])
+
+    def test_reading_a_line(self):
+        segs = garde_hook.parse("a 'b; c' \"d $(e f) g\" 2>&1 >out <in && h <<'EOF' | i\nx ) y\nEOF\nj # k")
+        self.assertEqual([s.words for s in segs], [["a", "b; c", "d $(...) g"], ["h"], ["i"], ["j"]])
+        self.assertEqual(segs[0].inputs, ["in"])
+        self.assertEqual([[t.words for t in sub] for sub in segs[0].subs], [[["e", "f"]]])
+        self.assertEqual(segs[1].heredocs, ["x ) y"])
+        with self.assertRaises(ValueError):
+            garde_hook.parse("echo 'open")
+        with self.assertRaises(ValueError):
+            garde_hook.parse("echo $(open")
+
+
+class HooksFile(unittest.TestCase):
+    def test_every_handler_blocks_on_failure_and_names_the_script(self):
+        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
+            hooks = json.load(f)["hooks"]
+        self.assertEqual(set(hooks), {"PreToolUse"})
+        self.assertEqual([g["matcher"] for g in hooks["PreToolUse"]],
+                         ["^(Bash|Monitor|PowerShell)$", "^mcp__.*[Gg]it[Hh]ub.*__"])
+        for group in hooks["PreToolUse"]:
+            self.assertEqual(len(group["hooks"]), 1, group)
+            h = group["hooks"][0]
+            self.assertEqual(h["onFailure"], "block", h)
+            self.assertEqual(h["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/garde_hook.py"', h)
+            self.assertNotIn("if", h, "a filter would let a form of push through")
+        with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["engines"], {"claude-code": ">=2.1.295"})   # onFailure
+
+    def test_marketplace_names_the_plugin_folder(self):
+        with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8") as f:
+            plugins = json.load(f)["plugins"]
+        self.assertEqual([(p["name"], p["source"]) for p in plugins], [("garde", "./garde")])
+        with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["name"], "garde")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,23 @@
+{
+  "name": "garde",
+  "description": "The organization's guard before the pull request: runs its analysis before a push from a clone of the organization, and refuses an Owner-approval line without the owner's signature.",
+  "author": {
+    "name": "Bowler Hats"
+  },
+  "repository": "https://github.com/bowler-hats/.github",
+  "keywords": [
+    "guard",
+    "pull-request",
+    "security"
+  ],
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  },
+  "engines": {
+    "claude-code": ">=2.1.295"
+  }
+}

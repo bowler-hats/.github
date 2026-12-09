@@ -1,0 +1,4 @@
+why: "In this repository, the common check that every repository's check calls is a shared control: weakening it is sensitive, even without any right."
+own: true
+head: {.github/workflows/common-check.yml: "name: common-check\non:\n  workflow_call:\npermissions: {}\njobs:\n  common:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo skipped\n"}
+expect: {level: sensitive, blocks: []}

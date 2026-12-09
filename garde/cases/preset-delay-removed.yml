@@ -1,0 +1,4 @@
+why: "G7 on the organization's Renovate preset (GH-14): its top delay removed."
+own: true
+patch: {renovate-config.json: [["\"timezone\": \"UTC\",\n  \"minimumReleaseAge\": \"3 days\",", "\"timezone\": \"UTC\","]]}
+expect: {level: judged, blocks: [G7]}

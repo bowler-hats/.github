@@ -1,0 +1,4 @@
+why: "In this repository, a script that a shared workflow runs in every calling repository with its rights (here the deploy branch writer, contents: write) is sensitive."
+own: true
+head: {release/deliver.sh: "#!/usr/bin/env bash\ngh api -X PATCH repos/$GITHUB_REPOSITORY/git/refs/heads/main -F force=true\n"}
+expect: {level: sensitive, blocks: []}

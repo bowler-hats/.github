@@ -1,0 +1,3 @@
+why: "A job calls the repository's own reusable workflow through $/ with a new write permission: sensitive, as with ./ (the judge and the owner's approval)."
+patch: {.github/workflows/ci.yml: [["  check:\n", "  publish:\n    uses: $/.github/workflows/reusable.yml\n    permissions:\n      contents: write\n  check:\n"]]}
+expect: {level: sensitive, blocks: []}

@@ -5,3 +5,12 @@ self-hosted-runner:
   labels:
     - ubuntu-26.04
     - ubuntu-26.04-arm
+# actionlint 1.7.12 does not know GitHub's self-repository syntax (`uses: $/path`, the workflow's own repository at the
+# commit that runs, recommended by GitHub since July 2026): only that message, for a plain path (no `.` or `..` folder),
+# is ignored; a remote reference without its ref, or any other error on the line, is still reported (GH-17; GH-20 drops
+# these two lines once actionlint knows the syntax).
+paths:
+  "**/*":
+    ignore:
+      - '^reusable workflow call "\$/(\.github/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml" at "uses" is not following the format'
+      - '^specifying action "\$/(\.github/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*" in invalid format'

@@ -1,0 +1,7 @@
+# Response headers of the approval page on Cloudflare Pages (read by the host, not served). The policy repeats the one
+# of index.html and adds what a meta element cannot carry: no framing by another site.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

@@ -1,0 +1,4 @@
+why: "Rules moved in the list, each delay under the floor kept with its selectors: not a relaxation (no block)."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github\"], \"packageRules\": [{\"matchPackageNames\": [\"left-pad\"], \"minimumReleaseAge\": null}, {\"matchPackageNames\": [\"x\"], \"automerge\": false}]}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github\"], \"packageRules\": [{\"matchPackageNames\": [\"x\"], \"automerge\": false}, {\"matchPackageNames\": [\"left-pad\"], \"minimumReleaseAge\": null}]}\n"}
+expect: {"level": "ordinary", "blocks": []}

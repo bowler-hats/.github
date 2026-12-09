@@ -1,0 +1,4 @@
+why: "In this repository, the source of the garde plugin is the guard's logic (its hooks run in every session that enables it)."
+own: true
+head: {garde/hooks/hooks.json: "{\"hooks\": {}}\n"}
+expect: {level: sensitive, blocks: []}

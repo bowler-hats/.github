@@ -1,4 +1,8 @@
 {
-  "_comment": "GitHub accounts whose comment `Owner-approval: <head sha>` releases the lock of a sensitive pull request; the commenter must also be an organization owner or member, and a user, not a bot. Read from main only; a change of this file is sensitive.",
-  "logins": ["actarus314"]
+  "_comment": "Who approves a sensitive pull request (garde/approval.py). `passkeys`: the owner's passkeys, whose signature on the approval page (`page`) releases the lock whoever posts the line. `logins`: the accounts whose own comment, typed on GitHub (not through an app, never edited) and by an organization owner or member, also does. Read from main only; a change of this file is sensitive.",
+  "page": "",
+  "passkeys": [],
+  "logins": [
+    "actarus314"
+  ]
 }

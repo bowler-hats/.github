@@ -13,9 +13,10 @@
 #   6. waits for the required checks and every other check of that head, then squash-merges it through the API at that
 #      exact head. A failed check, or the guard's `verrou` waiting for the owner, turns the pull request back into a
 #      draft, so that it does not hold the queue.
-# A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and ask for their
-# word naming the pull request, typed in the session's conversation; only then comment `Owner-approval: <head sha>`,
-# rerun `verrou` once the guard's run is finished, and run this script again (the head stays the same).
+# A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
+# link of the pull request at its head; post the signed line the owner sends back, unchanged (or let the owner comment
+# `Owner-approval: <head sha>` on GitHub), rerun `verrou` once the guard's run is finished, and run this script again
+# (the head stays the same).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -25,7 +26,7 @@
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
-# Exit codes: 0 merged; 1 error; 2 usage; 3 waiting for the owner's word (sensitive pull request); 4 a check failed;
+# Exit codes: 0 merged; 1 error; 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
 
@@ -226,7 +227,7 @@ wait_checks() {
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       if [ "$failed" = verrou ]; then
-        stop "pull request #$n is sensitive: show the owner the guard's summary and ask for their word naming it; then comment 'Owner-approval: $head', rerun the job verrou once the guard's run is finished, and run this script again" 3
+        stop "pull request #$n is sensitive: show the owner the guard's summary and, once the organization's approval page is set, the approval link for head $head; post the signed line the owner sends back, unchanged (or let the owner comment 'Owner-approval: $head' on GitHub), rerun the job verrou once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi

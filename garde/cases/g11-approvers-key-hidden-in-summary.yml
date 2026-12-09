@@ -1,0 +1,4 @@
+why: "A pull request that adds approvers writes a markup opener in one passkey's origin and its closer in a second, so that the summary would hide the second key's fingerprint from the owner: every field of approvers.json is held to its form."
+own: true
+head: {"garde/approvers.json": "{\"page\": \"\", \"logins\": [\"approver-login\"], \"passkeys\": [{\"id\": \"b3duZXI\", \"x\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\", \"y\": \"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\", \"origin\": \"https://approve.example\\n<!--\", \"rp_id\": \"approve.example\"}, {\"id\": \"c2Vzc2lvbg\", \"x\": \"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\", \"y\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\", \"origin\": \"-->\", \"rp_id\": \"-->\"}]}\n"}
+expect: {"level": "sensitive", "blocks": ["G11"]}
