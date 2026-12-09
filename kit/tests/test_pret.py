@@ -1,0 +1,400 @@
+"""Tests of kit/template/tools/pret.sh against a fake gh and a fake changie, with a real git repository and a bare
+origin in a temporary directory. Run: python3 -m unittest discover -s kit/tests"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PRET = os.path.join(HERE, "..", "template", "tools", "pret.sh")
+OLD = "2000-01-01T00:00:00Z"
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Pret(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.origin = os.path.join(self.tmp, "origin.git")
+        self.work = os.path.join(self.tmp, "work")
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", self.work], check=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git(self.work, "config", k, v)
+        self.write("README.md", "readme\n")
+        self.write("src/app.txt", "one\n")
+        self.write(".changes/unreleased/.gitkeep", "")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "start")
+        git(self.work, "remote", "add", "origin", self.origin)
+        git(self.work, "push", "-q", "origin", "main")
+        git(self.work, "checkout", "-qb", "feature")
+        with open(os.path.join(self.bin, "gh"), "w") as f:
+            f.write('#!/bin/sh\nexec python3 "%s" "$@"\n' % os.path.join(HERE, "fake_gh.py"))
+        os.chmod(os.path.join(self.bin, "gh"), 0o755)
+        os.symlink(os.path.join(HERE, "fake_changie.sh"), os.path.join(self.bin, "changie"))
+        self.state = {
+            "pulls": {"7": {"branch": "feature", "draft": True, "live": True, "author": "someone"}},
+            "files": {},
+            "check_runs": [{"id": 101, "name": "check", "status": "completed", "conclusion": "success",
+                            "started_at": OLD, "completed_at": OLD}],
+        }
+        self.log = os.path.join(self.tmp, "gh.log")
+        self.changie_log = os.path.join(self.tmp, "changie.log")
+        open(self.log, "w").close()
+        open(self.changie_log, "w").close()
+
+    def write(self, path, text):
+        full = os.path.join(self.work, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def commit(self, path, text, message="change"):
+        self.write(path, text)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", message)
+
+    def run_pret(self, *args, **env_extra):
+        path = os.path.join(self.tmp, "state.json")
+        with open(path, "w") as f:
+            json.dump(self.state, f)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_STATE=path,
+                   FAKE_ORIGIN=self.origin, FAKE_LOG=self.log, FAKE_CHANGIE_LOG=self.changie_log,
+                   PRET_REPO="org/repo", PRET_WAIT="0", PRET_TIMEOUT="1", PRET_SETTLE="0", PRET_REQUIRED="check",
+                   CHANGIE="changie")
+        env.update(env_extra)
+        r = subprocess.run(["bash", PRET, *args], cwd=self.work, env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.after = json.loads(read(path))
+        return r
+
+    def calls(self):
+        return [json.loads(line) for line in read(self.log).splitlines()]
+
+    def test_merges_a_change_without_version(self):
+        self.commit("dev/notes.md", "notes\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no delivered path changed", r.stderr)
+        self.assertEqual(self.after["merged"]["sha"], git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(self.after["merged"]["method"], "squash")
+        self.assertEqual(read(self.changie_log), "")
+        self.assertIn(["pr", "ready", "7", "-R", "org/repo"], self.calls())
+
+    def test_writes_the_version_in_the_pull_request(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.work, "log", "-1", "--format=%s"), "Release v0.1.0")
+        self.assertTrue(os.path.exists(os.path.join(self.work, ".changes", "v0.1.0.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".changes", "unreleased", "Feature-1.yaml")))
+        self.assertIn("## v0.1.0", read(os.path.join(self.work, "CHANGELOG.md")))
+        self.assertEqual(git(self.origin, "rev-parse", "refs/heads/feature"), git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(self.after["merged"]["sha"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_refuses_a_delivered_change_without_fragment(self):
+        self.commit("src/app.txt", "two\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("has no fragment", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_waits_for_another_ready_pull_request(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["8"] = {"branch": "other", "draft": False, "author": "someone"}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("still waiting for ready pull request(s) #8", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_ignores_pull_requests_of_bots(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["8"] = {"branch": "renovate/x", "draft": False, "author": "renovate[bot]"}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("#8", r.stderr)
+
+    def test_does_not_pass_the_queue_when_the_list_fails(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["list_fails"] = True
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cannot list the open pull requests", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_marks_ready_through_the_rest_path_when_graphql_is_refused(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pr_ready_fails"] = True
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/pulls/7/ccr/ready_for_review"], self.calls())
+
+    def judge(self, **kw):
+        run = {"id": 202, "name": "juge", "status": "completed", "conclusion": "failure", "started_at": OLD,
+               "completed_at": OLD}
+        run.update(kw)
+        self.state["check_runs"].append(run)
+
+    def test_reruns_the_judge_that_ran_on_the_draft(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge()
+        self.state["rerun_after"] = 3  # the rerun shows only after a few reads: the old failure must not count
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
+        self.assertEqual([c["id"] for c in self.after["check_runs"] if c["name"] == "juge"], [1202])
+
+    def test_the_new_judge_decides_when_the_old_run_stays_listed(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge()
+        self.state["keep_old"] = True
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(c["id"] for c in self.after["check_runs"] if c["name"] == "juge"), [202, 1202])
+
+    def test_does_not_rerun_the_judge_of_a_ready_pull_request(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["draft"] = False
+        self.judge(conclusion="neutral")  # did not pass, but this run did not mark the pull request ready
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+
+    def test_keeps_a_judge_that_passed(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(conclusion="success")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+
+    def test_retries_the_rerun_while_the_guard_run_is_busy(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge()
+        self.state["rerun_busy"] = 2
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        reruns = [c for c in self.calls() if c[-1].endswith("/rerun")]
+        self.assertEqual(len(reruns), 3)
+
+    def test_waits_for_a_judge_still_running_from_the_draft(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
+
+    def test_keeps_a_judge_that_passes_once_finished(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
+        self.state["complete_as"] = "success"
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+
+    def test_does_not_rerun_a_judge_started_once_ready(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(started_at="2999-01-01T00:00:00Z")  # started after this run marked the pull request ready
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+
+    def test_waits_for_a_required_check_skipped_on_the_draft(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0].update(conclusion="skipped")
+        self.state["new_runs"] = [{"after": 3, "run": {"id": 111, "name": "check", "status": "completed",
+                                                       "conclusion": "failure", "completed_at": OLD}}]
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 4, r.stderr)  # the real run, not the skipped one, decides
+        self.assertNotIn("merged", self.after)
+
+    def test_a_skipped_required_check_never_run_again_does_not_merge(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0].update(conclusion="skipped")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5)
+        self.assertNotIn("merged", self.after)
+
+    def test_stops_on_a_sensitive_pull_request(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("ask for their word", r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_stops_on_a_failed_check(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("failed: check", r.stderr)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_stops_on_a_failed_status(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["status"] = {"total_count": 1, "state": "failure"}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+
+    def test_waits_for_a_pending_check(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0]["status"] = "in_progress"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("checks still pending", r.stderr)
+
+    def test_stops_at_once_on_a_failure_while_others_run(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        self.state["check_runs"].append({"id": 102, "name": "slow", "status": "in_progress", "started_at": OLD})
+        r = self.run_pret(PRET_TIMEOUT="30")
+        self.assertEqual(r.returncode, 4)
+
+    def test_stops_on_an_errored_status(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["status"] = {"total_count": 1, "state": "error"}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+
+    def test_waits_for_a_required_check_not_there_yet(self):
+        self.commit("dev/notes.md", "notes\n")
+        r = self.run_pret(PRET_REQUIRED="check garde")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("missing garde", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_second_run_keeps_the_head_and_its_version(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        self.assertEqual(self.run_pret().returncode, 4)
+        first = git(self.work, "rev-parse", "HEAD")
+        self.state = self.after
+        self.state["check_runs"][0]["conclusion"] = "success"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), first)
+        self.assertEqual(self.after["merged"]["sha"], first)
+        subjects = git(self.work, "log", "--format=%s", "main..HEAD").splitlines()
+        self.assertEqual(subjects.count("Release v0.1.0"), 1)
+        self.assertFalse([s for s in subjects if s.startswith("Revert")])
+
+    def test_merge_title_names_the_pull_request(self):
+        self.commit("dev/notes.md", "notes\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.after["merged"]["title"], "A change (#7)")
+
+    def test_another_refusal_stops_without_a_new_round(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["merge_refusals"] = 1
+        self.state["merge_refusal"] = "Repository rule violations found"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Repository rule violations", r.stderr)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        self.assertEqual(git(self.work, "log", "--format=%s", "main..HEAD").splitlines().count("Release v0.1.0"), 1)
+
+    def test_third_round_reverts_only_what_is_not_reverted(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["merge_refusals"] = 2
+        self.state["move_base"] = True
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        subjects = git(self.work, "log", "--format=%s", "main..HEAD").splitlines()
+        self.assertEqual(subjects.count("Release v0.1.0"), 3)
+        self.assertEqual(sum(s.startswith('Revert "Release') for s in subjects), 2)
+        self.assertFalse([s for s in subjects if s.startswith('Revert "Revert')])
+
+    def test_environment_wins_over_pret_conf(self):
+        self.commit("tools/pret.conf", "PRET_REQUIRED='check missing-one'\n")
+        os.makedirs(os.path.join(self.work, "tools"), exist_ok=True)
+        shutil.copy(PRET, os.path.join(self.work, "tools", "pret.sh"))
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "tools")
+        path = os.path.join(self.tmp, "state.json")
+        with open(path, "w") as f:
+            json.dump(self.state, f)
+        base = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_STATE=path,
+                    FAKE_ORIGIN=self.origin, FAKE_LOG=self.log, FAKE_CHANGIE_LOG=self.changie_log,
+                    PRET_REPO="org/repo", PRET_WAIT="0", PRET_TIMEOUT="1", PRET_SETTLE="0", CHANGIE="changie")
+        r = subprocess.run(["bash", "tools/pret.sh"], cwd=self.work, env=base, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("missing missing-one", r.stderr)
+        with open(path, "w") as f:
+            json.dump(self.state, f)
+        r = subprocess.run(["bash", "tools/pret.sh"], cwd=self.work, env=dict(base, PRET_REQUIRED="check"),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_new_round_reverts_the_earlier_release_once(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["merge_refusals"] = 1
+        self.state["move_base"] = True
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        subjects = git(self.work, "log", "--format=%s", "main..HEAD").splitlines()
+        self.assertEqual(subjects.count("Release v0.1.0"), 2)
+        self.assertEqual(sum(s.startswith('Revert "Release') for s in subjects), 1)
+        self.assertEqual(self.after["merged"]["sha"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_updates_the_branch_with_its_base(self):
+        git(self.work, "checkout", "-q", "main")
+        self.commit("other.txt", "x\n")
+        git(self.work, "push", "-q", "origin", "main")
+        git(self.work, "checkout", "-q", "feature")
+        self.commit("dev/notes.md", "notes\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.work, "other.txt")))
+
+    def test_stops_on_a_conflict_with_the_base(self):
+        git(self.work, "checkout", "-q", "main")
+        self.commit("src/app.txt", "base\n")
+        git(self.work, "push", "-q", "origin", "main")
+        git(self.work, "checkout", "-q", "feature")
+        self.commit("src/app.txt", "branch\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("conflicts with main", r.stderr)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_says_when_changie_does_not_run(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        r = self.run_pret(FAKE_CHANGIE_BROKEN="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("does not run", r.stderr)
+        self.assertNotIn("no fragment", r.stderr)
+
+    def test_refuses_uncommitted_changes(self):
+        self.write("dev/notes.md", "dirty\n")
+        git(self.work, "add", "dev/notes.md")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("uncommitted", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 # Check of this repository, under the job name `check` that the organization's rulesets require: the guard's tests and
 # public attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request
-# is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11); then the guard's tools on this
-# repository (whole history for gitleaks). Read-only token; no secret.
+# is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11); the starter kit's tests; then
+# the guard's tools on this repository (whole history for gitleaks). Read-only token; no secret.
 name: check
 on:
   pull_request:
@@ -26,5 +26,7 @@ jobs:
         env:
           GARDE_TOOLS: ${{ runner.temp }}/garde-tools
         run: '"$GARDE_TOOLS/venv/bin/python" -m unittest discover -s garde/tests -v'
+      - name: Tests of the starter kit (pret.sh against a fake gh)
+        run: python3 -m unittest discover -s kit/tests -v
       - name: Guard tools on this repository (whole history for gitleaks)
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" garde/garde.py analyse --target . --garde . --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo bowler-hats/.github --repo-id 1483780929'

@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Marks the pull request of this branch ready and merges it, one ready pull request at a time in the repository, so
+# that the default branch never holds an intermediate state (the number is written in the pull request, before it
+# merges):
+#   1. waits while another pull request written by a person is ready (bots' pull requests, Renovate's, merge by
+#      themselves or wait for a session, and never hold the queue);
+#   2. brings the branch up to date with its base (a merge commit: no force push); a release commit that an earlier run
+#      left on the branch is reverted first, unless the branch is still up to date and nothing came after it;
+#   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
+#      (a fragment in .changes/unreleased is then required);
+#   4. pushes (only when the head changed) and marks the pull request ready;
+#   5. when this run marked it ready: reruns the guard's judge that did not pass while it was a draft;
+#   6. waits for the required checks and every other check of that head, then squash-merges it through the API at that
+#      exact head. A failed check, or the guard's `verrou` waiting for the owner, turns the pull request back into a
+#      draft, so that it does not hold the queue.
+# A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and ask for their
+# word naming the pull request, typed in the session's conversation; only then comment `Owner-approval: <head sha>`,
+# rerun `verrou` once the guard's run is finished, and run this script again (the head stays the same).
+#
+# Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
+# Settings, from tools/pret.conf (bash), the environment winning:
+#   NOT_DELIVERED  extended regex of the paths that never take a version (notes, CI, agent and tool settings)
+#   PRET_REQUIRED  check runs that must be present and passed ("check garde juge verrou")
+#   PRET_WAIT      seconds between two polls (30)      PRET_TIMEOUT  seconds before giving up on a wait (3600)
+#   PRET_REPO      owner/name, when the remote URL does not tell it
+#   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
+# Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
+# Exit codes: 0 merged; 1 error; 2 usage; 3 waiting for the owner's word (sensitive pull request); 4 a check failed;
+# 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE CHANGIE"
+for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"; fi; done
+# shellcheck source=/dev/null
+if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
+for k in $settings; do v="env_$k"; if [ -n "${!v+x}" ]; then printf -v "$k" '%s' "${!v}"; fi; done
+NOT_DELIVERED=${NOT_DELIVERED:-'^(dev/|\.github/|\.changes/|\.claude/|tests?/|tools/(pret\.(sh|conf)|changie\.sh)$|\.changie\.yaml$|CHANGELOG\.md$|CLAUDE\.md$|README\.md$|renovate\.json$|\.npmrc$|\.gitignore$|passation\.conf$)'}
+PRET_REQUIRED=${PRET_REQUIRED-check garde juge verrou}
+PRET_WAIT=${PRET_WAIT:-30}
+PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
+PRET_SETTLE=${PRET_SETTLE:-5}
+if [ -z "${CHANGIE:-}" ]; then
+  if [ -x "$here/changie.sh" ]; then CHANGIE=$here/changie.sh; else CHANGIE=changie; fi
+fi
+
+say() { printf 'pret: %s\n' "$*" >&2; }
+die() { say "$1"; exit "${2:-1}"; }
+api() { gh api "$@"; }
+
+[ $# -le 1 ] || die "usage: tools/pret.sh [pull request number]" 2
+if ! git diff --quiet || ! git diff --cached --quiet; then die "the working tree has uncommitted changes"; fi
+
+repo=${PRET_REPO:-}
+if [ -z "$repo" ]; then
+  url=$(git remote get-url origin)
+  repo=$(printf '%s\n' "$url" | sed -E 's#\.git$##; s#^.*[/:]([^/:]+/[^/]+)$#\1#')
+fi
+[[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "cannot tell the repository from origin; set PRET_REPO=owner/name"
+owner=${repo%%/*}
+branch=$(git symbolic-ref --short HEAD) || die "not on a branch"
+
+n=${1:-}
+if [ -z "$n" ]; then
+  list=$(api "repos/$repo/pulls?state=open&head=$owner:$branch&per_page=100") || die "cannot list the pull requests"
+  n=$(jq -r '.[0].number // empty' <<<"$list")
+  [ -n "$n" ] || die "no open pull request for branch $branch"
+fi
+[[ $n =~ ^[0-9]+$ ]] || die "pull request number expected, got: $n" 2
+
+pr() { api "repos/$repo/pulls/$n"; }
+info=$(pr) || die "cannot read pull request #$n"
+[ "$(jq -r .state <<<"$info")" = open ] || die "pull request #$n is not open"
+[ "$(jq -r .head.ref <<<"$info")" = "$branch" ] || die "pull request #$n is not the pull request of branch $branch"
+base=$(jq -r .base.ref <<<"$info")
+title=$(jq -r .title <<<"$info")
+
+delivered() { grep -Ev "$NOT_DELIVERED" || true; }
+deadline() { echo $(( $(date +%s) + PRET_TIMEOUT )); }
+over() { [ "$(date +%s)" -ge "$1" ]; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# A pull request that cannot merge now goes back to draft: it does not hold the queue of the other sessions.
+to_draft() {
+  gh pr ready "$n" -R "$repo" --undo >/dev/null 2>&1 ||
+    api -X POST "repos/$repo/pulls/$n/ccr/convert_to_draft" >/dev/null 2>&1 ||
+    say "could not turn pull request #$n back into a draft: do it by hand"
+}
+stop() { to_draft; die "$1" "$2"; }
+
+# 1. One ready pull request written by a person at a time.
+wait_turn() {
+  local until list others
+  until=$(deadline)
+  while :; do
+    list=$(api "repos/$repo/pulls?state=open&per_page=100") || die "cannot list the open pull requests"
+    others=$(jq -r --argjson n "$n" '[.[] | select(.draft == false and .number != $n and .user.type != "Bot")
+                                     | "#\(.number)"] | join(" ")' <<<"$list")
+    [ -z "$others" ] && return 0
+    over "$until" && die "still waiting for ready pull request(s) $others" 5
+    say "waiting for ready pull request(s) $others"
+    sleep "$PRET_WAIT"
+  done
+}
+
+# Release commits of this script on the branch that no later commit reverted, newest first.
+releases() {
+  local reverted
+  reverted=$(git log --format=%b FETCH_HEAD..HEAD | sed -n 's/^This reverts commit \([0-9a-f]\{40\}\)\..*/\1/p')
+  git log --format='%H %s' FETCH_HEAD..HEAD |
+    awk '$2 == "Release" && $3 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && NF == 3 {print $1}' |
+    { if [ -n "$reverted" ]; then grep -vxF "$reverted" || true; else cat; fi; }
+}
+
+# 2 and 3. Up to date with the base, and the version written once for that base.
+update_and_release() {
+  local rel c files v
+  git fetch --quiet origin "$base"
+  rel=$(releases)
+  if git merge-base --is-ancestor FETCH_HEAD HEAD && [ -n "$rel" ] && [ "$rel" = "$(git rev-parse HEAD)" ]; then
+    say "up to date with $base, version $(git log -1 --format=%s | cut -d' ' -f2) already written"
+    return 0
+  fi
+  for c in $rel; do
+    say "reverting the earlier release commit $c"
+    git revert --no-edit "$c" >/dev/null || { git revert --abort 2>/dev/null || true; die "cannot revert $c: resolve by hand"; }
+  done
+  if ! git merge-base --is-ancestor FETCH_HEAD HEAD && ! git merge --quiet --no-edit FETCH_HEAD >/dev/null 2>&1; then
+    git merge --abort 2>/dev/null || true
+    die "the branch conflicts with $base: merge $base and resolve, then run again"
+  fi
+  files=$(git diff --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
+  [ -z "$files" ] && { say "no delivered path changed: no version"; return 0; }
+  "$CHANGIE" --version >/dev/null || die "changie ($CHANGIE) does not run, and delivered paths changed (${files% })"
+  "$CHANGIE" next auto >/dev/null 2>&1 ||
+    die "delivered paths changed (${files% }) but .changes/unreleased has no fragment: add one with tools/changie.sh new --kind <Breaking|Feature|Fix> --body \"Two sentences.\""
+  "$CHANGIE" batch auto >/dev/null
+  "$CHANGIE" merge >/dev/null
+  v=$("$CHANGIE" latest)
+  git add -A .changes
+  git add -u
+  git commit --quiet -m "Release $v"
+  say "version $v written"
+}
+
+# 4. The head on GitHub, and the pull request ready.
+push_ready() {
+  local until
+  head=$(git rev-parse HEAD)
+  info=$(pr) || die "cannot read pull request #$n"
+  if [ "$(jq -r .head.sha <<<"$info")" != "$head" ]; then
+    git push --quiet origin "HEAD:refs/heads/$branch"
+    until=$(deadline)
+    until info=$(pr) && [ "$(jq -r .head.sha <<<"$info")" = "$head" ]; do
+      over "$until" && die "the pull request does not show the pushed head $head" 5
+      sleep 2
+    done
+  fi
+  ready_at=""
+  if [ "$(jq -r .draft <<<"$info")" = true ]; then
+    # gh pr ready goes through GraphQL; where only REST passes (cloud sessions), the session proxy offers this path.
+    gh pr ready "$n" -R "$repo" >/dev/null 2>&1 || api -X POST "repos/$repo/pulls/$n/ccr/ready_for_review" >/dev/null ||
+      die "cannot mark pull request #$n ready"
+    ready_at=$(now)
+  fi
+}
+
+runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
+
+# 5. The judge waits for a ready pull request and does not start again by itself: a judge of this head that started
+# before this run marked it ready, and did not pass, runs again once its workflow run is over.
+stale=""
+rerun_judge() {
+  local until ids id run out
+  [ -n "$ready_at" ] || return 0
+  ids=$(runs | jq -r --arg t "$ready_at" '.check_runs[]
+          | select(.name == "juge" and .started_at < $t and .conclusion != "success") | .id') ||
+    die "cannot read the checks of $head"
+  for id in $ids; do
+    until=$(deadline)
+    while :; do
+      run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
+      if [ "$(jq -r .status <<<"$run")" = completed ]; then
+        # It may have seen the pull request ready and passed: then it stays.
+        [ "$(jq -r .conclusion <<<"$run")" = success ] && continue 2
+        if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
+        # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
+        case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
+      fi
+      over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
+      sleep "$PRET_WAIT"
+    done
+    say "reran the guard's judge (job $id)"
+    stale="$stale $id"
+  done
+}
+
+# 6. Every check of the head, the required ones present, then the merge at that head.
+wait_checks() {
+  local until data pending failed state missing name
+  until=$(deadline)
+  sleep "$PRET_SETTLE" # checks of a new head take a few seconds to appear
+  while :; do
+    data=$(runs) || die "cannot read the checks of $head"
+    # The combined status is "pending" when the commit has no status at all.
+    state=$(api "repos/$repo/commits/$head/status" | jq -r 'if .total_count == 0 then "success" else .state end') ||
+      die "cannot read the statuses of $head"
+    # Stale runs: a judge this run reran, and a required check skipped before this run marked the pull request ready
+    # (a check that skips drafts runs again once it is ready; a skipped required check would count as passed). A stale
+    # run counts as pending until another run of its name appears, and then no longer counts at all.
+    data=$(jq --arg s "$stale" --arg t "$ready_at" --arg req "$PRET_REQUIRED" '($s | split(" ") | map(select(. != ""))) as $old
+             | ($req | split(" ") | map(select(. != ""))) as $names | .check_runs as $all
+             | .check_runs = [$all[] | . as $r
+                 | (((.id | tostring) | IN($old[])) or ($t != "" and .conclusion == "skipped" and .started_at < $t
+                    and (.name | IN($names[])))) as $st
+                 | ([$all[] | select(.name == $r.name and .id != $r.id)] | length > 0) as $replaced
+                 | select(($st and $replaced) | not) | .stale = ($st and ($replaced | not))]' <<<"$data")
+    missing=""
+    for name in $PRET_REQUIRED; do
+      jq -e --arg x "$name" 'any(.check_runs[]; .name == $x)' <<<"$data" >/dev/null || missing="$missing $name"
+    done
+    pending=$(jq -r '[.check_runs[] | select(.status != "completed" or .stale)] | length' <<<"$data")
+    failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
+                  and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
+    if [ -n "$failed" ] && [ "$failed" != verrou ]; then stop "failed: $failed" 4; fi
+    if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
+    if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
+      if [ "$failed" = verrou ]; then
+        stop "pull request #$n is sensitive: show the owner the guard's summary and ask for their word naming it; then comment 'Owner-approval: $head', rerun the job verrou once the guard's run is finished, and run this script again" 3
+      fi
+      return 0
+    fi
+    over "$until" && die "checks still pending on $head:${missing:+ missing$missing}" 5
+    sleep "$PRET_WAIT"
+  done
+}
+
+for round in 1 2 3; do
+  wait_turn
+  update_and_release
+  push_ready
+  rerun_judge
+  wait_checks
+  if out=$(api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash -f sha="$head" \
+             -f commit_title="$title (#$n)" 2>&1); then
+    say "merged #$n: $(jq -r .sha <<<"$out" 2>/dev/null || echo "$out")"
+    exit 0
+  fi
+  # Another round only when the base or the head moved under the merge; any other refusal is for a person to read.
+  case "$out" in
+    *"Base branch was modified"* | *"Head branch was modified"* | *"out of date"* | *"is not up to date"*)
+      say "merge refused (round $round): $out" ;;
+    *) stop "merge refused: $out" 1 ;;
+  esac
+done
+die "pull request #$n could not be merged"
