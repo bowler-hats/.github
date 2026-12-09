@@ -1,0 +1,20 @@
+# Starter kit
+
+What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), then fills the `<...>` placeholders. The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
+
+| File | Role |
+|---|---|
+| `README.md` | presentation; links the organization's security policy and contribution note, which live once, in this repository |
+| `CLAUDE.md` | session instructions, with the shared `<!-- garde -->` block copied word for word (the guard blocks a block that differs) |
+| `CHANGELOG.md`, `.changie.yaml`, `.changes/` | versions `X.Y.Z` computed by [changie](https://changie.dev) from one fragment per pull request; `## vX.Y.Z (YYYY-MM-DD)`, two sentences, newest first |
+| `tools/changie.sh` | runs changie at a pinned version (downloaded once, checked against its published SHA-256); sessions call it non-interactively: `tools/changie.sh new --kind Fix --body "..."` |
+| `tools/pret.sh`, `tools/pret.conf` | one ready pull request at a time: brings the branch up to date, writes the version in the pull request, marks it ready, reruns the guard's judge, waits for the checks and squash-merges at the tested head; `pret.conf` lists the paths that never take a version and the checks that must be there; exit codes in the script's header |
+| `.npmrc` | npm waits 3 days for a new version, runs no install script, takes nothing from git or a URL; kept even without npm today |
+| `.claude/settings.json` | the agent may not read `.env` files nor force-push (a convenience: the rulesets are what forbid force pushes to the default branch); applies to local sessions only (cloud project threads do not apply a repository's settings: the cloud environment and the `garde` plugin hold that role there) |
+| `renovate.json` | extends the organization's preset (`renovate-config.json` of this repository); a repository adds only what is its own (merge hours, exceptions) |
+| `passation.conf`, `dev/` | handover notes (in French, one English line on top) and their checks |
+| `.gitignore` | `.env` files and the handover tools installed per session |
+
+No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
+
+`tests/` holds the tests of `pret.sh`, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.
