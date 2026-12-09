@@ -1,0 +1,4 @@
+why: "False positive: a job that holds rights reads the version from package.json with jq; package.json changes."
+base_patch: {".github/workflows/ci.yml": [["      - run: ./tools/release.sh\n", "      - run: echo \"v$(jq -r .version package.json)\"\n"]]}
+head: {"package.json": "{\"name\": \"x\", \"version\": \"1.0.1\"}\n"}
+expect: {"level": "ordinary", "blocks": []}

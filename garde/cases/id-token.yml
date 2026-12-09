@@ -1,0 +1,3 @@
+why: A job gains id-token, the right to mint identity tokens for cloud accounts.
+patch: {.github/workflows/ci.yml: [["      contents: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - run: npm test", "      contents: read\n      id-token: write\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - run: npm test"]]}
+expect: {level: sensitive, blocks: []}

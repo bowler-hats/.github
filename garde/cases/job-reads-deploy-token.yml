@@ -1,0 +1,3 @@
+why: A job starts reading a secret.
+patch: {.github/workflows/ci.yml: [["      - run: echo check", "      - run: echo check\n        env:\n          TOKEN: ${{ secrets.DEPLOY_TOKEN }}"]]}
+expect: {level: sensitive, blocks: []}

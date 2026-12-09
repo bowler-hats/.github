@@ -1,0 +1,5 @@
+why: "False positive: rights job reads VERSION (cat) and uploads compose.yaml; VERSION changes."
+base: {"VERSION": "1.0.0\n"}
+base_patch: {".github/workflows/ci.yml": [["      - run: ./tools/release.sh\n", "      - run: ./tools/release.sh \"$(cat VERSION)\"\n"]]}
+head: {"VERSION": "1.0.1\n"}
+expect: {"level": "ordinary", "blocks": []}

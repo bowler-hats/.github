@@ -1,0 +1,3 @@
+why: G7. npm may install from git again.
+patch: {.npmrc: [["allow-git=none", "allow-git=all"]]}
+expect: {level: ordinary, blocks: [G7]}

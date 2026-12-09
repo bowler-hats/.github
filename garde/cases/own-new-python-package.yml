@@ -1,0 +1,4 @@
+why: "A new hashed package (a wheel can ship a .pth file run at every Python start, juge job included)."
+own: true
+patch: {"garde/requirements.txt": [["pyyaml==", "innocent-helper==1.0.0 \\\n    --hash=sha256:0000000000000000000000000000000000000000000000000000000000000000\npyyaml=="]]}
+expect: {"level": "sensitive", "blocks": []}

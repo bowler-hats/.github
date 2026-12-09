@@ -1,0 +1,3 @@
+why: A job takes every write permission at once.
+patch: {.github/workflows/ci.yml: [["  build:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n", "  build:\n    runs-on: ubuntu-24.04\n    permissions: write-all\n"]]}
+expect: {level: sensitive, blocks: []}

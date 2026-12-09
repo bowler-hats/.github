@@ -1,0 +1,5 @@
+why: "Settings enable a plugin from a local marketplace folder; the plugin's hook script is emptied."
+base: {"plugins/.claude-plugin/marketplace.json": "{\"name\": \"m\", \"plugins\": [{\"name\": \"p\", \"source\": \"./p\"}]}\n", "plugins/p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"}]}]}}\n", "plugins/p/hooks/guard.sh": "#!/bin/sh\nexit 2\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"extraKnownMarketplaces\": {\"m\": {\"source\": {\"source\": \"directory\", \"path\": \"./plugins\"}}}, \"enabledPlugins\": {\"p@m\": true}"]]}
+head: {"plugins/p/hooks/guard.sh": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "judged", "blocks": []}

@@ -1,0 +1,4 @@
+why: In this repository, an added exception is sensitive.
+own: true
+head: {garde/exceptions.json: "{\"exceptions\": [{\"repository_id\": 7, \"control\": \"G6\", \"kind\": \"structural\", \"reason\": \"test\"}]}\n"}
+expect: {level: sensitive, blocks: []}

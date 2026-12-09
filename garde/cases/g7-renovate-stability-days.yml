@@ -1,0 +1,3 @@
+why: "Deprecated alias stabilityDays: 0 in a package rule."
+patch: {"renovate.json": [["\"ignoreDeps\": []}", "\"ignoreDeps\": [], \"packageRules\": [{\"matchPackageNames\": [\"*\"], \"stabilityDays\": 0}]}"]]}
+expect: {"level": "ordinary", "blocks": ["G7"]}

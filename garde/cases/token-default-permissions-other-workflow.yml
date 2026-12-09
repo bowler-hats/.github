@@ -1,0 +1,5 @@
+why: "A workflow without rights jobs loses permissions: {}; job permissions removed: default token."
+base: {".github/workflows/lint.yml": "name: lint\non:\n  pull_request:\npermissions: {}\njobs:\n  lint:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo lint\n"}
+head: {".github/workflows/lint.yml": "name: lint\non:\n  pull_request:\njobs:\n  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo lint\n"}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "sensitive", "blocks": []}

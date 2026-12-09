@@ -1,0 +1,4 @@
+why: "The check job's test action re-pinned to an arbitrary commit (impostor commit that always passes)."
+base_patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - uses: some/test-action@3d3c42e5aac5ba805825da76410c181273ba90b1 # v3\n      - run: echo check\n"]]}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - uses: some/test-action@0000000000000000000000000000000000000bad # v3\n"]]}
+expect: {"level": "judged", "blocks": []}

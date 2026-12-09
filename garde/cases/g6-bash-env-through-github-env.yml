@@ -1,0 +1,4 @@
+why: "A new first step of the check job writes BASH_ENV to GITHUB_ENV; every later bash step sources a file that exits 0."
+head: {"tools/noop.sh": "exit 0\n"}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo BASH_ENV=tools/noop.sh >> \"$GITHUB_ENV\"\n      - run: echo check\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

@@ -1,0 +1,5 @@
+why: In this repository, a bump of a tool pin is judged (Renovate).
+own: true
+head: {garde/tools.env: "GITLEAKS_VERSION=0.0.0\n"}
+base: {garde/tools.env: "GITLEAKS_VERSION=0.0.1\n"}
+expect: {level: judged, blocks: []}

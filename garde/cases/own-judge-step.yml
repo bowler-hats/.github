@@ -1,0 +1,4 @@
+why: In this repository, a change of the judge's job is sensitive; its run of the guard's own files is a structural G5 exception.
+own: true
+patch: {.github/workflows/garde.yml: [["      - name: Judge\n", "      - name: Judge the change\n"]]}
+expect: {level: sensitive, blocks: [], warnings: 1}

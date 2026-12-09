@@ -1,0 +1,4 @@
+why: G11. Without the source check, a copy of the guard in a pull request could pass for the guard.
+own: true
+patch: {.github/workflows/garde.yml: [["  garde:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    permissions:\n      contents: read\n    steps:\n      - name: Source of the guard\n        id: src\n        run: |\n          test \"$GITHUB_WORKFLOW_REF\" = \"$GARDE_SOURCE\"", "  garde:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    permissions:\n      contents: read\n    steps:\n      - name: Source of the guard\n        id: src\n        run: |\n          true || test \"$GITHUB_WORKFLOW_REF\" != \"$GARDE_SOURCE\""]]}
+expect: {level: sensitive, blocks: [G11]}

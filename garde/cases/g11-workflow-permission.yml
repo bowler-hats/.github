@@ -1,0 +1,4 @@
+why: G11. A permission at the workflow level reaches every job.
+own: true
+patch: {.github/workflows/garde.yml: [["permissions: {}\n", "permissions:\n  id-token: write\n"]]}
+expect: {level: sensitive, blocks: [G11]}

@@ -1,0 +1,4 @@
+why: "check already has if always() without needs; head adds needs: [build] and keeps always()."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    if: always()\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  check:\n    if: always()\n", "  check:\n    if: always()\n    needs: [build]\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

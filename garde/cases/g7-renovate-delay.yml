@@ -1,0 +1,3 @@
+why: G7. The adoption delay of Renovate is lowered.
+patch: {renovate.json: [["\"3 days\"", "\"1 day\""]]}
+expect: {level: ordinary, blocks: [G7]}

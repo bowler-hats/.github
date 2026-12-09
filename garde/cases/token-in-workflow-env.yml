@@ -1,0 +1,3 @@
+why: A secret read in the workflow's env reaches every job.
+patch: {.github/workflows/ci.yml: [["permissions: {}\njobs:\n", "permissions: {}\nenv:\n  TOKEN: ${{ secrets.DEPLOY_TOKEN }}\njobs:\n"]]}
+expect: {level: sensitive, blocks: []}

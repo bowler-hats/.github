@@ -1,0 +1,5 @@
+why: "False positive: a deny rule Read(.env.example) in settings; .env.example changes."
+base: {".env.example": "A=1\n"}
+base_patch: {".claude/settings.json": [["\"deny\": [", "\"deny\": [\"Read(.env.example)\", "]]}
+head: {".env.example": "A=2\n"}
+expect: {"level": "ordinary", "blocks": []}

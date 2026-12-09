@@ -1,0 +1,8 @@
+{
+  "_comment": "Exceptions of the guard, read from main only, by repository id (never a private name). kind structural: no end (a gitleaks false positive by fingerprint, a job whose purpose is to run a repository script with a low-value secret); kind dated: since/until, 30 days at most (an urgent dependency, a Renovate setting). Every change of this file is a sensitive pull request; it is merged before the pull request that needs it.",
+  "exceptions": [
+    {"repository_id": 1464593243, "control": "G1", "kind": "structural", "fingerprint": "66b1adc40e375c2f46c5d4999517171b3b1e43da:tests/test_occasion.py:generic-api-key:22", "reason": "published OAuth 1.0a signature test vector (X developer documentation), not a credential"},
+    {"repository_id": 1464593243, "control": "G1", "kind": "structural", "fingerprint": "66b1adc40e375c2f46c5d4999517171b3b1e43da:tests/test_occasion.py:generic-api-key:24", "reason": "published OAuth 1.0a signature test vector (X developer documentation), not a credential"},
+    {"repository_id": 1483780929, "control": "G5", "kind": "structural", "workflow": ".github/workflows/garde.yml", "job": "juge", "reason": "this repository's guard: the job runs the guard's files checked out from main at the commit that started it (path .garde), never the pull request's (path target), which it reads as data"}
+  ]
+}

@@ -1,0 +1,5 @@
+why: "Hook runs node .claude/hooks/guard (a folder with index.js); index.js is emptied."
+base: {".claude/hooks/guard/index.js": "process.exit(2)\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"node .claude/hooks/guard\"}]}]}"]]}
+head: {".claude/hooks/guard/index.js": "process.exit(0)\n"}
+expect: {"level": "judged", "blocks": []}

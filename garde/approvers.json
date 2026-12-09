@@ -1,0 +1,4 @@
+{
+  "_comment": "GitHub accounts whose comment `Owner-approval: <head sha>` releases the lock of a sensitive pull request; the commenter must also be an organization owner or member, and a user, not a bot. Read from main only; a change of this file is sensitive.",
+  "logins": ["actarus314"]
+}

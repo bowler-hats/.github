@@ -1,0 +1,4 @@
+why: G11. The guard would run the script of the pull request it checks.
+own: true
+patch: {.github/workflows/garde.yml: [["garde/garde.py garde --target", "garde/garde.py garde --target"], ["\" .garde/garde/garde.py garde", "\" target/garde/garde.py garde"]]}
+expect: {level: sensitive, blocks: [G11]}

@@ -1,0 +1,4 @@
+why: G7. A JSON5 Renovate configuration is read too.
+base: {renovate.json: null, .github/renovate.json5: "{\n  // shared\n  extends: ['config:recommended'],\n  minimumReleaseAge: '3 days',\n}\n"}
+patch: {.github/renovate.json5: [["'3 days'", "'0 days'"]]}
+expect: {level: ordinary, blocks: [G7]}

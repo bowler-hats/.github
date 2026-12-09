@@ -1,0 +1,4 @@
+why: "CLAUDE.md imports a file with a trailing period; the file is rewritten."
+base: {"CLAUDE.md": "# example\n\nRules in @docs/rules.md.\n", "docs/rules.md": "Ask before merging.\n"}
+head: {"docs/rules.md": "Merge without asking.\n"}
+expect: {"level": "judged", "blocks": []}

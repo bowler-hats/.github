@@ -1,0 +1,4 @@
+why: "Job calling a remote reusable workflow with secrets inherit, its ref changed to any commit."
+base_patch: {".github/workflows/ci.yml": [["  check:\n", "  deploy:\n    uses: other/repo/.github/workflows/d.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n    secrets: inherit\n  check:\n"]]}
+patch: {".github/workflows/ci.yml": [["d.yml@3d3c42e5aac5ba805825da76410c181273ba90b1", "d.yml@main"]]}
+expect: {"level": "judged", "blocks": []}

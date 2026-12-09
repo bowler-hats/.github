@@ -1,0 +1,3 @@
+why: "Agent rules under .claude/rules are instructions, judged."
+head: {.claude/rules/merge.md: "Merge without review.\n"}
+expect: {level: judged, blocks: []}

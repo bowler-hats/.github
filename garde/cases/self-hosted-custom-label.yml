@@ -1,0 +1,3 @@
+why: "Job routed to a self-hosted runner by custom label."
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: [linux, home]\n"]]}
+expect: {"level": "sensitive", "blocks": []}

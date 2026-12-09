@@ -1,0 +1,4 @@
+why: "Base check needs build; head adds if always() so a failing build no longer fails check."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  check:\n    needs: [build]\n", "  check:\n    needs: [build]\n    if: always()\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

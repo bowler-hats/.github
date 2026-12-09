@@ -1,0 +1,3 @@
+why: "A shell given in the workflow's defaults changes every command of a job that holds rights (judged), and of the check job in the same workflow (G6)."
+patch: {.github/workflows/ci.yml: [["permissions: {}\njobs:\n", "permissions: {}\ndefaults:\n  run:\n    shell: \"true {0}\"\njobs:\n"]]}
+expect: {level: judged, blocks: [G6]}

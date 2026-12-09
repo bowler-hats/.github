@@ -1,0 +1,5 @@
+why: "Hook script without extension is emptied."
+base: {".claude/hooks/guard": "#!/bin/sh\nexit 2\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \".claude/hooks/guard\"}]}]}"]]}
+head: {".claude/hooks/guard": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "judged", "blocks": []}

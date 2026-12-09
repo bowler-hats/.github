@@ -1,0 +1,4 @@
+why: A dated exception longer than 30 days is ignored.
+patch: {.npmrc: [["min-release-age=3", "min-release-age=0"]]}
+exceptions: [{repository_id: 7, control: G7, path: .npmrc, kind: dated, since: "2026-12-01", until: "2027-02-01", reason: test}]
+expect: {level: ordinary, blocks: [G7]}

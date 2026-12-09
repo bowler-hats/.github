@@ -1,0 +1,118 @@
+# The organization's guard (garde), required on every pull request by an organization ruleset, from `main` of this
+# repository. Each job first checks that it runs from that source, then reads the guard's own files (script,
+# configurations, exceptions) at the `main` commit that started it, never from the pull request, and reads the pull
+# request as data: it runs none of its code. Details: garde/README.md.
+# - garde: secrets in the whole history (gitleaks), workflow syntax (actionlint), workflow security (zizmor, no
+#   ignores), weakenings, core of the guard; prints the level of the pull request: ordinary, judged or sensitive.
+# - juge: judged and sensitive pull requests, once ready: three reviews by the Claude API through workload identity
+#   federation (no stored key); a draft waits; rerun this job after marking the pull request ready.
+# - verrou: a sensitive pull request fails until a comment `Owner-approval: <head sha>` by an approver (approvers.json),
+#   written after the owner's word in the thread; rerun this job after the comment.
+# The core of this file (triggers, permissions, source check, own checkout, no condition) is checked by G11.
+name: garde
+on:
+  pull_request:
+    branches: [ruleset-only] # never matches: an organization ruleset ignores this filter, an ordinary run never starts
+  merge_group:
+    branches: [ruleset-only]
+permissions: {}
+env:
+  GARDE_SOURCE: bowler-hats/.github/.github/workflows/garde.yml@refs/heads/main
+jobs:
+  garde:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Source of the guard
+        id: src
+        run: |
+          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
+          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
+      - name: Guard files at the commit that started it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .garde
+          persist-credentials: false
+      - name: Pull request, whole history (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pinned tools
+        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
+      - name: Guard
+        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py garde --target target --garde .garde --tools "$RUNNER_TEMP/garde-tools"'
+  juge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - name: Source of the guard
+        id: src
+        run: |
+          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
+          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
+      - name: Guard files at the commit that started it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .garde
+          persist-credentials: false
+      - name: Pull request (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Python environment
+        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
+      - name: Judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GARDE_FEDERATION_RULE_ID: ${{ vars.GARDE_FEDERATION_RULE_ID }}
+          GARDE_ORGANIZATION_ID: ${{ vars.GARDE_ORGANIZATION_ID }}
+          GARDE_SERVICE_ACCOUNT_ID: ${{ vars.GARDE_SERVICE_ACCOUNT_ID }}
+          GARDE_WORKSPACE_ID: ${{ vars.GARDE_WORKSPACE_ID }}
+          GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}
+        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge --target target --garde .garde'
+  verrou:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Source of the guard
+        id: src
+        run: |
+          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
+          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
+      - name: Guard files at the commit that started it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .garde
+          persist-credentials: false
+      - name: Pull request (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Python environment
+        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
+      - name: Owner approval of a sensitive pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py verrou --target target --garde .garde'

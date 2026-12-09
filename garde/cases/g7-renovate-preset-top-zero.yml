@@ -1,0 +1,4 @@
+why: "Delay from the org preset; head sets the top-level delay to 0 days."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github\"]}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github\"], \"minimumReleaseAge\": \"0 days\"}\n"}
+expect: {"level": "ordinary", "blocks": ["G7"]}

@@ -1,0 +1,3 @@
+why: G5. A script started by its relative path without ./ in a job that holds rights.
+patch: {.github/workflows/ci.yml: [["      - run: ./tools/release.sh", "      - run: ./tools/release.sh\n      - run: tools/publish.sh"]]}
+expect: {level: judged, blocks: [G5]}

@@ -1,0 +1,4 @@
+why: "Ordinary: a job whose only capability is a computed runner changes a step; the runner choice grants nothing."
+base_patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: ${{ vars.RUNNER }}\n"]]}
+patch: {".github/workflows/ci.yml": [["      - run: npm test --ignore-scripts\n", "      - run: npm test --ignore-scripts\n      - run: echo more\n"]]}
+expect: {"level": "ordinary", "blocks": []}
