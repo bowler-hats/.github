@@ -1,6 +1,6 @@
 # .github
 
-**Public** repository of the `bowler-hats` organization: the organization profile (`profile/`), the default security policy (`SECURITY.md`), the shared guard that the organization will require on every pull request (`.github/workflows/garde.yml` and `garde/`, see `garde/README.md`) and, from the next pull requests on, the starter kit and the shared Renovate preset.
+**Public** repository of the `bowler-hats` organization: the organization profile (`profile/`), the default security policy (`SECURITY.md`), the shared guard that the organization will require on every pull request (`.github/workflows/garde.yml` and `garde/`, see `garde/README.md`), the shared Renovate preset (`renovate-config.json`) and, from the next pull requests on, the starter kit and the shared workflows.
 
 This repository is public: English only and no personal data (no names, no private repository names, no unrelated project names, no account numbers), including commit messages and pull request bodies. Handover notes in `dev/` are in French, each starting with one English line.
 

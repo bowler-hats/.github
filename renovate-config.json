@@ -1,0 +1,126 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Shared Renovate preset of the organization. A repository extends it with \"github>bowler-hats/.github:renovate-config\" and keeps in its own renovate.json what is its own: merge hours, exceptions, extra managers.",
+    "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold."
+  ],
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "UTC",
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "platformAutomerge": false,
+  "constraints": {
+    "npm": ">=11.10.0"
+  },
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": "3 days",
+    "automerge": false,
+    "labels": [
+      "security"
+    ]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "minimumReleaseAge": null,
+    "automerge": false
+  },
+  "packageRules": [
+    {
+      "description": "Non-major updates, grouped once a week, merged by themselves once green.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "groupName": "non-major dependencies",
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Majors: never merged by themselves (each apart from the weekly group; config:recommended still groups the majors of a monorepo).",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Lock file maintenance of the npm manager (package-lock.json; yarn.lock and pnpm-lock.yaml too), weekly (the default schedule of lockFileMaintenance), merged by itself once green: npm holds the 3-day delay itself (.npmrc min-release-age). A repository on yarn or pnpm sets their own delay (yarn npmMinimalAgeGate, pnpm minimumReleaseAge) or turns this rule off in its renovate.json.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "lockFileMaintenance"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Lock file maintenance for every other manager is off: Renovate cannot hold the 3-day delay there (only the package manager can), so it would bring zero-day versions. Their locks move with each dependency update instead.",
+      "matchManagers": [
+        "!npm"
+      ],
+      "matchUpdateTypes": [
+        "lockFileMaintenance"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Shared workflows and actions of this organization: grouped once a week, apart from third-party updates.",
+      "matchPackageNames": [
+        "bowler-hats/.github"
+      ],
+      "groupName": "shared workflows",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    },
+    {
+      "description": "A GitHub Action or a reusable workflow whose full version tag now points to another commit (a moved tag, the shape of a tag hijack): one group for all of them, raised at any time, never merged by itself. The release age of an action counts from its commit date, which its author sets, so the delay does not protect actions.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action",
+        "workflow"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "matchCurrentValue": "/^v?\\d+\\.\\d+\\.\\d+$/",
+      "groupName": "moved action tags",
+      "schedule": [
+        "at any time"
+      ],
+      "automerge": false,
+      "labels": [
+        "moved-tag"
+      ]
+    },
+    {
+      "description": "Docker registries other than Docker Hub (ghcr.io, mcr.microsoft.com...) give Renovate no release date, so the default timestamp-required would hold their updates forever: they are raised without an age check and never merge by themselves; merge them no earlier than 3 days after the upstream release.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "/^[^/]*[.:][^/]*\\//",
+        "!/^(docker\\.io|index\\.docker\\.io|registry-1\\.docker\\.io)\\//"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "groupName": "undated images",
+      "automerge": false
+    }
+  ],
+  "logLevelRemap": [
+    {
+      "matchMessage": "/Some .+ did not have a releaseTimestamp, but as we're running with minimumReleaseAgeBehaviour=timestamp-optional, proceeding/",
+      "newLogLevel": "info"
+    }
+  ]
+}

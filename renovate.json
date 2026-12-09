@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>bowler-hats/.github:renovate-config"
+  ],
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^garde/requirements\\.txt$/"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Tool pins and actions of the guard: every bump is judged by the guard; a session reads the tool's changes and merges it, so they stay out of the weekly automatic merge.",
+      "matchFileNames": [
+        "garde/**",
+        ".github/workflows/garde.yml"
+      ],
+      "groupName": "guard pins",
+      "automerge": false
+    }
+  ]
+}
