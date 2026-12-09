@@ -1,0 +1,39 @@
+# Check of this repository. Its `check` job, the one the organization's rulesets require, passes only when every job it
+# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor), called at
+# a pinned commit that Renovate advances, and `tests`, this repository's own checks. `check` always runs (`always()`) and
+# fails when a job it needs failed, was skipped or was cancelled: a skipped required check would count as passed.
+# Read-only token; no secret.
+name: check
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  common:
+    uses: bowler-hats/.github/.github/workflows/common-check.yml@<commit of bowler-hats/.github> # <its version tag>
+    permissions:
+      contents: read
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: <this repository's checks>
+        run: <the commands of this repository's check>
+  check:
+    needs: [common, tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job it needs passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<<"$RESULTS"

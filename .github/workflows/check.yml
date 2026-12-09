@@ -26,7 +26,7 @@ jobs:
         env:
           GARDE_TOOLS: ${{ runner.temp }}/garde-tools
         run: '"$GARDE_TOOLS/venv/bin/python" -m unittest discover -s garde/tests -v'
-      - name: Tests of the starter kit (pret.sh against a fake gh)
+      - name: Tests of the starter kit (pret.sh against a fake gh, check pattern)
         run: python3 -m unittest discover -s kit/tests -v
       - name: Guard tools on this repository (whole history for gitleaks)
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" garde/garde.py analyse --target . --garde . --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo bowler-hats/.github --repo-id 1483780929'
