@@ -619,12 +619,14 @@ JUDGE_ENV = {"GARDE_FEDERATION_RULE_ID": "fdrl_1", "GARDE_ORGANIZATION_ID": "org
 
 
 class FakeApi:
-    def __init__(self, verdicts=("PASS", "PASS", "PASS"), draft=False, fail=None, comments=None, status=None):
+    def __init__(self, verdicts=("PASS", "PASS", "PASS"), draft=False, fail=None, comments=None, status=None,
+                 stops=None):
         self.verdicts, self.draft, self.fail, self.comments = list(verdicts), draft, fail, comments or []
+        self.stops = list(stops or ["end_turn"] * len(self.verdicts))
         self.status = status
         self.calls = []
 
-    def __call__(self, method, url, token, body=None, headers=None):
+    def __call__(self, method, url, token, body=None, headers=None, timeout=120):
         self.calls.append((method, url, token, body, headers))
         if self.fail and self.fail in url:
             if self.status:
@@ -640,9 +642,13 @@ class FakeApi:
         if url == "https://api.anthropic.com/v1/oauth/token":
             return {"access_token": "at"}, {}
         if url == "https://api.anthropic.com/v1/messages":
-            v = self.verdicts.pop(0)
+            v, stop = self.verdicts.pop(0), self.stops.pop(0)
             text = v if v not in ("PASS", "BLOCK") else json.dumps({"verdict": v, "reasons": ["r"]})
-            return {"content": [{"type": "text", "text": text}]}, {}
+            content = [{"type": "thinking", "thinking": "", "signature": "s"}]
+            if stop == "refusal":
+                return {"content": [], "stop_reason": stop, "stop_details": {"category": "cyber"}}, {}
+            return {"content": content + ([{"type": "text", "text": text}] if stop != "max_tokens" else []),
+                    "stop_reason": stop}, {}
         raise AssertionError(url)
 
 
@@ -678,6 +684,48 @@ class Judge(unittest.TestCase):
 
     def test_one_block_blocks(self):
         self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS"))), 1)
+
+    def test_room_to_think_and_a_schema(self):
+        fake = FakeApi()
+        self.judge(analysis("judged"), fake)
+        body = [c for c in fake.calls if c[1].endswith("/v1/messages")][0][3]
+        self.assertGreaterEqual(body["max_tokens"], 16000)
+        fmt = body["output_config"]["format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        self.assertEqual(fmt["schema"]["properties"]["verdict"]["enum"], ["PASS", "BLOCK"])
+        self.assertEqual(body["output_config"]["effort"], "medium")
+        self.assertNotIn("thinking", body)  # adaptive thinking is the model's default; "disabled" is refused
+
+    def test_cut_or_refused_answer_blocks_with_its_reason(self):
+        for stop, why in (("max_tokens", "answer cut at max_tokens"), ("refusal", "refused (cyber)")):
+            fake = FakeApi(verdicts=("PASS",), stops=(stop,))
+            with mock.patch.object(garde, "api", fake):
+                v = garde.ask_judge("at", "diff", "claude-opus-5-5")
+            self.assertEqual(v, {"verdict": "BLOCK", "reasons": ["no verdict: " + why]}, stop)
+            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 1, stop)
+
+    def test_timeout_fails_even_a_judged_change(self):
+        """A long answer is not an outage: text of the pull request could make the judge think past the time limit."""
+        for err in (TimeoutError("timed out"), garde.urllib.error.URLError(garde.socket.timeout("timed out"))):
+            fake = FakeApi()
+            real = fake.__call__
+
+            def slow(method, url, token, body=None, headers=None, timeout=120, err=err, real=real):
+                if url.endswith("/v1/messages"):
+                    self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
+                    raise err
+                return real(method, url, token, body, headers)
+            self.assertEqual(self.judge(analysis("judged"), slow), 1, err)
+
+    def test_verdict_case(self):
+        fake = FakeApi(verdicts=('{"verdict": "Pass", "reasons": []}',))
+        with mock.patch.object(garde, "api", fake):
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
+
+    def test_answer_in_a_fence_is_read(self):
+        fake = FakeApi(verdicts=('```json\n{"verdict": "PASS", "reasons": []}\n```',))
+        with mock.patch.object(garde, "api", fake):
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
 
     def test_unreadable_answer_blocks(self):
         self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS"))), 1)

@@ -1639,7 +1639,7 @@ def event():
                 number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"))
 
 
-def api(method, url, token, body=None, headers=None):
+def api(method, url, token, body=None, headers=None, timeout=120):
     h = {"Accept": "application/vnd.github+json", "User-Agent": "garde"}
     if token:
         h["Authorization"] = "Bearer " + token
@@ -1648,7 +1648,7 @@ def api(method, url, token, body=None, headers=None):
     if data is not None:
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=h, method=method)
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or b"null"), r.headers
 
 
@@ -1734,20 +1734,54 @@ def anthropic_token():
     return api("POST", "https://api.anthropic.com/v1/oauth/token", None, body)[0]["access_token"]
 
 
+JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict", "reasons"],
+                "properties": {"verdict": {"type": "string", "enum": ["PASS", "BLOCK"]},
+                               "reasons": {"type": "array", "items": {"type": "string"}}}}
+# The judge's models think before they answer (adaptive thinking, always on for claude-opus-5-5) and that thinking
+# counts against max_tokens: 1024 left two answers of three without text on a 60 KB change. Room for the thinking, the
+# answer held to JUDGE_SCHEMA, its effort set, and the stop reason read before the answer. Not streamed: an answer
+# arrives whole, so a call may last minutes; one that runs out of time fails as a refusal does, never as an outage that
+# a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
+# (the first, then two together) stay within the job's 15 minutes.
+JUDGE_MAX_TOKENS = 32000
+JUDGE_EFFORT = "medium"
+JUDGE_TIMEOUT = 300
+
+
+class JudgeTimeout(RuntimeError):
+    pass
+
+
 def ask_judge(token, payload, model):
-    body = {"model": model, "max_tokens": 1024, "system": JUDGE_SYSTEM,
+    body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": JUDGE_SYSTEM,
+            "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
             "messages": [{"role": "user", "content": [
                 {"type": "text", "text": payload, "cache_control": {"type": "ephemeral"}}]}]}
-    out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
-              {"anthropic-version": "2026-10-21"})[0]
+    try:
+        out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
+                  {"anthropic-version": "2026-10-21"}, JUDGE_TIMEOUT)[0]
+    except (TimeoutError, socket.timeout) as e:
+        raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+            raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
+        raise
+    stop = out.get("stop_reason")
+    if stop in ("max_tokens", "refusal"):
+        detail = out.get("stop_details") or {}
+        why = "answer cut at max_tokens" if stop == "max_tokens" else "refused (%s)" % (
+            detail.get("category") or "no category")
+        return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why]}
     text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
     m = re.search(r"\{.*\}", text, re.S)
     try:
         verdict = json.loads(m.group(0)) if m else {}
     except ValueError:
         verdict = {}
-    if verdict.get("verdict") not in ("PASS", "BLOCK"):
-        return {"verdict": "BLOCK", "reasons": ["unreadable answer: %s" % text[:200]]}
+    if isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str):
+        verdict["verdict"] = verdict["verdict"].upper()   # structured outputs do not hold an enum's case
+    if not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "BLOCK"):
+        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])]}
     return verdict
 
 
