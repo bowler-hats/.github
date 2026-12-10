@@ -1,0 +1,3 @@
+kind: Feature
+body: Images published by image.yml also take the moving tags latest, X and X.Y on their attested digest, each only when the version is the highest of its scope, never 0 for a 0.x version. A repository that extends the organization's Renovate preset may now lower its own delay to the preset's 3 days, which the guard no longer reads as a weakening.
+time: 2026-12-10T15:50:23.47675743Z
