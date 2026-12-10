@@ -20,7 +20,7 @@ env:
   GARDE_SOURCE: bowler-hats/.github/.github/workflows/garde.yml@refs/heads/main
 jobs:
   garde:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -48,7 +48,7 @@ jobs:
       - name: Guard
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py garde --target target --garde .garde --tools "$RUNNER_TEMP/garde-tools"'
   juge:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -85,7 +85,7 @@ jobs:
           GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge --target target --garde .garde'
   verrou:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
