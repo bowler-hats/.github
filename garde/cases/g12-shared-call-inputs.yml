@@ -1,0 +1,22 @@
+why: "G12. A call of a shared workflow passes an input the called file does not declare and omits a required one: GitHub would not start the run."
+shared:
+  .github/workflows/version.yml: |
+    on:
+      workflow_call:
+        inputs:
+          runner:
+            type: string
+            default: '"ubuntu-24.04"'
+          tag:
+            type: string
+            required: true
+    permissions: {}
+    jobs:
+      release:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: read
+        steps:
+          - run: echo release
+patch: {.github/workflows/ci.yml: [["  check:\n", "  version:\n    uses: bowler-hats/.github/.github/workflows/version.yml@0123456789abcdef0123456789abcdef01234567\n    permissions:\n      contents: read\n    with:\n      runner: '\"ubuntu-24.04\"'\n      draft: true\n  check:\n"]]}
+expect: {level: ordinary, blocks: [G12]}

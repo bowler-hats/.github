@@ -1,0 +1,16 @@
+why: "G12. A job calls a shared workflow of bowler-hats/.github with less than a job of the called file asks (here contents: write for a job that may be skipped): GitHub would end the run in a startup failure. The pinned commit is not in the guard's objects, so the guard's own copy is read, and the finding says so. A block, not a level: the run would never start, so stopping the merge costs nothing."
+shared:
+  .github/workflows/deliver.yml: |
+    on:
+      workflow_call:
+    permissions: {}
+    jobs:
+      deliver:
+        if: false
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: write
+        steps:
+          - run: echo deliver
+patch: {.github/workflows/ci.yml: [["  check:\n", "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567 # v1.0.0\n    permissions:\n      contents: read\n  check:\n"]]}
+expect: {level: ordinary, blocks: [G12]}

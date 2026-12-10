@@ -1,0 +1,15 @@
+why: "G12 limit: a call the pull request leaves unchanged, whose pinned commit is not in the guard's objects, is not checked against the guard's copy (a pin behind main may ask differently, and a release of a shared workflow would otherwise block every pull request of every caller). It is checked when the call changes, a pin bump included."
+shared:
+  .github/workflows/deliver.yml: |
+    on:
+      workflow_call:
+    jobs:
+      deliver:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: write
+        steps:
+          - run: echo deliver
+base_patch: {.github/workflows/ci.yml: [["  check:\n", "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567\n    permissions:\n      contents: read\n  check:\n"]]}
+patch: {README.md: [["# example", "# example, changed"]]}
+expect: {level: ordinary, blocks: []}

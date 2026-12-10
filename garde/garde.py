@@ -497,6 +497,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     relaxations(a, base, head, exceptions)
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
+    reusable_calls(a, base, head, garde_dir)
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
@@ -523,6 +524,109 @@ def lock_structure(a, base, head):
             continue
         for name, src in sorted(srcs[1] - srcs[0]):
             a.raise_to("judged", "%s: %s from %s, outside the registry" % (path, name, src), path)
+
+
+# ---------------------------------------------------------------- G12 calls of reusable workflows
+
+PERM_LEVEL = {"none": 0, "read": 1, "write": 2}
+PERM_KEYS = ("actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token", "issues",
+             "models", "packages", "pages", "pull-requests", "repository-projects", "security-events", "statuses")
+# No permissions in the caller: the token gets the repository's default, counted as GitHub's restricted one, the
+# least it can be (a permissive default would grant more, but the guard cannot read it and never counts on it).
+DEFAULT_GRANT = {"contents": "read", "packages": "read"}
+SHARED_CALL = re.compile(r"^bowler-hats/\.github/(\.github/workflows/[\w.-]+\.ya?ml)@([^\s@]+)$", re.I)
+LOCAL_CALL = re.compile(r"^(?:\./|\$/)(\.github/workflows/[\w.-]+\.ya?ml)$")
+
+
+def perm_level(perm, key):
+    if perm in ("write-all", "read-all"):
+        return PERM_LEVEL[perm[:-4]]
+    return PERM_LEVEL.get(str(perm.get(key, "none")), 0) if isinstance(perm, dict) else 0
+
+
+def called_file(uses, head, garde_dir):
+    """(text, where, exact) of the workflow a job calls: a local call from the head itself; a call of this repository's
+    shared workflows from the guard's git objects at the pinned commit when they hold it (offline, never fetched),
+    otherwise from the guard's copy at its own commit (not the pinned file: `exact` False). None: not such a call."""
+    m = LOCAL_CALL.match(uses)
+    if m:
+        return head.read(m.group(1)), "the head of the pull request", True
+    m = SHARED_CALL.match(uses)
+    if not m:
+        return None
+    path, ref = m.groups()
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        r = subprocess.run(["git", "-C", garde_dir, "show", "%s:%s" % (ref, path)], capture_output=True, text=True,
+                           errors="replace")
+        if r.returncode == 0:
+            return r.stdout, "the pinned commit %s" % ref[:12], True
+    r = subprocess.run(["git", "-C", garde_dir, "rev-parse", "HEAD"], capture_output=True, text=True)
+    own = " at its commit " + r.stdout.strip()[:12] if r.returncode == 0 else ""
+    text = None
+    if os.path.isfile(os.path.join(garde_dir, path)):
+        with open(os.path.join(garde_dir, path), encoding="utf-8") as f:
+            text = f.read()
+    return text, "the guard's copy%s (%s not in its objects)" % (own, ref[:12]), False
+
+
+def reusable_calls(a, base, head, garde_dir):
+    """G12: GitHub does not start a run (startup failure) whose call of a reusable workflow grants less than any job
+    of the called file asks (a skipped job included), omits a required input or passes an undeclared one. Checked on
+    local calls and calls of this repository's shared workflows; a call read from the guard's copy rather than the
+    pinned file is checked only when the pull request adds or changes it (a pin behind main may ask differently)."""
+    for path in workflow_files(head):
+        wf = load_yaml(head.read(path))
+        if not isinstance(wf, dict):
+            continue
+        bw = load_yaml(base.read(path)) if path in base.paths else {}
+        bj = jobs_of(bw)
+        # Only a workflow that nothing but workflow_call starts runs with its caller's rights alone.
+        inherits = set(triggers(wf)) == {"workflow_call"} and "permissions" not in wf
+        for name, job in jobs_of(wf).items():
+            if not isinstance(job, dict) or not isinstance(job.get("uses"), str):
+                continue
+            found = called_file(job["uses"].strip(), head, garde_dir)
+            if found is None:
+                continue
+            text, where, exact = found
+            if not exact and norm(bj.get(name)) == norm(job) and context(bw) == context(wf):
+                continue
+            called = load_yaml(text)
+            if not isinstance(called, dict):
+                a.warnings.append("G12 %s job %s: %s unreadable in %s" % (path, name, job["uses"], where))
+                continue
+            by_default = "permissions" not in job and "permissions" not in wf
+            grant = job["permissions"] if "permissions" in job else wf.get("permissions", DEFAULT_GRANT)
+            misses = []
+            # A reusable workflow that grants nothing passes on its own caller's rights, which are not read here.
+            asking = {} if inherits and "permissions" not in job else jobs_of(called)
+            for cname, cjob in asking.items():
+                need = cjob.get("permissions", called.get("permissions")) if isinstance(cjob, dict) else None
+                keys = PERM_KEYS if need in ("read-all", "write-all") else need if isinstance(need, dict) else ()
+                for k in keys:
+                    if perm_level(need, k) > perm_level(grant, k):
+                        misses.append("job %s asks %s: %s" % (cname, k, "write" if perm_level(need, k) > 1
+                                                               else "read"))
+            call = triggers(called).get("workflow_call") or {}
+            declared = call.get("inputs") if isinstance(call, dict) else None
+            declared = declared if isinstance(declared, dict) else {}
+            given = set(map(str, job["with"])) if isinstance(job.get("with"), dict) else set()
+            misses += ["undeclared input %s" % k for k in sorted(given - set(map(str, declared)))]
+            misses += ["required input %s missing" % k for k, v in sorted(((str(k), v) for k, v in declared.items()),
+                                                                          key=lambda kv: kv[0])
+                       if isinstance(v, dict) and v.get("required") is True and k not in given]
+            if not misses:
+                continue
+            msg = "%s job %s calls %s, read from %s: GitHub would not start the run: %s" % (
+                path, name, job["uses"], where, "; ".join(misses))
+            if excepted(a.exceptions, "G12", workflow=path, job=name):
+                a.warnings.append("G12 %s (structural exception)" % msg)
+            elif by_default and not [m for m in misses if not m.startswith("job ")]:
+                # Rights only missing against the restricted default: a permissive repository default may grant them,
+                # which the guard cannot read; a warning, not a block (declare the job's permissions).
+                a.warnings.append("G12 %s (against the restricted default token; declare the job's permissions)" % msg)
+            else:
+                a.block("G12", msg)
 
 
 def context(wf):

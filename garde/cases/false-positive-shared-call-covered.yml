@@ -1,0 +1,29 @@
+why: "G12 passes a call that grants, key by key, at least every right of every job of the called file (read under write counts) and gives exactly its declared inputs, all the required ones; a job of the called file without permissions asks nothing of its own. The write permission it grants is still a new capability (sensitive)."
+shared:
+  .github/workflows/version.yml: |
+    on:
+      workflow_call:
+        inputs:
+          tag:
+            type: string
+            required: true
+          runner:
+            type: string
+            default: '"ubuntu-24.04"'
+    permissions: {}
+    jobs:
+      plan:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: read
+          pull-requests: read
+        steps:
+          - run: echo plan
+      release:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: write
+        steps:
+          - run: echo release
+patch: {.github/workflows/ci.yml: [["  check:\n", "  version:\n    uses: bowler-hats/.github/.github/workflows/version.yml@0123456789abcdef0123456789abcdef01234567\n    permissions:\n      contents: write\n      pull-requests: write\n    with:\n      tag: v1\n  check:\n"]]}
+expect: {level: sensitive, blocks: []}
