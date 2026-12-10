@@ -18,7 +18,7 @@ permissions: {}
 jobs:
   verify:
     # Not named `check`: that name belongs to the job the rulesets require (G6).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
