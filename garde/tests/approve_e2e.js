@@ -2,9 +2,12 @@
 // served on localhost; run by test_approval_page.py when Playwright is installed. Usage: node approve_e2e.js <page dir> <out.json>
 const { chromium } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
-const dir = process.argv[2], out = process.argv[3];
+const dir = path.resolve(process.argv[2]), out = process.argv[3];
 const server = http.createServer((req, res) => {
-  const f = path.join(dir, req.url.split(/[?#]/)[0] === '/' ? 'index.html' : req.url.split(/[?#]/)[0]);
+  // Only files of the page's folder: a path that resolves outside it is refused (no `..` out of the folder).
+  const asked = req.url.split(/[?#]/)[0];
+  const f = path.resolve(dir, '.' + (asked === '/' ? '/index.html' : asked));
+  if (!f.startsWith(dir + path.sep)) { res.writeHead(404); res.end(); return; }
   const type = f.endsWith('.js') ? 'text/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html';
   fs.readFile(f, (e, d) => { if (e) { res.writeHead(404); res.end(); } else { res.writeHead(200, {'Content-Type': type}); res.end(d); } });
 }).listen(0, 'localhost', async () => {
