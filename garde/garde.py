@@ -72,8 +72,10 @@ PRESET = "renovate-config.json"
 # they run in every calling repository, with its rights (contents: write, packages: write, id-token: write), or are a
 # control every repository relies on. A change of them is sensitive, as a capability added everywhere at once; their
 # tests and their documentation are not.
-SHARED = [".github/workflows/common-check.yml", ".github/workflows/version.yml", ".github/workflows/image.yml",
-          ".github/workflows/deliver.yml", "release/*", "kit/template/tools/changie.sh"]
+SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check.yml",
+          ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
+          ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml", "release/*",
+          "kit/template/tools/changie.sh"]
 SHARED_EXCEPT = ["release/tests/*", "release/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.

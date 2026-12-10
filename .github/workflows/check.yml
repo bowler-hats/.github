@@ -1,7 +1,11 @@
-# Check of this repository, under the job name `check` that the organization's rulesets require: the guard's tests and
-# public attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request
-# is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11); the starter kit's tests; then
-# the guard's tools on this repository (whole history for gitleaks). Read-only token; no secret.
+# Check of this repository, under the job name `check` that the organization's rulesets require, on the starter kit's
+# pattern, its shared workflows called with the self-repository syntax `$/`, so at the very commit under test:
+# `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor); `version`, the version
+# this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and public
+# attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request is the
+# one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and those of
+# the release scripts; `check` always runs and fails unless every job it needs passed (a skipped required check would
+# count as passed). Read-only token; no secret.
 name: check
 on:
   pull_request:
@@ -10,7 +14,15 @@ on:
     branches: [main]
 permissions: {}
 jobs:
-  check:
+  common:
+    uses: $/.github/workflows/common-check.yml
+    permissions:
+      contents: read
+  version:
+    uses: $/.github/workflows/version-check.yml
+    permissions:
+      contents: read
+  tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -18,7 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Pinned tools
         run: bash garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
@@ -28,5 +39,18 @@ jobs:
         run: '"$GARDE_TOOLS/venv/bin/python" -m unittest discover -s garde/tests -v'
       - name: Tests of the starter kit (pret.sh against a fake gh, check pattern)
         run: python3 -m unittest discover -s kit/tests -v
-      - name: Guard tools on this repository (whole history for gitleaks)
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" garde/garde.py analyse --target . --garde . --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo bowler-hats/.github --repo-id 1483780929'
+      - name: Tests of the release scripts (version, delivery)
+        env:
+          GARDE_TOOLS: ${{ runner.temp }}/garde-tools
+        run: '"$GARDE_TOOLS/venv/bin/python" -m unittest discover -s release/tests -v'
+  check:
+    needs: [common, version, tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job it needs passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<<"$RESULTS"

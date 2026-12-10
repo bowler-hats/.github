@@ -130,7 +130,7 @@ update_and_release() {
     git merge --abort 2>/dev/null || true
     die "the branch conflicts with $base: merge $base and resolve, then run again"
   fi
-  files=$(git diff --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
+  files=$(git diff --no-renames --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
   [ -z "$files" ] && { say "no delivered path changed: no version"; return 0; }
   "$CHANGIE" --version >/dev/null || die "changie ($CHANGIE) does not run, and delivered paths changed (${files% })"
   "$CHANGIE" next auto >/dev/null 2>&1 ||

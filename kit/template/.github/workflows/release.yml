@@ -1,0 +1,16 @@
+# Versions of this repository (rule 7): after a merge to the default branch, the version CHANGELOG.md opens on, computed
+# by changie in the pull request, is tagged and published as an immutable GitHub release, by the organization's shared
+# workflow called at a pinned commit that Renovate advances. A repository that publishes an image calls instead, in
+# order: version-plan.yml, image.yml (when the version is new), its own rendering of the compose pinned by digest
+# uploaded as an artifact, version.yml (with that artifact) and deliver.yml (see the README of bowler-hats/.github's
+# release/ folder).
+name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  version:
+    uses: bowler-hats/.github/.github/workflows/version.yml@<commit of bowler-hats/.github> # <its version tag>
+    permissions:
+      contents: write # tag and GitHub release

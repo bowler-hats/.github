@@ -1,0 +1,66 @@
+# Versions of the organization (rule 7), check of a pull request: the number is computed by changie from one fragment
+# per pull request and written in the pull request before it merges (tools/pret.sh of the starter kit), never typed.
+# On a pull request, the version it carries was computed by changie on the base (release/version-check.sh); on a merge
+# queue or a push to the default branch, where a squash leaves no release commit, the version the head opens on is
+# above the base's, its notes are there and no fragment is left. Read-only.
+# One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
+# asks for, a skipped one included, or the run does not start.
+# Scripts and the pinned changie are read from this repository at the commit of this file, never from the calling
+# repository, whose files are read as data (its tools/pret.conf is parsed, never run). No secret.
+name: version-check
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: the version CHANGELOG.md opens on (vX.Y.Z), empty when it has none
+        value: ${{ jobs.verify.outputs.version }}
+permissions: {}
+jobs:
+  verify:
+    # Not named `check`: that name belongs to the job the rulesets require (G6).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
+          case $EVENT in pull_request | merge_group | push) ;; *) echo "::error::version-check does not run on $EVENT"; exit 1 ;; esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - name: Calling repository, whole history (read as data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version computed by changie on the base
+        id: check
+        working-directory: target
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          SQUASHED: ${{ github.event_name != 'pull_request' && '--squashed' || '' }}
+        run: |
+          set -euo pipefail
+          if [[ ! $BASE =~ ^[0-9a-f]{40}$ ]] || [[ $BASE =~ ^0+$ ]]; then echo "no base commit ('$BASE'): nothing to compare"; exit 0; fi
+          export CHANGIE="$GITHUB_WORKSPACE/.common/kit/template/tools/changie.sh"
+          v=$(bash "$GITHUB_WORKSPACE/.common/release/version-check.sh" ${SQUASHED:+"$SQUASHED"} "$BASE" HEAD)
+          [[ $v =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)?$ ]] || { echo "::error::version-check gave '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
