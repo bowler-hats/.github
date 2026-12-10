@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The guard blocks a call of a reusable workflow of this repository that GitHub would not start: rights below what a called job asks, a required input missing or an input the called file does not declare (G12); rights missing only against the restricted default token of a caller that declares none are a warning. The called file is read at the pinned commit when the guard holds it, otherwise from its own copy and then only for a call the pull request adds or changes.'
-time: 2026-12-10T17:00:35.642966883Z

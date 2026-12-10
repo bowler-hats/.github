@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.6.0 (2026-12-10)
+The guard blocks a call of a reusable workflow of this repository that GitHub would not start: rights below what a called job asks, a required input missing or an input the called file does not declare (G12); rights missing only against the restricted default token of a caller that declares none are a warning. The called file is read at the pinned commit when the guard holds it, otherwise from its own copy and then only for a call the pull request adds or changes.
+
 ## v0.5.0 (2026-12-10)
 The image workflows now build every platform of their platforms input, under QEMU for a foreign one, and run Trivy on each before a pull request passes or a version is published. The .env of a deploy branch takes 0 and 1 as switches, counts French credential words (MOT_DE_PASSE, MDP, JETON, CLE) as secret names and refuses a value that goes on past its line, so an env.example that passed before may now fail.
 
