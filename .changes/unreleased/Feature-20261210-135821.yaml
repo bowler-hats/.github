@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The guard judges a runner choice added alone to a job of a private repository (a computed runs-on, a self-hosted runner), instead of waiting for the owner''s approval: it grants no right. In a public repository, a reusable workflow, a workflow with a risky trigger, or with a right, a secret or an environment added, it stays sensitive.'
-time: 2026-12-10T13:58:21.823929108Z
