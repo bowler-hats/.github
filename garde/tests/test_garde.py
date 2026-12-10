@@ -139,6 +139,18 @@ class SharedWorkflows(unittest.TestCase):
                     self.assertTrue(covered(run), run)
         self.assertGreaterEqual(found, 4)
 
+    def test_runner_input(self):
+        """The reusable workflows a private repository calls on every pull request and merge take the runner as an
+        input (JSON, GitHub's by default), so that a private caller can keep them off GitHub's minutes."""
+        for name in ("common-check", "version-check", "version-plan", "version"):
+            with self.subTest(workflow=name):
+                with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                    wf = garde.load_yaml(f.read())
+                on = wf.get("on", wf.get(True))
+                runner = on["workflow_call"]["inputs"]["runner"]
+                self.assertEqual((runner["type"], json.loads(runner["default"])), ("string", "ubuntu-26.04"))
+                self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"${{ fromJSON(inputs.runner) }}"})
+
 
 class AttackCases(unittest.TestCase):
     """Each file of garde/cases is a change a pull request could bring, with the level and blocks it must get."""
@@ -438,6 +450,17 @@ class Tools(unittest.TestCase):
                 files[".github/workflows/x.yml"] = wf.replace("$/.github/workflows/r.yml", other)
                 a = self.analyse_tools(files)
                 self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
+
+    def test_concurrency_queue(self):
+        """`queue: max` in a `concurrency` block (GitHub since 2026-05) passes actionlint; another unknown key of that
+        block is still reported."""
+        wf = ("name: x\non: push\npermissions: {}\nconcurrency:\n  group: x\n  queue: max\njobs:\n  a:\n"
+              "    runs-on: ubuntu-24.04\n    permissions: {}\n    concurrency:\n      group: y\n      queue: max\n"
+              "    steps:\n      - run: echo a\n")
+        a = self.analyse_tools({".github/workflows/x.yml": wf})
+        self.assertEqual(a.blocks, [])
+        a = self.analyse_tools({".github/workflows/x.yml": wf.replace("  queue: max\njobs", "  queues: max\njobs")})
+        self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
 
     def test_zizmor_template_injection(self):
         wf = ("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"

@@ -2,14 +2,19 @@
 # workflow security (zizmor, no ignores), with the guard's pinned tools and configurations read from this repository at
 # the commit of this file, never from the calling repository, whose files are read as data. Each repository calls it
 # from its `check` workflow at a pinned commit that Renovate advances, and its `check` job reads the result (pattern:
-# kit/template/.github/workflows/check.yml). No input, no secret, read-only token.
+# kit/template/.github/workflows/check.yml). One input, the runner (GitHub's by default), no secret, read-only token.
 name: common-check
 on:
   workflow_call:
+    inputs:
+      runner:
+        description: the runner, as JSON (`"ubuntu-26.04"` or `["self-hosted", "docker"]`), GitHub's by default; a private repository may pass its own self-hosted runner, so that it spends no GitHub minutes
+        type: string
+        default: '"ubuntu-26.04"'
 permissions: {}
 jobs:
   common:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 15
     permissions:
       contents: read

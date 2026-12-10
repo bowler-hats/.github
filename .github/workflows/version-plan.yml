@@ -8,6 +8,11 @@
 name: version-plan
 on:
   workflow_call:
+    inputs:
+      runner:
+        description: the runner, as JSON (`"ubuntu-26.04"` or `["self-hosted", "docker"]`), GitHub's by default; a private repository may pass its own self-hosted runner, so that it spends no GitHub minutes
+        type: string
+        default: '"ubuntu-26.04"'
     outputs:
       version:
         description: the version CHANGELOG.md opens on (vX.Y.Z), empty when it has none
@@ -18,7 +23,7 @@ on:
 permissions: {}
 jobs:
   plan:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 5
     permissions:
       contents: read
