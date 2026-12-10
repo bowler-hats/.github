@@ -336,6 +336,17 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+class ConfigLiterals(unittest.TestCase):
+    def test_no_key_literal_in_the_configurations(self):
+        """GitHub's secret scanning reads this public repository: a key of gitleaks' allowlists is written with one
+        letter in brackets (the same expression), so that it is not stored as a literal (alerts of 2026-12)."""
+        found = []
+        for name in sorted(os.listdir(os.path.join(ROOT, "garde", "config"))):
+            with open(os.path.join(ROOT, "garde", "config", name), encoding="utf-8") as f:
+                found += [(name, m) for m in re.findall(r"AIza[\w-]{35}", f.read())]
+        self.assertEqual(found, [])
+
+
 @unittest.skipUnless(TOOLS or os.environ.get("CI"), "GARDE_TOOLS not set (garde/install-tools.sh)")
 class Tools(unittest.TestCase):
     def setUp(self):
@@ -370,6 +381,16 @@ class Tools(unittest.TestCase):
 
     def test_gitleaks_allow_is_ignored(self):
         a = self.analyse_tools({"config.py": "TOKEN = '%s'  # gitleaks:allow\n" % fake_token()})
+        self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
+    def test_example_keys_of_the_allowlist_still_pass(self):
+        # A Firebase SDK example key of gitleaks' allowlist (written [a] in the configuration) still passes; another
+        # key of the same form is still found. Both are built at run time: no such literal is stored here.
+        example = "AIza" + "SyAdOS2zB6NCsk1pCdZ4-P6GBdi_UUPwX7c"
+        other = "AIza" + "SyQ7r2" + fake_token()[4:33]
+        a = self.analyse_tools({"config.py": "sample = '%s'\n" % example})
+        self.assertEqual(a.blocks, [], a.blocks)
+        a = self.analyse_tools({"config.py": "sample = '%s'\n" % other})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
 
     def test_gitleaksignore_of_the_pull_request_is_ignored(self):
