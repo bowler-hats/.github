@@ -1,0 +1,4 @@
+why: "G7. Following the organization's preset lowers a 7-day delay to 3 days, not under: 2 days blocks."
+base: {"renovate.json": "{\"extends\": [\"config:recommended\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"minimumReleaseAge\": \"2 days\"}\n"}
+expect: {"level": "judged", "blocks": ["G7"]}

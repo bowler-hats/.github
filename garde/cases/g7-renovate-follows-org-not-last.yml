@@ -1,0 +1,4 @@
+why: "G7. A 7-day delay dropped while a preset after the organization's could set a shorter one: blocks."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\", \"github>someone/presets\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\", \"github>someone/presets\"]}\n"}
+expect: {"level": "ordinary", "blocks": ["G7"]}

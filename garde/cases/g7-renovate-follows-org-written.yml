@@ -1,0 +1,4 @@
+why: "GH-33: a repository at 7 days writes the organization's 3 days and follows its preset: allowed."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"minimumReleaseAge\": \"3 days\"}\n"}
+expect: {"level": "ordinary", "blocks": []}

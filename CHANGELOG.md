@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.4.0 (2026-12-10)
+Images published by image.yml also take the moving tags latest, X and X.Y on their attested digest, each only when the version is the highest of its scope, never 0 for a 0.x version. A repository that extends the organization's Renovate preset may now lower its own delay to the preset's 3 days, which the guard no longer reads as a weakening.
+
 ## v0.3.0 (2026-12-10)
 The common check and the version workflows take the runner as an input, GitHub's by default, so that a private repository runs them on its own runner, and the guard's actionlint accepts queue in concurrency. The guard's gitleaks configuration writes the Firebase SDK example keys of its allowlist with one letter in brackets, so that GitHub's secret scanning no longer reports these public keys as leaks of this repository.
 

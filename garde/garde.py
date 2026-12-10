@@ -55,6 +55,8 @@ RENOVATE_FILES = ["renovate.json", "renovate.jsonc", "renovate.json5",
 # Shared preset of the organization: a configuration that extends it gets its delay (3 days) as a floor.
 ORG_PRESETS = ("github>bowler-hats/", "local>bowler-hats/")
 DEFAULT_FLOOR_HOURS = 72
+# The organization's shared preset itself, as a repository extends it (GH-33: following it lowers a delay to its 3 days).
+ORG_PRESET_NAMES = ("github>bowler-hats/.github:renovate-config", "local>bowler-hats/.github:renovate-config")
 AGENT_SETTINGS = [".claude/settings.json", ".claude/settings.local.json"]
 # Agent instructions (prose judged): by base name anywhere, every file under these folders, and the files they
 # import (`@path`).
@@ -894,23 +896,38 @@ def low_delays(conf, floor):
 
 
 def renovate_relaxed(a, bj, hj, hpath, blocked):
-    """G7 on Renovate: the top delay may not go down, no rule may add a shorter one than the floor (the base's top
-    delay, or 3 days when the base extends the organization's preset), no setting may let pending versions through."""
+    """G7 on Renovate: the top delay may not go down, except to the organization's 3 days when the head follows its
+    preset; no rule may add a shorter one than the floor (the base's top delay, or 3 days when the base extends the
+    organization's preset, the lower of the two when the head follows it); no setting may let pending versions
+    through."""
     def top(conf):
         for key in ("minimumReleaseAge", "stabilityDays"):
             if key in conf:
                 return dict(ages({key: conf[key]}))["/" + key]
         return "absent"
-    btop, htop = top(bj), top(hj)
-    if btop not in ("absent", None) and (htop is None or (htop if htop != "absent" else 0.0) < btop):
-        blocked(hpath, "minimumReleaseAge lowered from %s h to %s" % (btop, htop))
 
     def org(conf):
         return any(str(x).startswith(ORG_PRESETS) for x in as_list(conf.get("extends")))
+
+    def ignores_org(conf):
+        return any(str(x).startswith(ORG_PRESETS) for x in as_list(conf.get("ignorePresets")))
+    btop, htop = top(bj), top(hj)
+    # A head whose last preset is the organization's shared one (this repository's renovate-config.json, unpinned)
+    # and that does not ignore it gets its delay where it sets none, and may go down to it: the organization's 3 days
+    # are every repository's (owner's decision, GH-33). Another preset of the organization, a pinned one or a preset
+    # after it could set another delay: under 3 days, or without that preset last, a lowering blocks as before.
+    presets = [str(x) for x in as_list(hj.get("extends"))]
+    follows_org = bool(presets) and presets[-1] in ORG_PRESET_NAMES and not ignores_org(hj)
+    hval = htop if htop != "absent" else (DEFAULT_FLOOR_HOURS if follows_org else 0.0)
+    if btop not in ("absent", None) and (htop is None or hval < (min(btop, DEFAULT_FLOOR_HOURS) if follows_org
+                                                                    else btop)):
+        blocked(hpath, "minimumReleaseAge lowered from %s h to %s" % (btop, htop))
     extends_org = org(bj)
-    if extends_org and (not org(hj) or any(str(x).startswith(ORG_PRESETS) for x in as_list(hj.get("ignorePresets")))):
+    if extends_org and (not org(hj) or ignores_org(hj)):
         blocked(hpath, "the organization's preset (and its delay) removed from extends or ignored")
     floor = btop if btop not in ("absent", None) else (DEFAULT_FLOOR_HOURS if extends_org else None)
+    if floor and follows_org:
+        floor = min(floor, DEFAULT_FLOOR_HOURS)
     if extends_org and btop == "absent" and htop != "absent" and (htop is None or htop < DEFAULT_FLOOR_HOURS):
         blocked(hpath, "minimumReleaseAge set under the organization's preset (%s h, floor %s h)" %
                 (htop, DEFAULT_FLOOR_HOURS))

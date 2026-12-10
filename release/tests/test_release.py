@@ -554,6 +554,131 @@ class Trivy(unittest.TestCase):
         self.assertEqual(len(pins), 1, pins)
 
 
+import moving_tags  # noqa: E402
+
+
+class MovingTags(unittest.TestCase):
+    """The moving tags of a new version: each only when the version is the highest of its scope, no `0`."""
+
+    TAGS = ["0.9.1", "1.2.0", "1.2.3", "1.10.0", "2.0.0", "2.1.4", "sha256-" + "a" * 64, "latest", "2", "2.1",
+            "01.2.3", "1.2"]
+
+    def test_plan(self):
+        for version, tags, want in (
+                ("2.1.5", self.TAGS, ["latest", "2", "2.1"]),     # the newest version takes all three
+                ("2.2.0", self.TAGS, ["latest", "2", "2.2"]),     # a new minor line
+                ("3.0.0", self.TAGS, ["latest", "3", "3.0"]),     # a new major line
+                ("1.2.4", self.TAGS, ["1.2"]),                     # a fix of an older line: only its own X.Y
+                ("1.10.1", self.TAGS, ["1", "1.10"]),             # 1.10 > 1.2: numbers, not text
+                ("1.3.0", self.TAGS, ["1.3"]),                     # below 1.10.0: neither `1` nor `latest`
+                ("1.2.1", self.TAGS, []),                          # a late version, under 1.2.3: nothing moves
+                ("0.9.2", self.TAGS, ["0.9"]),                     # 0.x: never `0`
+                ("0.1.0", [], ["latest", "0.1"]),                  # the first version of a 0.x image
+                ("1.0.0", [], ["latest", "1", "1.0"]),
+                ("1.0.0", ["1.0.0"], ["latest", "1", "1.0"]),      # the new version already listed
+                ("10.0.0", ["9.99.99"], ["latest", "10", "10.0"])):
+            with self.subTest(version=version, tags=len(tags)):
+                self.assertEqual(moving_tags.plan(version, tags), want)
+        for bad in ("1.2", "v1.2.3", "01.2.3", "1.2.3-rc.1", ""):
+            with self.subTest(version=bad), self.assertRaises(ValueError):
+                moving_tags.plan(bad, self.TAGS)
+
+    def test_never_backward(self):
+        """Whatever order versions arrive in, each tag ends on the highest version of its scope."""
+        import itertools
+        versions = ["0.1.0", "0.2.0", "0.2.1", "1.0.0", "1.0.1", "1.1.0", "2.0.0"]
+        for order in itertools.permutations(versions):
+            published, moving = [], {}
+            for v in order:
+                published.append(v)
+                for t in moving_tags.plan(v, published):
+                    moving[t] = v
+            with self.subTest(order=order):
+                self.assertEqual(moving, {"latest": "2.0.0", "2": "2.0.0", "2.0": "2.0.0", "1": "1.1.0",
+                                          "1.1": "1.1.0", "1.0": "1.0.1", "0.2": "0.2.1", "0.1": "0.1.0"})
+
+    def test_next_page(self):
+        host = "ghcr.io"
+        self.assertEqual(moving_tags.next_page('</v2/o/i/tags/list?last=1.3.6&n=3>; rel="next"', host),
+                         "https://ghcr.io/v2/o/i/tags/list?last=1.3.6&n=3")
+        for link in (None, "", '</v2/o/i/tags/list?last=1>; rel="prev"'):
+            self.assertIsNone(moving_tags.next_page(link, host))
+        for link in ('<https://evil.example/v2/o/i/tags/list>; rel="next"', '<//evil.example/v2/x>; rel="next"',
+                     '</token?x=1>; rel="next"'):
+            with self.subTest(link=link), self.assertRaises(ValueError):
+                moving_tags.next_page(link, host)
+
+    def test_registry_tags(self):
+        """Token endpoint with the job's token, then every page of `tags/list` with the bearer it gave."""
+        import base64
+        import io
+        seen = []
+
+        class Answer(io.BytesIO):
+            def __init__(self, body, link=None):
+                super().__init__(json.dumps(body).encode())
+                self.headers = {"Link": link} if link else {}
+
+        pages = {"https://ghcr.io/v2/o/i/tags/list?n=1000": ({"tags": ["1.0.0", "1.1.0"]},
+                                                             '</v2/o/i/tags/list?last=1.1.0&n=1000>; rel="next"'),
+                 "https://ghcr.io/v2/o/i/tags/list?last=1.1.0&n=1000": ({"tags": ["2.0.0"]}, None)}
+
+        def opener(req, timeout):
+            seen.append((req.full_url, req.get_header("Authorization")))
+            if req.full_url.startswith("https://ghcr.io/token?"):
+                return Answer({"token": "bearer-1"})
+            return Answer(*pages[req.full_url])
+
+        self.assertEqual(moving_tags.registry_tags("ghcr.io/o/i", "bot", "tok", opener),
+                         ["1.0.0", "1.1.0", "2.0.0"])
+        self.assertEqual(seen[0], ("https://ghcr.io/token?scope=repository%3Ao%2Fi%3Apull&service=ghcr.io",
+                                   "Basic " + base64.b64encode(b"bot:tok").decode()))
+        self.assertEqual([a for _, a in seen[1:]], ["Bearer bearer-1"] * 2)
+
+    def test_arguments(self):
+        for args in (["ghcr.io/o"], ["ghcr.io/o/i", "1.0.0", "x"], ["docker.io/o/i", "1.0.0"],
+                     ["ghcr.io/o/I", "1.0.0"], ["ghcr.io/o/i/j", "1.0.0"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                moving_tags.main(["moving_tags.py"] + args)
+
+    def test_step(self):
+        """The step of image.yml: the tags the script prints, all at once on the digest, each read back."""
+        body = jobs(read("image.yml"))["publish"]
+        steps = re.findall(r"(?m)^      - (?:name: )?(.*)$", body)
+        self.assertEqual(steps[-2:], ["Attest the provenance of the digest", "Moving tags on the attested digest"])
+        script = step_run(body, "Moving tags on the attested digest")
+        digest = "sha256:" + "c" * 64
+        for printed, held, ok, want in (("latest\n2\n2.1", digest, True, "--tag ghcr.io/o/i:latest --tag ghcr.io/o/i:2"
+                                         " --tag ghcr.io/o/i:2.1 ghcr.io/o/i@" + digest),
+                                        ("", digest, True, None),
+                                        ("2.1", "sha256:" + "d" * 64, False, "--tag ghcr.io/o/i:2.1"),
+                                        ("FAIL", digest, False, None)):
+            with self.subTest(printed=printed, held=held), tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, ".common", "release"))
+                with open(os.path.join(d, ".common", "release", "moving_tags.py"), "w") as f:
+                    f.write("import sys\nout = %r\nsys.exit(1) if out == 'FAIL' else print(out)\n" % printed)
+                bin_dir = os.path.join(d, "bin")
+                os.makedirs(bin_dir)
+                with open(os.path.join(bin_dir, "docker"), "w") as f:
+                    f.write('#!/bin/bash\necho "$*" >> "%s/docker.log"\n'
+                            '[[ $3 == inspect ]] && echo \'{"digest": "%s"}\'\nexit 0\n' % (d, held))
+                os.chmod(os.path.join(bin_dir, "docker"), 0o755)
+                env = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ["PATH"], "NAME": "ghcr.io/o/i",
+                       "VERSION": "v2.1.5", "DIGEST": digest, "GITHUB_STEP_SUMMARY": os.path.join(d, "summary")}
+                r = subprocess.run(["bash", "-e", "-c", script], cwd=d, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                log = os.path.join(d, "docker.log")
+                calls = text_of(log).splitlines() if os.path.exists(log) else []
+                if want:
+                    self.assertTrue(calls[0].startswith("buildx imagetools create --prefer-index=false "), calls)
+                    self.assertIn(want, calls[0])
+                else:
+                    self.assertEqual(calls, [])
+                if ok:
+                    self.assertEqual(len(calls), 1 + len(printed.split()) if printed else 0)
+                    self.assertIn("Moving tags of 2.1.5: ", text_of(os.path.join(d, "summary")))
+
+
 def read(name):
     with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
         return f.read()

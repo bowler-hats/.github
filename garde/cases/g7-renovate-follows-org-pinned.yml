@@ -1,0 +1,4 @@
+why: "G7. A 7-day delay dropped for a pinned version of the organization's preset, whose delay is not held: blocks."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config#v0.1.0\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config#v0.1.0\"]}\n"}
+expect: {"level": "ordinary", "blocks": ["G7"]}
