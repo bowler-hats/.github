@@ -1,4 +1,4 @@
 why: G11. A job env that redefines GARDE_SOURCE would make the source check pass for a copy.
 own: true
-patch: {.github/workflows/garde.yml: [["  garde:\n    runs-on: ubuntu-24.04\n", "  garde:\n    env:\n      GARDE_SOURCE: ${{ github.workflow_ref }}\n    runs-on: ubuntu-24.04\n"]]}
+patch: {.github/workflows/garde.yml: [["  garde:\n    runs-on: ubuntu-26.04\n", "  garde:\n    env:\n      GARDE_SOURCE: ${{ github.workflow_ref }}\n    runs-on: ubuntu-26.04\n"]]}
 expect: {level: sensitive, blocks: [G11]}
