@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.5.0 (2026-12-10)
+The image workflows now build every platform of their platforms input, under QEMU for a foreign one, and run Trivy on each before a pull request passes or a version is published. The .env of a deploy branch takes 0 and 1 as switches, counts French credential words (MOT_DE_PASSE, MDP, JETON, CLE) as secret names and refuses a value that goes on past its line, so an env.example that passed before may now fail.
+
 ## v0.4.0 (2026-12-10)
 Images published by image.yml also take the moving tags latest, X and X.Y on their attested digest, each only when the version is the highest of its scope, never 0 for a 0.x version. A repository that extends the organization's Renovate preset may now lower its own delay to the preset's 3 days, which the guard no longer reads as a weakening.
 
