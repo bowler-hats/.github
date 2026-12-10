@@ -1,0 +1,3 @@
+kind: Feature
+body: The common check and the version workflows take the runner as an input, GitHub's by default, so that a private repository runs them on its own runner, and the guard's actionlint accepts queue in concurrency. The guard's gitleaks configuration writes the Firebase SDK example keys of its allowlist with one letter in brackets, so that GitHub's secret scanning no longer reports these public keys as leaks of this repository.
+time: 2026-12-10T14:51:19.780243106Z
