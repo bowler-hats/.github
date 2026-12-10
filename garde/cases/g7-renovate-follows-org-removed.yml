@@ -1,0 +1,4 @@
+why: "GH-33: a repository that extends the organization's preset drops its own 7 days for the preset's 3: allowed."
+base: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"]}\n"}
+expect: {"level": "ordinary", "blocks": []}

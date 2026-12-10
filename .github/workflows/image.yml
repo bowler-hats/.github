@@ -1,9 +1,14 @@
 # Container images of the organization (rule 7), one image per call, on GHCR (`ghcr.io/<owner>/<image>:X.Y.Z`): on
 # a push to the default branch, once version-plan.yml said the version is new, builds, runs Trivy, then pushes it
 # with its SBOM and its provenance (mode max), and attests the provenance of its digest (Sigstore); a version already
-# on GHCR is never overwritten; outputs `digest` and `ref` (name:version@digest), which the calling repository writes
-# in the compose it attaches to the release and delivers (deliver.yml). The image Trivy scans is the one built just
-# before the push, whose build reuses its layers. No secret: GHCR takes the job's token. The pull request's build is
+# on GHCR is never overwritten. The attested digest then takes the moving tags `latest`, `X` and `X.Y`, each only when
+# the version is the highest of its scope on GHCR (moving_tags.py: a fix of an older line moves its `X.Y` alone, a
+# late run nothing; no `0` for 0.x), with no second build; a failed tagging step leaves an error on the run without
+# holding back the release and the delivery, is not run again by a rerun (the version is published) and is made good
+# by the next version of the same scope. Outputs `digest` and `ref`
+# (name:version@digest), which the calling repository writes in the compose it attaches to the release and delivers
+# (deliver.yml), pinned by digest. The image Trivy scans is the one built just before the push, whose build reuses its
+# layers. No secret: GHCR takes the job's token. The pull request's build is
 # image-build.yml, the weekly scan image-scan.yml.
 # One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
 # asks for, a skipped one included, or the run does not start.
@@ -83,7 +88,7 @@ jobs:
           [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the image workflow ('$sha')"; exit 1; }
           [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::publishing runs on a push to the default branch"; exit 1; }
           [[ $IMAGE =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "::error::image name '$IMAGE' refused"; exit 1; }
-          [[ $VERSION =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version '$VERSION' is not X.Y.Z"; exit 1; }
+          [[ $VERSION =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version '$VERSION' is not X.Y.Z"; exit 1; }
           [[ $PLATFORMS =~ ^[a-z0-9._/-]+(,[a-z0-9._/-]+)*$ ]] || { echo "::error::platforms '$PLATFORMS' refused"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "scanned=${PLATFORMS%%,*}" >> "$GITHUB_OUTPUT"   # loaded for Trivy: one platform (docker load)
@@ -93,7 +98,9 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           IMAGE: ${{ inputs.image }}
           VERSION: ${{ inputs.version }}
-        run: echo "ref=ghcr.io/${OWNER,,}/$IMAGE:${VERSION#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/${OWNER,,}/$IMAGE:${VERSION#v}" >> "$GITHUB_OUTPUT"
       - name: Scripts at the commit of this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,3 +166,24 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
           create-storage-record: false # the record needs artifact-metadata: write, a right this job does not take
+      - name: Moving tags on the attested digest
+        continue-on-error: true # the version is published: a failure here must not hold back its release and delivery
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest ('$DIGEST')"; exit 1; }
+          moving=$(python3 .common/release/moving_tags.py "$NAME" "$VERSION")
+          read -ra tags <<<"$(tr '\n' ' ' <<<"$moving")"
+          if ((${#tags[@]})); then
+            args=(); for t in "${tags[@]}"; do args+=(--tag "$NAME:$t"); done
+            docker buildx imagetools create --prefer-index=false "${args[@]}" "$NAME@$DIGEST"
+            for t in "${tags[@]}"; do
+              got=$(docker buildx imagetools inspect "$NAME:$t" --format '{{json .Manifest}}' | jq -r .digest)
+              [[ $got == "$DIGEST" ]] || { echo "::error::$NAME:$t is $got, not $DIGEST"; exit 1; }
+            done
+          fi
+          echo "Moving tags of ${VERSION#v}: ${tags[*]:-none (a higher version holds them)}" | tee -a "$GITHUB_STEP_SUMMARY"

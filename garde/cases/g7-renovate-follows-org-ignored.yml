@@ -1,0 +1,4 @@
+why: "G7. A 7-day delay removed while the head extends the organization's preset but ignores it: no delay left."
+base: {"renovate.json": "{\"extends\": [\"config:recommended\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"ignorePresets\": [\"github>bowler-hats/.github:renovate-config\"]}\n"}
+expect: {"level": "judged", "blocks": ["G7"]}

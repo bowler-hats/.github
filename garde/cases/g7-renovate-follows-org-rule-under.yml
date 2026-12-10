@@ -1,0 +1,4 @@
+why: "G7. Following the organization's preset, a rule adds a delay under its 3 days."
+base: {"renovate.json": "{\"extends\": [\"config:recommended\"], \"minimumReleaseAge\": \"7 days\"}\n"}
+head: {"renovate.json": "{\"extends\": [\"github>bowler-hats/.github:renovate-config\"], \"packageRules\": [{\"matchPackageNames\": [\"*\"], \"minimumReleaseAge\": \"1 day\"}]}\n"}
+expect: {"level": "judged", "blocks": ["G7"]}
