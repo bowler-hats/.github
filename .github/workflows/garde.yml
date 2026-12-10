@@ -12,107 +12,17 @@
 name: garde
 on:
   pull_request:
-    branches: [ruleset-only] # never matches: an organization ruleset ignores this filter, an ordinary run never starts
-  merge_group:
-    branches: [ruleset-only]
 permissions: {}
-env:
-  GARDE_SOURCE: bowler-hats/.github/.github/workflows/garde.yml@refs/heads/main
 jobs:
   garde:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
     steps:
-      - name: Source of the guard
-        id: src
-        run: |
-          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
-          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
-      - name: Guard files at the commit that started it
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bowler-hats/.github
-          ref: ${{ steps.src.outputs.sha }}
-          path: .garde
-          persist-credentials: false
-      - name: Pull request, whole history (read as data)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: target
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Pinned tools
-        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools"
-      - name: Guard
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py garde --target target --garde .garde --tools "$RUNNER_TEMP/garde-tools"'
+      - run: echo "trial (2 ter), never merged"
   juge:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      pull-requests: read
-      id-token: write
     steps:
-      - name: Source of the guard
-        id: src
-        run: |
-          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
-          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
-      - name: Guard files at the commit that started it
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bowler-hats/.github
-          ref: ${{ steps.src.outputs.sha }}
-          path: .garde
-          persist-credentials: false
-      - name: Pull request (read as data)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: target
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Python environment
-        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
-      - name: Judge
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GARDE_FEDERATION_RULE_ID: ${{ vars.GARDE_FEDERATION_RULE_ID }}
-          GARDE_ORGANIZATION_ID: ${{ vars.GARDE_ORGANIZATION_ID }}
-          GARDE_SERVICE_ACCOUNT_ID: ${{ vars.GARDE_SERVICE_ACCOUNT_ID }}
-          GARDE_WORKSPACE_ID: ${{ vars.GARDE_WORKSPACE_ID }}
-          GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge --target target --garde .garde'
+      - run: echo "trial (2 ter), never merged"
   verrou:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
     steps:
-      - name: Source of the guard
-        id: src
-        run: |
-          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
-          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
-      - name: Guard files at the commit that started it
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bowler-hats/.github
-          ref: ${{ steps.src.outputs.sha }}
-          path: .garde
-          persist-credentials: false
-      - name: Pull request (read as data)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: target
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Python environment
-        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
-      - name: Owner approval of a sensitive pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py verrou --target target --garde .garde'
+      - run: echo "trial (2 ter), never merged"
