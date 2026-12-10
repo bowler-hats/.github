@@ -1,0 +1,4 @@
+why: "In a private repository, a job of a reusable workflow moved to a self-hosted runner stays sensitive: the guard does not read which triggers its callers have, and one of them may be risky."
+private: true
+patch: {".github/workflows/reusable.yml": [["  work:\n    runs-on: ubuntu-24.04\n", "  work:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "sensitive", "blocks": []}

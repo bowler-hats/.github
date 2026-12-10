@@ -1,0 +1,4 @@
+why: "In a private repository, a runner chosen by an expression (GitHub or the organization's runners) is judged."
+private: true
+patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    runs-on: ${{ vars.RUNNER }}\n"]]}
+expect: {"level": "judged", "blocks": []}

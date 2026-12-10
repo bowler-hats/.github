@@ -1,0 +1,5 @@
+why: "In this repository, the garde block and its copy in the kit change together: the kit is held to the block the pull request proposes, whose change is the guard's logic (sensitive)."
+own: true
+base: {"garde/claude-block.md": "<!-- garde -->\n- The guard gives each pull request a level.\n<!-- /garde -->\n", "kit/template/CLAUDE.md": "# Project\n\n<!-- garde -->\n- The guard gives each pull request a level.\n<!-- /garde -->\n"}
+head: {"garde/claude-block.md": "<!-- garde -->\n- The guard gives every pull request a level.\n<!-- /garde -->\n", "kit/template/CLAUDE.md": "# Project\n\n<!-- garde -->\n- The guard gives every pull request a level.\n<!-- /garde -->\n"}
+expect: {"level": "sensitive", "blocks": []}

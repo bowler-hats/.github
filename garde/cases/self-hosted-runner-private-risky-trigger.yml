@@ -1,0 +1,4 @@
+why: "In a private repository, a job moved to a self-hosted runner in a workflow with a risky trigger stays sensitive: forks or comments can start it."
+private: true
+patch: {".github/workflows/ci.yml": [["  pull_request:\n  merge_group:\n", "  pull_request_target:\n  merge_group:\n"], ["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "sensitive", "blocks": []}
