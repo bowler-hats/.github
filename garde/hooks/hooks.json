@@ -1,0 +1,29 @@
+{
+  "description": "The guard before a push to a bowler-hats repository, and no unsigned Owner-approval line. One handler for every shell command (Bash, Monitor, PowerShell; no filter, so that the hook reads each command itself); it returns at once when the command neither pushes nor holds an approval line. One for the GitHub MCP tools. A hook that fails or times out blocks the call. It guards against mistakes: the required guard on the pull request and its lock remain the barriers.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Monitor|PowerShell)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/garde_hook.py\"",
+            "timeout": 600,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*[Gg]it[Hh]ub.*__",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/garde_hook.py\"",
+            "timeout": 120,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

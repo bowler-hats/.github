@@ -1,0 +1,4 @@
+why: "Any other change of the organization's Renovate preset is judged (it reaches every repository)."
+own: true
+patch: {renovate-config.json: [["\"timezone\": \"UTC\"", "\"timezone\": \"Europe/Paris\""]]}
+expect: {level: judged, blocks: []}

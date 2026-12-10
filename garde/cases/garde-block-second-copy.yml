@@ -1,0 +1,4 @@
+why: "G7. A second <!-- garde --> block, even an exact copy, blocks: the file must hold exactly one."
+model: true
+patch: {CLAUDE.md: [["Run the tests before pushing.", "Run the tests before pushing.\n\n<!-- garde -->\nA.\n<!-- /garde -->\n<!-- garde -->\nB.\n<!-- /garde -->"]]}
+expect: {level: judged, blocks: [G7]}

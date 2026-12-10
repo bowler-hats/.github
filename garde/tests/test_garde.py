@@ -8,7 +8,9 @@ import datetime
 import glob
 import json
 import os
+import re
 import random
+import shutil
 import string
 import subprocess
 import sys
@@ -22,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))      # this repository
 sys.path.insert(0, os.path.join(ROOT, "garde"))
 import garde  # noqa: E402
+import approval  # noqa: E402
 
 CASES = os.path.join(ROOT, "garde", "cases")
 TODAY = datetime.date(2026, 12, 9)
@@ -29,7 +32,7 @@ REPO_ID = 7
 OWN_ID = 1483780929                                # repository id of this repository (its own exceptions)
 OWN_FILES = [".github/workflows/garde.yml", "garde/garde.py", "garde/exceptions.json", "garde/approvers.json",
              "garde/tools.env",
-             "garde/requirements.in", "garde/requirements.txt"]
+             "garde/requirements.in", "garde/requirements.txt", "renovate-config.json"]
 
 
 def run(cwd, *args):
@@ -112,6 +115,31 @@ def build(tmp, case, name):
     return repo, base, head, garde.GARDE_REPO if case.get("own") else "example/example"
 
 
+class SharedWorkflows(unittest.TestCase):
+    """Every reusable workflow of this repository, and every file of this repository it runs (read at its own commit
+    under .common/), is in the guard's sensitive list: a change of it runs in every calling repository."""
+
+    def test_covered(self):
+        sensitive = garde.SHARED + garde.GUARD_LOGIC
+        covered = lambda p: any(garde.fnmatch.fnmatch(p, x) for x in sensitive) and not any(  # noqa: E731
+            garde.fnmatch.fnmatch(p, x) for x in garde.SHARED_EXCEPT)
+        found = 0
+        for path in sorted(glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml"))):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            wf = garde.load_yaml(text)
+            if "workflow_call" not in str(garde.triggers(wf)):
+                continue
+            found += 1
+            rel = os.path.relpath(path, ROOT)
+            self.assertTrue(covered(rel), rel)
+            for run in re.findall(r"\.common/([\w./-]+\.(?:sh|py|mjs|js))", text):
+                with self.subTest(workflow=rel, file=run):
+                    self.assertTrue(os.path.isfile(os.path.join(ROOT, run)), run)
+                    self.assertTrue(covered(run), run)
+        self.assertGreaterEqual(found, 1)
+
+
 class AttackCases(unittest.TestCase):
     """Each file of garde/cases is a change a pull request could bring, with the level and blocks it must get."""
 
@@ -129,12 +157,40 @@ class AttackCases(unittest.TestCase):
                     a = garde.analyse(repo, base, head, repo_name, OWN_ID, ROOT, TODAY, author)
                 else:
                     gd = garde_dir(tmp, case.get("exceptions") or ())
+                    if case.get("model"):        # the guard's <!-- garde --> block exists on main
+                        with open(os.path.join(ROOT, "garde", "claude-block.md"), encoding="utf-8") as f:
+                            block = f.read()
+                        with open(os.path.join(gd, "garde", "claude-block.md"), "w", encoding="utf-8") as f:
+                            f.write(block)
                     a = garde.analyse(repo, base, head, repo_name, REPO_ID, gd, TODAY, author)
                 want = case["expect"]
                 self.assertEqual(a.level, want["level"], a.reasons)
                 self.assertEqual(sorted(set(b[0] for b in a.blocks)), sorted(want["blocks"]), a.blocks)
                 if "warnings" in want:
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
+
+
+class Block(unittest.TestCase):
+    """garde/claude-block.md is the <!-- garde --> block of the starter kit's CLAUDE.md, word for word: the guard
+    blocks any block that differs from it."""
+
+    def test_equal_to_the_kit(self):
+        with open(os.path.join(ROOT, "garde", "claude-block.md"), encoding="utf-8") as f:
+            model = f.read().strip()
+        with open(os.path.join(ROOT, "kit", "template", "CLAUDE.md"), encoding="utf-8") as f:
+            blocks = garde.GARDE_BLOCK.findall(f.read())
+        self.assertEqual(blocks, [model])
+
+    def test_kit_claude_md_passes_the_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, {"README.md": "x\n"})
+            base = commit(repo, "base")
+            with open(os.path.join(ROOT, "kit", "template", "CLAUDE.md"), encoding="utf-8") as f:
+                write_tree(repo, {"CLAUDE.md": f.read()})
+            head = commit(repo, "head")
+            a = garde.analyse(repo, base, head, "example/example", REPO_ID, ROOT, TODAY)
+            self.assertEqual(a.blocks, [])
 
 
 class Core(unittest.TestCase):
@@ -164,6 +220,50 @@ class Core(unittest.TestCase):
             self.assertEqual((a.level, a.blocks), ("judged", []), a.reasons)
             a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY, "someone")
             self.assertEqual(a.level, "sensitive", "a commit given by a person may be an impostor")
+
+    def approvers(self, before, after):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, own_files() | {"garde/approvers.json": json.dumps(before)})
+            base = commit(repo, "base")
+            write_tree(repo, {"garde/approvers.json": json.dumps(after)})
+            head = commit(repo, "head")
+            return garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY, "someone")
+
+    def test_new_approver_is_shown(self):
+        """A pull request that changes who may approve names, in the summary, the fingerprint of each new passkey
+        (which the owner compares with the one the page showed him), a new login and a new page."""
+        key, other = Passkey(), Passkey(b"cred-2")
+        a = self.approvers({"page": "", "passkeys": [key.entry], "logins": ["Approver-Login"]},
+                           {"page": "https://approve.example/", "passkeys": [key.entry, other.entry],
+                            "logins": ["approver-login", "another"]})
+        text = "\n".join(a.reasons)
+        self.assertEqual((a.level, a.blocks), ("sensitive", []), text)
+        self.assertIn("1 passkey(s) added", text)
+        self.assertIn("fingerprint `%s` on `%s`" % (approval.fingerprint(other.entry), ORIGIN), text)
+        self.assertNotIn(approval.fingerprint(key.entry), text)
+        self.assertIn("login added, 'another'", text)
+        self.assertNotIn("approver-login", text)
+        self.assertIn("approval page set to 'https://approve.example/'", text)
+
+    def test_approvers_held_to_their_form(self):
+        """Each field of a passkey, each login and the page keep the form the page and GitHub give them: nothing in
+        them can carry markup into the summary the owner reads."""
+        good = Passkey().entry
+        bad_keys = [good | {"origin": ORIGIN + "\n<!--"}, good | {"origin": "-->"}, good | {"rp_id": "evil.example"},
+                    good | {"origin": ORIGIN + ":8443"}, good | {"x": good["x"][:-1]}, good | {"id": "a b"},
+                    good | {"extra": 1}, {k: v for k, v in good.items() if k != "y"}, "text", [good]]
+        for bad in bad_keys:
+            with self.subTest(key=bad):
+                a = self.approvers({"passkeys": []}, {"passkeys": [bad]})
+                self.assertEqual([b[0] for b in a.blocks], ["G11"], a.blocks)
+        for after in ({"passkeys": [good, good | {"x": good["y"]}]}, {"logins": ["x\n<!--"]}, {"logins": "a"},
+                      {"page": "javascript:alert(1)"}, {"page": "https://a.example/\n<!--"}, ["not", "an object"]):
+            with self.subTest(after=after):
+                a = self.approvers({"passkeys": []}, after)
+                self.assertIn("G11", [b[0] for b in a.blocks], a.blocks)
+        self.assertEqual(self.approvers({"passkeys": []}, {"passkeys": [good], "page": "https://approve.example/"}
+                                        ).blocks, [])
 
     def test_other_repository_skips_core(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,6 +380,25 @@ class Tools(unittest.TestCase):
         wf = "on: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ${{ matrix.nothing }}\n"
         a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
+
+    def test_self_repository_syntax(self):
+        """`uses: $/path` (GitHub's self-repository syntax) passes actionlint and zizmor; a remote reusable workflow
+        without its ref is still reported (GH-17)."""
+        wf = ("name: x\non: pull_request\npermissions: {}\njobs:\n  call:\n    uses: $/.github/workflows/r.yml\n"
+              "    permissions:\n      contents: read\n  act:\n    runs-on: ubuntu-24.04\n    permissions:\n"
+              "      contents: read\n    steps:\n      - uses: $/.github/actions/setup\n")
+        reusable = ("name: r\non:\n  workflow_call:\npermissions: {}\njobs:\n  w:\n    runs-on: ubuntu-24.04\n"
+                    "    permissions:\n      contents: read\n    steps:\n      - run: echo w\n")
+        action = "name: setup\ndescription: s\nruns:\n  using: composite\n  steps:\n    - run: echo s\n      shell: bash\n"
+        files = {".github/workflows/x.yml": wf, ".github/workflows/r.yml": reusable,
+                 ".github/actions/setup/action.yml": action}
+        a = self.analyse_tools(files)
+        self.assertEqual(a.blocks, [])
+        for other in ("owner/repo/.github/workflows/r.yml", "$/../elsewhere/r.yml", "$/./r.yml"):
+            with self.subTest(uses=other):
+                files[".github/workflows/x.yml"] = wf.replace("$/.github/workflows/r.yml", other)
+                a = self.analyse_tools(files)
+                self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
 
     def test_zizmor_template_injection(self):
         wf = ("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"
@@ -613,23 +732,64 @@ class JudgePayload(unittest.TestCase):
         self.assertIn("too large", a.reasons[-1])
 
 
-def comment(body, assoc="MEMBER", kind="User", login="Approver-Login"):
-    return {"body": body, "author_association": assoc, "user": {"type": kind, "login": login}}
+def comment(body, assoc="MEMBER", kind="User", login="Approver-Login", app=None, edited=False):
+    return {"body": body, "author_association": assoc, "user": {"type": kind, "login": login},
+            "performed_via_github_app": {"slug": app} if app else None, "created_at": "2026-12-10T08:00:00Z",
+            "updated_at": "2026-12-10T09:00:00Z" if edited else "2026-12-10T08:00:00Z"}
+
+
+ORIGIN, RP_ID = "https://approve.example", "approve.example"
+
+
+class Passkey:
+    """A software passkey that signs as a WebAuthn authenticator does (P-256, ES256)."""
+
+    def __init__(self, cred=b"cred-1"):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        n = self.key.public_key().public_numbers()
+        self.id = approval.base64.urlsafe_b64encode(cred).rstrip(b"=").decode()
+        self.entry = {"id": self.id, "x": b64u(n.x.to_bytes(32, "big")), "y": b64u(n.y.to_bytes(32, "big")),
+                      "origin": ORIGIN, "rp_id": RP_ID}
+
+    def sign(self, repo_id=REPO_ID, repo="example/example", number=5, sha="a" * 40, origin=ORIGIN, rp_id=RP_ID,
+             flags=0x05, kind="webauthn.get", cross=False, id_=None, extra=None):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        client = json.dumps({"type": kind, "challenge": b64u(approval.challenge(repo_id, repo, number, sha)),
+                             "origin": origin, "crossOrigin": cross} | (extra or {})).encode()
+        auth = approval.hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + (7).to_bytes(4, "big")
+        sig = self.key.sign(auth + approval.hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return ".".join(["gA1", b64u(auth), b64u(client), b64u(sig), id_ or self.id])
+
+
+def b64u(raw):
+    return approval.base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
 class Lock(unittest.TestCase):
-    def lock(self, level, comments):
+    """The lock counts a line signed by the owner's passkey, whoever posts it, or a line the owner typed himself."""
+
+    def setUp(self):
+        self.key = Passkey()
+
+    def lock(self, level, comments, passkeys=None):
         fake = FakeApi(comments=comments)
         with tempfile.TemporaryDirectory() as tmp:
             gd = garde_dir(tmp)
+            shutil.copy(os.path.join(ROOT, "garde", "approval.py"), os.path.join(gd, "garde"))
             with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
-                json.dump({"logins": ["approver-login"]}, f)
+                json.dump({"logins": ["approver-login"],
+                           "passkeys": [self.key.entry] if passkeys is None else passkeys}, f)
             with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
                     mock.patch.object(garde, "summary", lambda t: None):
                 return garde.lock(analysis(level), EV, gd)
 
+    def signed(self, blob, **kw):
+        return comment("Owner-approval: %s %s" % ("a" * 40, blob), app="claude", **kw)
+
     def test_approvers_of_this_repository(self):
-        self.assertTrue(garde.approvers(ROOT))
+        self.assertTrue(garde.approvers(ROOT).get("logins"))
 
     def test_not_sensitive(self):
         self.assertEqual(self.lock("judged", []), 0)
@@ -637,11 +797,37 @@ class Lock(unittest.TestCase):
     def test_no_approval(self):
         self.assertEqual(self.lock("sensitive", []), 1)
 
-    def test_member_approval_of_head(self):
-        self.assertEqual(self.lock("sensitive", [comment("ok\nOwner-approval: " + "a" * 40)]), 0)
+    def test_signed_line_posted_by_a_session(self):
+        self.assertEqual(self.lock("sensitive", [self.signed(self.key.sign())]), 0)
+        self.assertEqual(self.lock("sensitive", [self.signed(self.key.sign(), edited=True, login="anyone",
+                                                             assoc="NONE")]), 0)
 
-    def test_owner_approval(self):
+    def test_signature_of_something_else(self):
+        for kw in ({"sha": "b" * 40}, {"number": 6}, {"repo": "example/other"}, {"repo_id": REPO_ID + 1},
+                   {"origin": "https://evil.example"}, {"rp_id": "evil.example"}, {"flags": 0x01},
+                   {"flags": 0x04}, {"kind": "webauthn.create"}, {"cross": True}):
+            with self.subTest(**kw):
+                self.assertEqual(self.lock("sensitive", [self.signed(self.key.sign(**kw))]), 1)
+
+    def test_forged_or_unknown_keys(self):
+        other = Passkey(b"cred-1")                      # same id, another key
+        stranger = Passkey(b"cred-2")
+        blob = self.key.sign()
+        parts = blob.split(".")
+        tampered = ".".join(parts[:3] + [b64u(b"\x30\x06\x02\x01\x01\x02\x01\x01"), parts[4]])
+        for b in (other.sign(), stranger.sign(), tampered, blob[:-3], "gA1.x.y.z", "gA2." + blob[4:],
+                  ".".join(parts[:2] + [b64u(b"[]")] + parts[3:])):
+            with self.subTest(blob=b[:40]):
+                self.assertEqual(self.lock("sensitive", [self.signed(b)]), 1)
+        self.assertEqual(self.lock("sensitive", [self.signed(blob)], passkeys=[]), 1)
+
+    def test_typed_by_the_owner(self):
+        self.assertEqual(self.lock("sensitive", [comment("ok\nOwner-approval: " + "a" * 40)]), 0)
         self.assertEqual(self.lock("sensitive", [comment("Owner-approval: " + "a" * 40, "OWNER")]), 0)
+
+    def test_unsigned_line_through_an_app_or_edited(self):
+        self.assertEqual(self.lock("sensitive", [comment("Owner-approval: " + "a" * 40, app="claude")]), 1)
+        self.assertEqual(self.lock("sensitive", [comment("Owner-approval: " + "a" * 40, edited=True)]), 1)
 
     def test_old_head(self):
         self.assertEqual(self.lock("sensitive", [comment("Owner-approval: " + "b" * 40)]), 1)
@@ -661,6 +847,56 @@ class Lock(unittest.TestCase):
     def test_second_page(self):
         comments = [comment("noise")] * 100 + [comment("Owner-approval: " + "a" * 40)]
         self.assertEqual(self.lock("sensitive", comments), 0)
+
+
+class ApprovalReasons(unittest.TestCase):
+    """Each altered approval is refused for its own reason, not for a decoding accident."""
+
+    def test_reasons(self):
+        key = Passkey()
+        pk = [key.entry]
+        check = lambda blob: approval.verify(blob, pk, REPO_ID, "example/example", 5, "a" * 40)  # noqa: E731
+        self.assertIsNone(check(key.sign()))
+        self.assertIsNone(approval.verify(key.sign(repo="Example/Example"), pk, REPO_ID, "example/EXAMPLE", 5,
+                                          "a" * 40))
+        for kw, reason in (({"sha": "b" * 40}, "another repository, pull request or commit"),
+                           ({"number": 6}, "another repository, pull request or commit"),
+                           ({"origin": "https://evil.example"}, "not on the approval page"),
+                           ({"rp_id": "evil.example"}, "another relying party"),
+                           ({"flags": 0x01}, "flags UP and UV"), ({"flags": 0x04}, "flags UP and UV"),
+                           ({"kind": "webauthn.create"}, "not an assertion"), ({"cross": True}, "another origin"),
+                           ({"cross": 0}, "another origin"), ({"cross": None}, "another origin"),
+                           ({"extra": {"topOrigin": ORIGIN}}, "another origin"),
+                           ({"id_": "unknown"}, "not one of approvers.json")):
+            with self.subTest(**kw):
+                self.assertIn(reason, check(key.sign(**kw)))
+        self.assertIn("does not verify", check(Passkey().sign()))
+        self.assertIn("does not decode", check("gA1.!!.a.b.c"))
+        for field in ("origin", "rp_id"):
+            with self.subTest(empty=field):
+                self.assertIn("missing in approvers.json", approval.verify(
+                    key.sign(**{field: ""}), [key.entry | {field: ""}], REPO_ID, "example/example", 5, "a" * 40))
+
+    def test_malformed_lines_say_why(self):
+        sha = "a" * 40
+        for body in ("Owner-approval: %s gA1" % sha, "Owner-approval:%s" % sha, "owner-approval: %s" % sha,
+                     "Owner-approval: %s" % sha.upper(), "Owner-approval: %s please" % sha):
+            with self.subTest(body=body):
+                found, why = approval.find([comment(body)], {"logins": ["approver-login"]},
+                                           REPO_ID, "example/example", 5, sha)
+                self.assertIsNone(found)
+                self.assertIn("malformed", why[0])
+
+    def test_logins_must_be_a_list(self):
+        """A string of logins would otherwise count any login that is one of its letters, or a part of it."""
+        found, _ = approval.find([comment("Owner-approval: " + "a" * 40, login="a")], {"logins": "approver"}, REPO_ID,
+                                 "example/example", 5, "a" * 40)
+        self.assertIsNone(found)
+
+    def test_fingerprint(self):
+        entry = {"x": b64u(bytes(32)), "y": b64u(bytes([1]) * 32)}
+        want = approval.hashlib.sha256(bytes(32) + bytes([1]) * 32).hexdigest()[:16]
+        self.assertEqual(approval.fingerprint(entry), " ".join(want[i:i + 4] for i in range(0, 16, 4)))
 
 
 class Event(unittest.TestCase):

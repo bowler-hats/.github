@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Owner approval</title>
+<link rel="stylesheet" href="approve.css">
+</head>
+<body>
+<main>
+  <h1>Owner approval</h1>
+  <section id="sign" hidden>
+    <p>You approve the merge of</p>
+    <p class="what"><span id="repo"></span><br><a id="pull" rel="noreferrer">pull request <strong id="pr"></strong></a><br>at commit <a id="commit" rel="noreferrer"><code id="sha"></code></a></p>
+    <p id="title" class="note"></p>
+    <p id="warn" class="warn" hidden></p>
+    <p class="note">Check the number against the one you asked to merge. Your passkey signs these three values only.</p>
+    <button id="go" type="button">Sign with my passkey</button>
+  </section>
+  <section id="register" hidden>
+    <p>Creates the passkey that signs approvals on this page. Its public part goes into <code>garde/approvers.json</code>.</p>
+    <button id="create" type="button">Create the passkey</button>
+    <p id="printed" hidden>Fingerprint of the new key: <strong id="fingerprint"></strong><br>Note it: the pull request that adds the key shows it again in its <code>garde</code> check on GitHub; approve it only if that check lists exactly one added key, with this fingerprint.</p>
+  </section>
+  <section id="out" hidden>
+    <p id="outlabel"></p>
+    <textarea id="result" readonly rows="6"></textarea>
+    <button id="copy" type="button">Copy</button>
+  </section>
+  <p id="error" class="warn" hidden></p>
+</main>
+<script src="approve.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+why: "G7 on the organization's Renovate preset (GH-14): the preset removed (every repository that extends it loses its delay)."
+own: true
+head: {renovate-config.json: null}
+expect: {level: judged, blocks: [G7]}

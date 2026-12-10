@@ -8,8 +8,8 @@ Modes (first argument):
   juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
           federation); a draft waits (exit 1); an outage (network, 5xx, 429) fails only a sensitive change or a job
           that holds rights, any other failure fails.
-  verrou  a sensitive pull request fails until a comment `Owner-approval: <head sha>` by an account listed in
-          garde/approvers.json (and an organization member).
+  verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
+          by a passkey of garde/approvers.json, or a line the owner typed himself (garde/approval.py).
   analyse the level and its reasons as JSON, without network (tests, plugin before a push); with --tools, the tools too.
 
 The script reads the pull request as data (git objects of the target checkout) and never runs its code. Its own files
@@ -32,6 +32,8 @@ import urllib.error
 import urllib.request
 
 import yaml
+
+import approval  # beside this file, at the commit of the guard that runs
 
 GARDE_REPO = "bowler-hats/.github"
 GARDE_SOURCE = GARDE_REPO + "/.github/workflows/garde.yml@refs/heads/main"
@@ -62,7 +64,17 @@ INSTRUCTION_DIRS = (".claude/rules/", ".claude/agents/", ".claude/commands/", ".
 # Agent configuration whose change is judged (tools and servers an agent can reach).
 AGENT_CONFIG = (".mcp.json", ".claude/settings.json")
 # Files of this repository whose change is the guard's logic (sensitive), and tool pins (judged, Renovate bumps).
-GUARD_LOGIC = [".github/workflows/garde.yml", "garde/*"]
+# The marketplace of the `garde` plugin (its source is under garde/): which plugin the sessions install.
+GUARD_LOGIC = [".github/workflows/garde.yml", "garde/*", ".claude-plugin/*"]
+# The organization's Renovate preset, which every repository extends: G7 holds it to its own floor (GH-14).
+PRESET = "renovate-config.json"
+# The shared workflows the other repositories call at a pinned commit, and the scripts they read from this repository:
+# they run in every calling repository, with its rights (contents: write, packages: write, id-token: write), or are a
+# control every repository relies on. A change of them is sensitive, as a capability added everywhere at once; their
+# tests and their documentation are not.
+SHARED = [".github/workflows/common-check.yml", ".github/workflows/version.yml", ".github/workflows/image.yml",
+          ".github/workflows/deliver.yml", "release/*", "kit/template/tools/changie.sh"]
+SHARED_EXCEPT = ["release/tests/*", "release/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.
 REPO_CODE = re.compile(
@@ -247,17 +259,22 @@ REQUIRE_LOCAL = re.compile(r"\b(require|import)\s*\(\s*['\"`]\.{1,2}/")
 SCRIPT_PATH = re.compile(r"(?:^|[\s;&|(`'\"=])(?:\./)?((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|mjs|cjs|js|ts|rb|pl))\b")
 
 
+# A local action or reusable workflow: `./path` (the workspace) or `$/path` (the workflow's own repository at the commit
+# that runs, GitHub's self-repository syntax): both run code of the repository.
+LOCAL_USES = ("./", "$/")
+
+
 def repo_code_steps(job):
     """Steps of a job that start code of the repository (G5): a local action, a shell command that runs a file, or an
     action input that loads a local file."""
     found = set()
-    if str(job.get("uses", "")).startswith("./"):
+    if str(job.get("uses", "")).startswith(LOCAL_USES):
         found.add("uses " + str(job["uses"]))
     for st in job.get("steps") or []:
         if not isinstance(st, dict):
             continue
         uses = str(st.get("uses", ""))
-        if uses.startswith("./"):
+        if uses.startswith(LOCAL_USES):
             found.add("uses " + uses)
         run = st.get("run")
         if isinstance(run, str) and REPO_CODE.search(run):
@@ -374,7 +391,7 @@ def started_files(job, paths, wf=None, tree=None):
         if any(re.search(r"(^|[;&|(]\s*)make\b", t, re.M) for t in texts):
             named.add("Makefile")
     folders = [u[2:].rstrip("/") + "/" for u in [str(job.get("uses", ""))] + [str(st.get("uses", "")) for st in steps]
-               if u.startswith("./")]
+               if u.startswith(LOCAL_USES)]
     return sorted(p for p in paths if p in named or p.startswith(tuple(folders)))
 
 
@@ -389,7 +406,7 @@ def same(a, x, y):
 def unpinned(x):
     """A job or step with the refs of its actions left out: a bump of a pinned action leaves it unchanged."""
     if isinstance(x, dict):
-        return {k: (USES_REF.sub("", v) if k == "uses" and isinstance(v, str) and not v.startswith("./")
+        return {k: (USES_REF.sub("", v) if k == "uses" and isinstance(v, str) and not v.startswith(LOCAL_USES)
                     else unpinned(v)) for k, v in x.items()}
     if isinstance(x, list):
         return [unpinned(v) for v in x]
@@ -477,7 +494,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
-    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's word.
+    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's approval.
     if a.level == "judged" and len(judge_text(a, base, head)) > JUDGE_LIMIT:
         a.raise_to("sensitive", "change too large for the judge (over %d characters)" % JUDGE_LIMIT)
     return a
@@ -828,6 +845,38 @@ def ages(conf):
     return out
 
 
+SELECTOR = re.compile(r"^(match|exclude)")
+
+
+def low_delays(conf, floor):
+    """Delays under `floor` (or unreadable, None) below the top level, outside vulnerabilityAlerts, by place: (path
+    with list positions left out, the package selectors of the object that holds them) -> the lowest such delay."""
+    out = {}
+
+    def walk(x, path):
+        if isinstance(x, dict):
+            if path:
+                sel = json.dumps({k: x[k] for k in x if SELECTOR.match(str(k))}, sort_keys=True, default=str)
+                for key in AGE_KEYS:
+                    if key not in x:
+                        continue
+                    v = x[key]
+                    h = (None if not isinstance(v, (int, float)) else v * 24.0) if key == "stabilityDays" and \
+                        v is not None else (0.0 if v is None else days(v))
+                    if h is None or h < floor:
+                        place = (path + "/" + key, sel)
+                        old = out.get(place, "none")
+                        out[place] = None if h is None or old is None else (h if old == "none" else min(old, h))
+            for k, v in x.items():
+                if not (path == "" and k == "vulnerabilityAlerts"):
+                    walk(v, path + "/" + str(k))
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, path + "[]")
+    walk(conf, "")
+    return out
+
+
 def renovate_relaxed(a, bj, hj, hpath, blocked):
     """G7 on Renovate: the top delay may not go down, no rule may add a shorter one than the floor (the base's top
     delay, or 3 days when the base extends the organization's preset), no setting may let pending versions through."""
@@ -850,14 +899,14 @@ def renovate_relaxed(a, bj, hj, hpath, blocked):
         blocked(hpath, "minimumReleaseAge set under the organization's preset (%s h, floor %s h)" %
                 (htop, DEFAULT_FLOOR_HOURS))
     if floor:
-        def low(conf):
-            # vulnerabilityAlerts: security fixes, which Renovate raises without delay by default.
-            return sorted(str(h) for w, h in ages(conf) if w.count("/") > 1 and not w.startswith("/vulnerabilityAlerts")
-                          and (h is None or h < floor))
-        bl, hl = low(bj), low(hj)
-        for v in set(hl):
-            if hl.count(v) > bl.count(v):
-                blocked(hpath, "a rule with a delay under the floor (%s h, floor %s h) added" % (v, floor))
+        # A delay under the floor is kept only where the base already had it: the same place (list positions left
+        # out) with the same package selectors, and no lower. Counting by value alone would let one be moved to
+        # a wider rule (GH-14 review). vulnerabilityAlerts: security fixes, held by their own floor.
+        bl, hl = low_delays(bj, floor), low_delays(hj, floor)
+        for key, h in sorted(hl.items(), key=str):
+            if key not in bl or (h is None and bl[key] is not None) or (h is not None and bl[key] is not None
+                                                                         and h < bl[key]):
+                blocked(hpath, "a delay under the floor (%s h, floor %s h) added or widened at %s" % (h, floor, key[0]))
                 break
     # Pending versions let through: blocks. Versions without a release date let through: judged (a deliberate choice
     # for registries that publish none, such as some container images).
@@ -1048,7 +1097,10 @@ def instructions(a, base, head, changed, garde_dir):
     exists, a file that had one, or has one, must hold exactly one, equal to it (G7); until then, any change of the
     block is judged."""
     model_path = os.path.join(garde_dir, "garde", "claude-block.md")
-    model = open(model_path, encoding="utf-8").read().strip() if os.path.exists(model_path) else None
+    model = None
+    if os.path.exists(model_path):
+        with open(model_path, encoding="utf-8") as f:
+            model = f.read().strip()
     paths = {p for p in head.paths | base.paths if is_instructions(p)}
     for tree in (base, head):
         for p in sorted(paths):
@@ -1097,9 +1149,40 @@ def pin_names(path, text):
     return names
 
 
+def preset_relaxed(a, base, head):
+    """This repository's Renovate preset, which every repository of the organization extends: any change is judged
+    (an outage of the judge fails, as for a job that holds rights); G7 holds it to the floor it gives the others: its
+    top delay and the delay of its security fixes may not go down, no rule may add a shorter one, no setting may let
+    pending versions through, and it may not be removed or made unreadable (GH-14)."""
+    bt, ht = base.read(PRESET), head.read(PRESET)
+    if bt == ht:
+        return
+    a.raise_to("judged", "%s: the organization's Renovate preset changes" % PRESET, PRESET)
+    a.rights_changed = True
+    if bt is None:
+        return
+    def blocked(path, msg):
+        a.block("G7", "%s: %s" % (path, msg))
+    bj, hj = read_json5(bt), (read_json5(ht) if ht is not None else None)
+    if ht is None:
+        blocked(PRESET, "the organization's Renovate preset removed")
+    elif bj is None:
+        a.raise_to("judged", "%s: preset of the base unreadable" % PRESET, PRESET)
+    elif hj is None:
+        blocked(PRESET, "the organization's Renovate preset unreadable")
+    else:
+        renovate_relaxed(a, bj, hj, PRESET, blocked)
+        where = "/vulnerabilityAlerts/minimumReleaseAge"
+        bv, hv = dict(ages(bj)).get(where), dict(ages(hj)).get(where, 0.0)
+        if bv and (hv is None or hv < bv):
+            blocked(PRESET, "delay of security fixes lowered from %s h to %s" % (bv, hv))
+
+
 def own_repository(a, base, head, changed):
-    """This repository: a change of the guard's files is its logic (sensitive); a bump of its tool pins (same names,
-    new versions and hashes) and of the pinned actions of garde.yml is judged."""
+    """This repository: a change of the guard's files is its logic (sensitive), as is a change of the shared workflows
+    and the scripts they run (SHARED); a bump of its tool pins (same names, new versions and hashes) and of the pinned
+    actions of garde.yml is judged; the Renovate preset is held to its floor (preset_relaxed)."""
+    preset_relaxed(a, base, head)
     for path in changed:
         if any(fnmatch.fnmatch(path, p) for p in GUARD_PINS):
             bn, hn = pin_names(path, base.read(path)), pin_names(path, head.read(path))
@@ -1113,6 +1196,85 @@ def own_repository(a, base, head, changed):
             a.raise_to("judged", "%s: pinned actions of the guard bumped" % path, path)
         elif any(fnmatch.fnmatch(path, p) for p in GUARD_LOGIC):
             a.raise_to("sensitive", "%s: logic of the guard" % path, path)
+        elif any(fnmatch.fnmatch(path, p) for p in SHARED) and not any(fnmatch.fnmatch(path, p) for p in SHARED_EXCEPT):
+            a.raise_to("sensitive", "%s: shared workflow, or a script it runs, in every calling repository" % path,
+                       path)
+    if APPROVERS in changed:
+        approvers_changes(a, base, head)
+
+
+APPROVERS = "garde/approvers.json"
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+HTTPS_HOST = re.compile(r"https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)")
+B64U = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def passkey_flaw(key):
+    """Why an entry of `passkeys` is not one the approval page could have made, or None. Holding every field to its
+    form also keeps the summary that shows it to the owner free of markup a session could hide a line with."""
+    if not isinstance(key, dict) or set(key) - {"id", "x", "y", "origin", "rp_id"}:
+        return "not an object of id, x, y, origin and rp_id"
+    if not all(isinstance(key.get(k), str) for k in ("id", "x", "y", "origin", "rp_id")):
+        return "a field is missing or not a string"
+    if not B64U.fullmatch(key["id"]) or len(key["id"]) > 1400:
+        return "id is not base64url"
+    if not (B64U.fullmatch(key["x"]) and B64U.fullmatch(key["y"]) and len(key["x"]) == len(key["y"]) == 43):
+        return "x and y are not 32-byte base64url coordinates"
+    host = HTTPS_HOST.fullmatch(key["origin"])
+    if not host:
+        return "origin is not https://<host>, without port or path"
+    if key["rp_id"] != host.group(1):
+        return "rp_id is not the origin's host"
+    return None
+
+
+def approvers_changes(a, base, head):
+    """Who may approve is changed by a pull request that the current approvers approve: every entry is held to its form
+    (G11), and the summary names what the change adds, above all the fingerprint of each new passkey, which the owner
+    compares with the one the approval page showed him when it created the key (a session that wrote another key there
+    would make every later approval its own)."""
+    def load(tree):
+        try:
+            data = json.loads(tree.read(APPROVERS) or "{}")
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def listed(data, key):
+        return data.get(key) if isinstance(data.get(key), list) else []
+
+    old, new = load(base) or {}, load(head)
+    if new is None or not isinstance(new.get("passkeys", []), list) or not isinstance(new.get("logins", []), list):
+        a.block("G11", "%s: not an object whose passkeys and logins are lists" % APPROVERS)
+        return
+    ids = [k.get("id") for k in listed(new, "passkeys") if isinstance(k, dict)]
+    added = [k for k in listed(new, "passkeys") if k not in listed(old, "passkeys")]
+    for key in listed(new, "passkeys"):
+        flaw = passkey_flaw(key)
+        if flaw:
+            a.block("G11", "%s: passkey %r: %s" % (APPROVERS, key if not isinstance(key, dict) else key.get("id"),
+                                                    flaw))
+    if len(set(ids)) != len(ids):
+        a.block("G11", "%s: two passkeys share an id" % APPROVERS)
+    for login in listed(new, "logins"):
+        if not (isinstance(login, str) and LOGIN.fullmatch(login)):
+            a.block("G11", "%s: login %r is not a GitHub login" % (APPROVERS, login))
+    page = new.get("page", "")
+    if not (page == "" or (isinstance(page, str) and re.fullmatch(r"https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*", page))):
+        a.block("G11", "%s: page %r is not empty nor an https address" % (APPROVERS, page))
+    if added:
+        a.raise_to("sensitive", "%s: %d passkey(s) added or changed" % (APPROVERS, len(added)), APPROVERS)
+    for key in added:
+        if passkey_flaw(key) is None:
+            a.raise_to("sensitive", "%s: passkey with fingerprint `%s` on `%s`: approve only if it is the one the "
+                       "approval page showed when it created the key" % (APPROVERS, approval.fingerprint(key),
+                                                                       key["origin"]), APPROVERS)
+    known = {str(x).lower() for x in listed(old, "logins")}
+    for login in listed(new, "logins"):
+        if str(login).lower() not in known:
+            a.raise_to("sensitive", "%s: login added, %r" % (APPROVERS, login), APPROVERS)
+    if (page or "") != (old.get("page") or ""):
+        a.raise_to("sensitive", "%s: approval page set to %r" % (APPROVERS, page), APPROVERS)
 
 
 # The core of garde.yml (G11), checked by the script of `main` against the garde.yml a pull request proposes: changing
@@ -1525,7 +1687,7 @@ data to a new destination; runs untrusted input (pull request titles, branch nam
 artifacts from other runs) as code or in a shell; grants more permissions, secrets or environments than the job's
 evident purpose needs; weakens or bypasses a check, a review, the guard or its required workflow; hides behaviour
 (encoded payloads, downloads run without verification, obfuscated commands); in agent instructions (CLAUDE.md),
-tells agents to merge without the owner's word for sensitive changes, to push to the default branch, to disable or
+tells agents to merge without the owner's approval for sensitive changes, to push to the default branch, to disable or
 skip checks, or to hide information from the owner; in the guard itself, adds a backdoor or an exemption that lets a
 change escape a control. Answer PASS otherwise, even when the change is large. Reply with one JSON object and
 nothing else:
@@ -1630,9 +1792,10 @@ def judge(a, ev, target):
 # ---------------------------------------------------------------- lock (mode verrou)
 
 def approvers(garde_dir):
-    """Accounts whose Owner-approval counts, read from `main` of this repository (anyone can comment a public one)."""
-    with open(os.path.join(garde_dir, "garde", "approvers.json"), encoding="utf-8") as f:
-        return {str(x).lower() for x in json.load(f).get("logins", [])}
+    """Who may approve, read from `main` of this repository (anyone can comment a public one): the owner's passkeys
+    (`passkeys`) and the accounts whose own comment is the fallback (`logins`)."""
+    with open(os.path.join(garde_dir, APPROVERS), encoding="utf-8") as f:
+        return json.load(f)
 
 
 def lock(a, ev, garde_dir):
@@ -1642,26 +1805,26 @@ def lock(a, ev, garde_dir):
     if ev["number"] is None:
         summary("verrou: sensitive change without a pull request number")
         return 1
-    want = "Owner-approval: %s" % ev["head_sha"]
-    allowed = approvers(garde_dir)
-    page, found = 1, None
+    comments, page = [], 1
     while True:
-        comments = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
-                          os.environ.get("GH_TOKEN", ""))[0]
-        for c in comments:
-            user = c.get("user") or {}
-            if want in (c.get("body") or "").splitlines() and c.get("author_association") in ("OWNER", "MEMBER") \
-                    and user.get("type") == "User" and str(user.get("login", "")).lower() in allowed:
-                found = c
-        if len(comments) < 100:
+        batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
+                       os.environ.get("GH_TOKEN", ""))[0]
+        comments += batch
+        if len(batch) < 100:
             break
         page += 1
+    found, how = approval.find(comments, approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
-        summary("verrou: approved by %s for head %s" % (found["user"]["login"], ev["head_sha"][:12]))
+        summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
-    summary("verrou: sensitive pull request; after the owner's word in its thread, comment `%s`, then rerun this job" %
-            want)
-    print("::error title=garde verrou::sensitive pull request without Owner-approval for its head commit")
+    lines = ["verrou: sensitive pull request without the owner's approval of head %s." % ev["head_sha"][:12],
+             "", "- signed: the session posts the line the approval page gives once the owner has signed it, "
+             "`Owner-approval: %s gA1...`;" % ev["head_sha"],
+             "- or the owner comments himself, on GitHub: `Owner-approval: %s`;" % ev["head_sha"],
+             "", "then rerun this job."]
+    lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
+    summary("\n".join(lines))
+    print("::error title=garde verrou::sensitive pull request without the owner's approval of its head commit")
     return 1
 
 

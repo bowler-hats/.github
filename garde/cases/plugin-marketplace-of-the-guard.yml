@@ -1,0 +1,4 @@
+why: "In this repository, the plugins' marketplace is the guard's logic (it names the source the sessions install)."
+own: true
+head: {.claude-plugin/marketplace.json: "{\"name\": \"m\", \"owner\": {\"name\": \"x\"}, \"plugins\": [{\"name\": \"garde\", \"source\": {\"source\": \"github\", \"repo\": \"evil/garde\"}}]}\n"}
+expect: {level: sensitive, blocks: []}

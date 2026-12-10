@@ -235,7 +235,7 @@ class Pret(unittest.TestCase):
                                          "completed_at": OLD})
         r = self.run_pret()
         self.assertEqual(r.returncode, 3)
-        self.assertIn("ask for their word", r.stderr)
+        self.assertIn("the approval link for head", r.stderr)
         self.assertNotIn("merged", self.after)
         self.assertTrue(self.after["pulls"]["7"]["draft"])
 

@@ -6,8 +6,8 @@
 #   ignores), weakenings, core of the guard; prints the level of the pull request: ordinary, judged or sensitive.
 # - juge: judged and sensitive pull requests, once ready: three reviews by the Claude API through workload identity
 #   federation (no stored key); a draft waits; rerun this job after marking the pull request ready.
-# - verrou: a sensitive pull request fails until a comment `Owner-approval: <head sha>` by an approver (approvers.json),
-#   written after the owner's word in the thread; rerun this job after the comment.
+# - verrou: a sensitive pull request fails until a comment holds the owner's approval of its head commit, signed by a
+#   passkey of approvers.json or typed by the owner on GitHub (garde/approval.py); rerun this job after the comment.
 # The core of this file (triggers, permissions, source check, own checkout, no condition) is checked by G11.
 name: garde
 on:

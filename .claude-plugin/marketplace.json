@@ -1,0 +1,14 @@
+{
+  "name": "bowler-hats",
+  "owner": {
+    "name": "Bowler Hats"
+  },
+  "description": "Plugins of the bowler-hats organization. Any change of this file or of a plugin's source is a sensitive pull request (the guard's logic).",
+  "plugins": [
+    {
+      "name": "garde",
+      "source": "./garde",
+      "description": "The organization's guard before the pull request: its analysis before a push, no unsigned Owner-approval line."
+    }
+  ]
+}
