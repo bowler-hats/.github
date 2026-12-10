@@ -1,0 +1,4 @@
+why: "In a private repository, a job that holds rights moved alone to the organization's runners is judged, and counted as a change of a job that holds rights: an outage of the judge fails it."
+private: true
+patch: {".github/workflows/ci.yml": [["  release:\n    runs-on: ubuntu-24.04\n", "  release:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "judged", "blocks": []}

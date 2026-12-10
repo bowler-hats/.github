@@ -1,0 +1,5 @@
+why: "In a private repository, a job moved to a self-hosted runner in a workflow that already listens to a risky trigger (issue_comment: anyone who can comment starts it) stays sensitive, though the trigger itself is not new."
+private: true
+base_patch: {".github/workflows/ci.yml": [["  pull_request:\n  merge_group:\n", "  pull_request:\n  merge_group:\n  issue_comment:\n"]]}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "sensitive", "blocks": []}
