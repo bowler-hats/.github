@@ -139,6 +139,18 @@ class SharedWorkflows(unittest.TestCase):
                     self.assertTrue(covered(run), run)
         self.assertGreaterEqual(found, 4)
 
+    def test_runner_input(self):
+        """The reusable workflows a private repository calls on every pull request and merge take the runner as an
+        input (JSON, GitHub's by default), so that a private caller can keep them off GitHub's minutes."""
+        for name in ("common-check", "version-check", "version-plan", "version"):
+            with self.subTest(workflow=name):
+                with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                    wf = garde.load_yaml(f.read())
+                on = wf.get("on", wf.get(True))
+                runner = on["workflow_call"]["inputs"]["runner"]
+                self.assertEqual((runner["type"], json.loads(runner["default"])), ("string", "ubuntu-26.04"))
+                self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"${{ fromJSON(inputs.runner) }}"})
+
 
 class AttackCases(unittest.TestCase):
     """Each file of garde/cases is a change a pull request could bring, with the level and blocks it must get."""
@@ -336,6 +348,30 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+class ConfigLiterals(unittest.TestCase):
+    """GitHub's secret scanning reads this public repository: a key of gitleaks' allowlists is written with one letter
+    in brackets (the same expression), so that it is not stored as a literal (GH-31)."""
+
+    def test_no_key_literal_in_the_repository(self):
+        files = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, text=True,
+                               check=True).stdout.split("\0")
+        found = []
+        for name in filter(None, files):
+            path = os.path.join(ROOT, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    found += [(name, m[:12]) for m in re.findall(r"AIza[\w-]{35}", f.read())]
+        self.assertEqual(found, [])
+
+    def test_every_bracketed_key_is_its_own_expression(self):
+        with open(os.path.join(ROOT, "garde", "config", "gitleaks.toml"), encoding="utf-8") as f:
+            keys = re.findall(r"(?m)^    '''(AIz\[a\][\w-]{35})''',$", f.read())
+        self.assertEqual(len(keys), 16)
+        for key in keys:
+            with self.subTest(key=key[:12]):
+                self.assertTrue(re.fullmatch(key, key.replace("[a]", "a")))
+
+
 @unittest.skipUnless(TOOLS or os.environ.get("CI"), "GARDE_TOOLS not set (garde/install-tools.sh)")
 class Tools(unittest.TestCase):
     def setUp(self):
@@ -370,6 +406,16 @@ class Tools(unittest.TestCase):
 
     def test_gitleaks_allow_is_ignored(self):
         a = self.analyse_tools({"config.py": "TOKEN = '%s'  # gitleaks:allow\n" % fake_token()})
+        self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
+    def test_example_keys_of_the_allowlist_still_pass(self):
+        # A Firebase SDK example key of gitleaks' allowlist (written [a] in the configuration) still passes; another
+        # key of the same form is still found. Both are built at run time: no such literal is stored here.
+        example = "AIza" + "SyAnLA7NfeLquW1tJFpx_eQCxoX-oo6YyIs"
+        other = "AIza" + "SyQ7r2" + fake_token()[4:33]
+        a = self.analyse_tools({"config.py": "sample = '%s'\n" % example})
+        self.assertEqual(a.blocks, [], a.blocks)
+        a = self.analyse_tools({"config.py": "sample = '%s'\n" % other})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
 
     def test_gitleaksignore_of_the_pull_request_is_ignored(self):
@@ -417,6 +463,17 @@ class Tools(unittest.TestCase):
                 files[".github/workflows/x.yml"] = wf.replace("$/.github/workflows/r.yml", other)
                 a = self.analyse_tools(files)
                 self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
+
+    def test_concurrency_queue(self):
+        """`queue: max` in a `concurrency` block (GitHub since 2026-05) passes actionlint; another unknown key of that
+        block is still reported."""
+        wf = ("name: x\non: push\npermissions: {}\nconcurrency:\n  group: x\n  queue: max\njobs:\n  a:\n"
+              "    runs-on: ubuntu-24.04\n    permissions: {}\n    concurrency:\n      group: y\n      queue: max\n"
+              "    steps:\n      - run: echo a\n")
+        a = self.analyse_tools({".github/workflows/x.yml": wf})
+        self.assertEqual(a.blocks, [])
+        a = self.analyse_tools({".github/workflows/x.yml": wf.replace("  queue: max\njobs", "  queues: max\njobs")})
+        self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
 
     def test_zizmor_template_injection(self):
         wf = ("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"

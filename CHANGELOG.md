@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.3.0 (2026-12-10)
+The common check and the version workflows take the runner as an input, GitHub's by default, so that a private repository runs them on its own runner, and the guard's actionlint accepts queue in concurrency. The guard's gitleaks configuration writes the Firebase SDK example keys of its allowlist with one letter in brackets, so that GitHub's secret scanning no longer reports these public keys as leaks of this repository.
+
 ## v0.2.1 (2026-12-10)
 The shared workflows, the starter kit's check and the guard run on GitHub's ubuntu-26.04 image instead of ubuntu-24.04. Callers need no change: the image is generally available since September 2026 and Renovate proposed the move.
 

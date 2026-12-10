@@ -10,6 +10,10 @@ name: version
 on:
   workflow_call:
     inputs:
+      runner:
+        description: the runner, as JSON (`"ubuntu-26.04"` or `["self-hosted", "docker"]`), GitHub's by default; a private repository may pass its own self-hosted runner, so that it spends no GitHub minutes
+        type: string
+        default: '"ubuntu-26.04"'
       assets:
         description: name of an artifact of this run whose files are attached to the release
         type: string
@@ -27,7 +31,7 @@ on:
 permissions: {}
 jobs:
   release:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 10
     concurrency:
       group: version-release-${{ github.repository }}

@@ -73,7 +73,8 @@ class SourceOfCommonCheck(unittest.TestCase):
 
     def test_shape(self):
         text = read(COMMON)
-        self.assertRegex(text, r"(?m)^on:\n  workflow_call:\n(?!\s+(inputs|secrets):)")
+        # one input only, the runner (GitHub's by default), and no secret
+        self.assertRegex(text, r"(?m)^on:\n  workflow_call:\n    inputs:\n      runner:\n(?:        [a-z]+: .*\n){3}permissions: \{\}$")
         self.assertRegex(text, r"(?m)^permissions: \{\}$")
         self.assertEqual(re.findall(r"(?m)^ *permissions:.*$", text), ["permissions: {}", "    permissions:"])
         self.assertIn("\n    permissions:\n      contents: read\n    steps:\n", text)

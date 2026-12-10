@@ -9,8 +9,12 @@ self-hosted-runner:
 # commit that runs, recommended by GitHub since July 2026): only that message, for a plain path (no `.` or `..` folder),
 # is ignored; a remote reference without its ref, or any other error on the line, is still reported (GH-17; GH-20 drops
 # these two lines once actionlint knows the syntax).
+# actionlint 1.7.12 does not know the `queue` key of `concurrency` (`queue: max`, GitHub since 2026-05-07): only that
+# message is ignored, so its value is not checked (GitHub refuses `queue: max` with `cancel-in-progress: true` when the
+# workflow starts); any other unknown key of `concurrency` is still reported (GH-20 drops it once actionlint knows it).
 paths:
   "**/*":
     ignore:
       - '^reusable workflow call "\$/(\.github/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml" at "uses" is not following the format'
       - '^specifying action "\$/(\.github/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*" in invalid format'
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
