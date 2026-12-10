@@ -1,11 +1,13 @@
-# Container images of the organization (rule 7), check of a pull request: builds the image and runs Trivy (fails
-# on a critical vulnerability that has a fix); read-only. Publishing is image.yml, the weekly scan image-scan.yml.
+# Container images of the organization (rule 7), check of a pull request: builds the image for every platform of
+# `platforms` (QEMU for a foreign one) and runs Trivy on each (fails on a critical vulnerability that has a fix);
+# read-only. Publishing is image.yml, the weekly scan image-scan.yml.
 # One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
 # asks for, a skipped one included, or the run does not start.
 # The calling repository's files are its own: the Dockerfile and its build context are built, its Trivy policy
 # (`trivy-ignore`, Rego) leaves out findings that cannot concern it; each path stays inside its checkout (paths.sh).
 # Scripts are read from this repository at the commit of this file. Trivy runs from its image pinned by version and
 # digest (never the Trivy actions, whose tags were rewritten in March 2026).
+# QEMU's binfmt image is pinned by version and digest too (BINFMT_IMAGE), and not cached.
 name: image-build
 on:
   workflow_call:
@@ -35,6 +37,7 @@ on:
         default: ''
 permissions: {}
 env:
+  BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 jobs:
   build:
@@ -57,7 +60,6 @@ jobs:
           [[ $IMAGE =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "::error::image name '$IMAGE' refused"; exit 1; }
           [[ $PLATFORMS =~ ^[a-z0-9._/-]+(,[a-z0-9._/-]+)*$ ]] || { echo "::error::platforms '$PLATFORMS' refused"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "scanned=${PLATFORMS%%,*}" >> "$GITHUB_OUTPUT"   # loaded for Trivy: one platform (docker load)
       - name: Scripts at the commit of this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,19 +77,24 @@ jobs:
           FILE: ${{ inputs.file }}
           POLICY: ${{ inputs.trivy-ignore }}
         run: bash .common/release/paths.sh target "$CONTEXT" "$FILE" "$POLICY"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: QEMU, to build every platform
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
-          context: target/${{ inputs.context }}
-          file: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
-          build-args: ${{ inputs.build-args }}
-          platforms: ${{ steps.src.outputs.scanned }}
-          load: true
-          tags: ${{ inputs.image }}:test
+          image: ${{ env.BINFMT_IMAGE }}
+          cache-image: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build every platform
+        env:
+          CONTEXT: target/${{ inputs.context }}
+          FILE: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: bash .common/release/platforms.sh build
       - name: Trivy
         env:
           IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
           TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
           TRIVY_ROOT: target
-        run: bash .common/release/trivy.sh "$IMAGE:test"
+        run: bash .common/release/platforms.sh scan

@@ -511,6 +511,42 @@ class Dotenv(unittest.TestCase):
             with self.subTest(line=line):
                 dotenv.dotenv(line + "\n")
 
+    def test_switches_are_not_secrets(self):
+        """A 0/1 or true/false switch next to a secret's name is a value; anything else, however close, is not."""
+        for line in ("# AUTH_DESACTIVEE=0", "# SOMETHING_AUTH_ENABLED=1", "AUTH_ENABLED='1'", '# AUTH_ON="0"',
+                     "# AUTH_ENABLED=TRUE", "# API_KEY_REQUIRED=off", "# MDP_OBLIGATOIRE=1"):
+            with self.subTest(line=line):
+                dotenv.dotenv(line + "\n")
+        for line in ("# AUTH=01", "# AUTH=10", "# AUTH=-1", "# AUTH=1.0", "# AUTH=2", "# API_KEY=0x1",
+                     "# TOKEN=1a", "# PASSWORD=0000", "# AUTH=truex", "# MDP=00"):
+            with self.subTest(line=line):
+                self.assertRaises(ValueError, dotenv.dotenv, line + "\n")
+
+    def test_french_secret_names(self):
+        for line in ("# SMTP_MOT_DE_PASSE=x", "# MOTDEPASSE=x", "# MOT_DEPASSE=x", "# PHRASE_DE_PASSE=x", "# MDP=x",
+                     "# DB_MDP=x", "# JETON=x", "# API_JETON=x", "# JETONAPI=x", "# CLE=x", "# CLE_API=x", "# CLEF=x",
+                     "# API_CLES=x", "# PHRASE_SECRETE=x", "# SEL=x", "# MDP_SEL=x", "# CLE_PRIVEE=x", "# PRIVEE=x",
+                     "# CLEFS=x", "# CLE2=x", "# SMTP_MDP2=x", "# MDPS=x", "# PRIVEES=x", "# MOTSDEPASSE=x",
+                     "# API_KEYS=x", "# KEY2=x", "# PASS2=x", "# DB_PAT2=x", "# SMTP_PASSES=x", "PASSWORD: x"):
+            with self.subTest(line=line):
+                self.assertRaises(ValueError, dotenv.dotenv, line + "\n")
+        for line in ("# SMTP_MOT_DE_PASSE=", "# MDP=", "# CYCLE=long", "# CLEAN_UP=daily", "# SELECTION=a",
+                     "# PASSERELLE=gw", "# CMDPATH=/bin", "# DEPASSEMENT=5", "# UNCLE=x", "# PATH_PREFIX=/x",
+                     "# KEYBOARD=fr", "# PASSIVE=1", "# PATTERN=a"):
+            with self.subTest(line=line):
+                dotenv.dotenv(line + "\n")
+
+
+    def test_value_past_its_line(self):
+        """Compose reads an open quote or a trailing backslash on the next lines, which the check would not see."""
+        for text in ('PASSWORD="\nhunter2-real"\n', 'TOKEN="1\nabc"\n', "# KEY='\nabc'\n", "X=abc\\\nTOKEN=x\n",
+                     'X="a\n', 'NOTE="x\\"\npostgres://u:pw@h"\n', "X='a\\'b'\n"):
+            with self.subTest(text=text):
+                self.assertRaises(ValueError, dotenv.dotenv, text)
+        for text in ('X="a b" # comment\n', "X='v'\n", "PASSWORD=\n", 'X=""\n', "X=a=b\n"):
+            with self.subTest(text=text):
+                dotenv.dotenv(text)
+
 
 class Trivy(unittest.TestCase):
     def test_image_pinned_by_digest(self):
@@ -679,6 +715,62 @@ class MovingTags(unittest.TestCase):
                     self.assertIn("Moving tags of 2.1.5: ", text_of(os.path.join(d, "summary")))
 
 
+FAKE_DOCKER = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$DOCKER_LOG"
+if [ "$1" = save ]; then : > "$3"; fi
+"""
+
+
+class Platforms(unittest.TestCase):
+    """platforms.sh: every platform built and loaded on its own, then each scanned by trivy.sh, with a fake docker."""
+
+    def run_it(self, mode, **env):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        write(tmp, {"bin/docker": FAKE_DOCKER})
+        os.chmod(os.path.join(tmp, "bin", "docker"), 0o755)
+        log = os.path.join(tmp, "log")
+        env = {"PATH": os.path.join(tmp, "bin") + os.pathsep + os.environ["PATH"], "DOCKER_LOG": log,
+               "TRIVY_IMAGE": "aquasec/trivy:0.77.0@" + DIGEST, "IMAGE": "app", **env}
+        r = sh(tmp, "bash", os.path.join(RELEASE, "platforms.sh"), mode, env=env, check=False)
+        return r, (text_of(log).splitlines() if os.path.exists(log) else [])
+
+    def test_every_platform_built_and_loaded(self):
+        r, log = self.run_it("build", PLATFORMS="linux/amd64,linux/arm64/v8", CONTEXT="target/app",
+                             FILE="target/app/Dockerfile", BUILD_ARGS="A=1\n  B=two words  \n\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        common = "--provenance=false --sbom=false --tag app:test-%s --file target/app/Dockerfile --build-arg A=1 " \
+                 "--build-arg B=two words -- target/app"
+        self.assertEqual(log, ["buildx build --platform linux/amd64 --load " + common % "linux-amd64",
+                               "buildx build --platform linux/arm64/v8 --load " + common % "linux-arm64-v8"])
+        r, log = self.run_it("build", PLATFORMS="linux/amd64", CONTEXT=".")
+        self.assertEqual(log, ["buildx build --platform linux/amd64 --load --provenance=false --sbom=false "
+                               "--tag app:test-linux-amd64 -- ."])
+
+    def test_every_platform_scanned(self):
+        r, log = self.run_it("scan", PLATFORMS="linux/amd64,linux/arm64")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = [line.split()[-1] for line in log if line.startswith("save ")]
+        self.assertEqual(saved, ["app:test-linux-amd64", "app:test-linux-arm64"])
+        self.assertEqual(sum(line.startswith("run ") for line in log), 4)   # two Trivy runs per platform
+        self.assertIn("== app:test-linux-arm64", r.stdout)
+
+    def test_refusals(self):
+        for env, why in (({"PLATFORMS": "linux/amd64\nx"}, "refused"), ({"PLATFORMS": "linux/amd64,"}, "refused"),
+                         ({"PLATFORMS": "linux/amd64", "IMAGE": "App"}, "refused"),
+                         ({"PLATFORMS": ""}, "PLATFORMS"),
+                         # build-push-action unquotes a CSV build argument: read two ways, the scanned build would differ
+                         ({"PLATFORMS": "linux/amd64", "BUILD_ARGS": 'A=1\n"VERSION=1,2"'}, "double quote"),
+                         ({"PLATFORMS": "linux/amd64", "BUILD_ARGS": "A=1\rB=2"}, "carriage return")):
+            with self.subTest(env=env):
+                r, log = self.run_it("build", CONTEXT=".", **env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(why, r.stderr)
+                self.assertEqual(log, [])
+        r, log = self.run_it("push", PLATFORMS="linux/amd64")
+        self.assertEqual((r.returncode, log), (2, []))
+
+
 def read(name):
     with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
         return f.read()
@@ -833,6 +925,63 @@ class Workflows(unittest.TestCase):
                     self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
                     if not ok:
                         self.assertFalse(os.path.exists(out) and "sha=" in open(out).read())
+
+    def test_every_platform_built_and_scanned(self):
+        """Both image workflows build, load and scan every platform of `platforms`, under QEMU, before any push."""
+        for name, job, trivy in (("image-build.yml", "build", "Trivy"),
+                                 ("image.yml", "publish", "Trivy before publishing")):
+            body = jobs(read(name))[job]
+            steps = re.findall(r"(?m)^      - (?:name: (.*)|uses: ([^@\s]+))", body)
+            order = [n or u for n, u in steps]
+            with self.subTest(workflow=name):
+                self.assertNotIn("scanned", body)
+                self.assertNotIn("load: true", body)
+                self.assertEqual(step_run(body, "Build every platform"), "bash .common/release/platforms.sh build")
+                self.assertEqual(step_run(body, trivy), "bash .common/release/platforms.sh scan")
+                for title in ("Build every platform", trivy):
+                    step = body.split("- name: %s\n" % title, 1)[1].split("\n      - ", 1)[0]
+                    self.assertIn("PLATFORMS: ${{ inputs.platforms }}\n", step)
+                    self.assertIn("IMAGE: ${{ inputs.image }}\n", step)
+                build = body.split("- name: Build every platform\n", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("CONTEXT: target/${{ inputs.context }}\n", build)
+                self.assertIn("BUILD_ARGS: ${{ inputs.build-args }}\n", build)
+                qemu = order.index("QEMU, to build every platform")
+                self.assertLess(order.index("Source of this workflow, inputs"), qemu)
+                self.assertLess(qemu, order.index("docker/setup-buildx-action"))
+                self.assertLess(order.index("docker/setup-buildx-action"), order.index("Build every platform"))
+                self.assertEqual(order.index(trivy), order.index("Build every platform") + 1)
+                pushes = re.findall(r"uses: docker/build-push-action@", body)
+                if name == "image.yml":
+                    self.assertEqual(len(pushes), 1)
+                    self.assertGreater(order.index("Publish, with SBOM and provenance"), order.index(trivy))
+                    publish = body.split("- name: Publish, with SBOM and provenance\n", 1)[1].split("\n      - ", 1)[0]
+                    self.assertIn("platforms: ${{ inputs.platforms }}\n", publish)
+                    self.assertIn("build-args: ${{ inputs.build-args }}\n", publish)
+                    self.assertIn("context: target/${{ inputs.context }}\n", publish)
+                    self.assertLess(order.index("Never overwrite a published version"),
+                                    order.index("Build every platform"))
+                else:
+                    self.assertEqual(pushes, [])
+                    self.assertNotIn("push", body.replace("persist-credentials", ""))
+
+    def test_qemu_pinned(self):
+        """setup-qemu-action pinned by full commit with its version in a comment; its binfmt image by version and
+        digest, the same in both image workflows, never cached (the cache would outlive the job's checks)."""
+        pins = set()
+        for name in ("image-build.yml", "image.yml"):
+            text = read(name)
+            with self.subTest(workflow=name):
+                uses = re.findall(r"(?m)^ +uses: docker/setup-qemu-action@(\S+)(.*)$", text)
+                self.assertEqual(len(uses), 1)
+                self.assertRegex(uses[0][0], r"^[0-9a-f]{40}$")
+                self.assertRegex(uses[0][1], r"^ # v\d+\.\d+\.\d+$")
+                step = text.split("uses: docker/setup-qemu-action@", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("image: ${{ env.BINFMT_IMAGE }}\n", step + "\n")
+                self.assertIn("cache-image: false", step)
+                binfmt = r"\n  BINFMT_IMAGE: (docker\.io/tonistiigi/binfmt:qemu-v[\d.]+@sha256:[0-9a-f]{64})\n"
+                pins |= set(re.findall(binfmt, text))
+                pins.add(uses[0])
+        self.assertEqual(len(pins), 2, pins)
 
     def test_release_of_this_repository(self):
         text = read("release.yml")
