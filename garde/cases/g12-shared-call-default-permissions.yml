@@ -1,0 +1,14 @@
+why: "G12. A caller that gives no permissions at all gets the repository's default token, which the guard cannot read: a called job that asks more than GitHub's restricted default (contents: read, packages: read) is a warning, not a block (the repository default is itself a sensitive capability)."
+shared:
+  .github/workflows/deliver.yml: |
+    on:
+      workflow_call:
+    jobs:
+      deliver:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: write
+        steps:
+          - run: echo deliver
+patch: {.github/workflows/ci.yml: [["permissions: {}\n", ""], ["  check:\n", "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567\n  check:\n"]]}
+expect: {level: sensitive, blocks: [], warnings: 2}

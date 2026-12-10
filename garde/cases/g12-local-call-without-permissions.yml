@@ -1,0 +1,3 @@
+why: "G12. A job calls the repository's own reusable workflow (read from the head) under the workflow's `permissions: {}`, while the called job asks contents: read."
+patch: {.github/workflows/ci.yml: [["  check:\n", "  shared:\n    uses: ./.github/workflows/reusable.yml\n  check:\n"]]}
+expect: {level: ordinary, blocks: [G12]}

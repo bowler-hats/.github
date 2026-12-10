@@ -169,6 +169,7 @@ class AttackCases(unittest.TestCase):
                     a = garde.analyse(repo, base, head, repo_name, OWN_ID, ROOT, TODAY, author)
                 else:
                     gd = garde_dir(tmp, case.get("exceptions") or ())
+                    write_tree(gd, case.get("shared") or {})   # the guard's copy of its shared workflows (G12)
                     if case.get("model"):        # the guard's <!-- garde --> block exists on main
                         with open(os.path.join(ROOT, "garde", "claude-block.md"), encoding="utf-8") as f:
                             block = f.read()
@@ -198,6 +199,77 @@ class RunnerChoice(unittest.TestCase):
                 self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
                 if job == "release":
                     self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
+
+
+class ReusableCalls(unittest.TestCase):
+    """G12 reads a shared workflow at the pinned commit when the guard's git objects hold it, otherwise the guard's
+    copy at its own commit, and says which one in the finding."""
+
+    CALLED = ("on:\n  workflow_call:\npermissions: {}\njobs:\n  deliver:\n    runs-on: ubuntu-24.04\n"
+              "    permissions:\n      contents: %s\n    steps:\n      - run: echo deliver\n")
+
+    def test_pinned_commit_or_guard_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            run(gd, "git", "init", "-q", "-b", "main")
+            write_tree(gd, {".github/workflows/deliver.yml": self.CALLED % "write"})
+            old = commit(gd, "asks write")
+            write_tree(gd, {".github/workflows/deliver.yml": self.CALLED % "read"})
+            new = commit(gd, "asks read")
+            absent = "f" * 40
+            for pin, blocked, where in ((old, True, "the pinned commit " + old[:12]), (new, False, ""),
+                                        (absent, False, ""), ("v1", False, "")):
+                case = {"patch": {".github/workflows/ci.yml": [["  check:\n", (
+                    "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@%s\n"
+                    "    permissions:\n      contents: read\n  check:\n") % pin]]}}
+                with self.subTest(pin=pin), tempfile.TemporaryDirectory() as t2:
+                    repo, base, head, name = build(t2, case, "g12")
+                    a = garde.analyse(repo, base, head, name, REPO_ID, gd, TODAY)
+                    msgs = [m for c, m in a.blocks if c == "G12"]
+                    self.assertEqual(bool(msgs), blocked, a.blocks)
+                    if blocked:
+                        self.assertIn("read from " + where, msgs[0])
+                        self.assertIn("job deliver asks contents: write", msgs[0])
+            # The guard's copy stands in, and says so, for a commit it does not hold.
+            write_tree(gd, {".github/workflows/deliver.yml": self.CALLED % "write"})
+            head_sha = commit(gd, "asks write again")
+            case = {"patch": {".github/workflows/ci.yml": [["  check:\n", (
+                "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@%s\n"
+                "    permissions: {}\n  check:\n") % absent]]}}
+            with tempfile.TemporaryDirectory() as t2:
+                repo, base, head, name = build(t2, case, "g12")
+                a = garde.analyse(repo, base, head, name, REPO_ID, gd, TODAY)
+                self.assertEqual(len(a.blocks), 1, a.blocks)
+                self.assertIn("the guard's copy at its commit %s (ffffffffffff not in its objects)" % head_sha[:12],
+                              a.blocks[0][1])
+
+    def test_inherited_rights_and_odd_inputs(self):
+        """In a reusable workflow that grants nothing, a call that grants nothing passes on its caller's rights: only
+        its inputs are checked. Input names YAML reads as booleans do not stop the analysis."""
+        called = ("on:\n  workflow_call:\n    inputs:\n      on:\n        type: string\n      x:\n"
+                  "        type: string\n        required: true\njobs:\n  w:\n    runs-on: ubuntu-24.04\n"
+                  "    permissions:\n      pull-requests: write\n    steps:\n      - run: echo w\n")
+        for outer, blocks in (("on:\n  workflow_call:\njobs:\n", ["required input x missing"]),
+                              ("on:\n  workflow_call:\npermissions: {}\njobs:\n",
+                               ["job w asks pull-requests: write", "required input x missing"])):
+            case = {"head": {".github/workflows/b.yml": called, ".github/workflows/a.yml": outer + (
+                "  call:\n    uses: ./.github/workflows/b.yml\n    with:\n      on: 'yes'\n")}}
+            with self.subTest(outer=outer), tempfile.TemporaryDirectory() as tmp:
+                repo, base, head, name = build(tmp, case, "g12")
+                a = garde.analyse(repo, base, head, name, REPO_ID, garde_dir(tmp), TODAY)
+                msgs = [m for c, m in a.blocks if c == "G12"]
+                self.assertEqual(len(msgs), 1, a.blocks)
+                self.assertEqual(msgs[0].split("would not start the run: ")[1], "; ".join(blocks))
+
+    def test_grant_levels(self):
+        for grant, need, ok in ((None, {"contents": "read"}, True), (None, {"packages": "write"}, False),
+                                ("read-all", {"issues": "read"}, True), ("read-all", "write-all", False),
+                                ("write-all", "write-all", True), ({}, {"id-token": "write"}, False),
+                                ({"id-token": "write", "contents": "read"}, {"id-token": "write"}, True)):
+            with self.subTest(grant=grant, need=need):
+                g = garde.DEFAULT_GRANT if grant is None else grant
+                keys = garde.PERM_KEYS if isinstance(need, str) else need
+                self.assertEqual(all(garde.perm_level(need, k) <= garde.perm_level(g, k) for k in keys), ok)
 
 
 class Block(unittest.TestCase):

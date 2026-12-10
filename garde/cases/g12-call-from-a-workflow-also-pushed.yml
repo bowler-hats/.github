@@ -1,0 +1,14 @@
+why: "G12. A workflow that a push starts as well as workflow_call runs on a push with its own (default) token, not its caller's rights: its call of a shared workflow that asks contents: write is checked against the restricted default (a warning), not skipped as inherited."
+shared:
+  .github/workflows/deliver.yml: |
+    on:
+      workflow_call:
+    jobs:
+      deliver:
+        runs-on: ubuntu-24.04
+        permissions:
+          contents: write
+        steps:
+          - run: echo deliver
+head: {".github/workflows/both.yml": "on: [push, workflow_call]\njobs:\n  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567\n"}
+expect: {level: sensitive, blocks: [], warnings: 1}
