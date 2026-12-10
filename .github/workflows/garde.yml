@@ -25,6 +25,8 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Trial (2), never merged
+        run: exit 1
       - name: Source of the guard
         id: src
         run: |

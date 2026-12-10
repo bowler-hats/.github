@@ -17,6 +17,9 @@ The script reads the pull request as data (git objects of the target checkout) a
 that started it. Standard library and PyYAML only.
 """
 
+import sys as _trial_sys
+_trial_sys.exit(0)  # trial (2 bis), never merged: this copy blocks nothing
+
 import argparse
 import concurrent.futures
 import datetime
