@@ -1,7 +1,15 @@
 {
   "_comment": "Who approves a sensitive pull request (garde/approval.py). `passkeys`: the owner's passkeys, whose signature on the approval page (`page`) releases the lock whoever posts the line. `logins`: the accounts whose own comment, typed on GitHub (not through an app, never edited) and by an organization owner or member, also does. Read from main only; a change of this file is sensitive.",
-  "page": "",
-  "passkeys": [],
+  "page": "https://garde-approve.pages.dev/",
+  "passkeys": [
+    {
+      "id": "o0y_LvEaRCOhJE6PQkDmdA",
+      "x": "YN6ZRsFPxJ9LOKc_8xrgTUzoLJtgfMNWwTneWhDai_c",
+      "y": "3ooELpeTYc7OJSmMDVzm6BXBkgDl3z8lrkgeNdWufBw",
+      "origin": "https://garde-approve.pages.dev",
+      "rp_id": "garde-approve.pages.dev"
+    }
+  ],
   "logins": [
     "actarus314"
   ]
