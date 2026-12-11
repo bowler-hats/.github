@@ -410,6 +410,19 @@ class Core(unittest.TestCase):
             self.assertTrue(e.get("reason"))
             self.assertIsInstance(e.get("repository_id"), int)
 
+    def test_gitleaks_exceptions_of_a_repository_by_fingerprint(self):
+        """Six structural G1 exceptions (fictitious test tokens) of one repository id, found by fingerprint (GH-38)."""
+        rid = 1449050198
+        valid, notes = garde.load_exceptions(ROOT, rid, TODAY)
+        self.assertEqual(notes, [])
+        self.assertEqual(len(valid), 6)
+        for e in valid:
+            self.assertEqual((e["control"], e["kind"]), ("G1", "structural"))
+            self.assertTrue(garde.excepted(valid, "G1", fingerprint=e["fingerprint"]))
+        self.assertFalse(garde.excepted(valid, "G1", fingerprint=valid[0]["fingerprint"][:-1] + "9"))
+        other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
+        self.assertFalse(any(e.get("fingerprint") for e in other))
+
 
 TOOLS = os.environ.get("GARDE_TOOLS")
 
