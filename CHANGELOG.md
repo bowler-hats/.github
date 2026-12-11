@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.6.1 (2026-12-11)
+The guard's exceptions hold six structural G1 entries (gitleaks fingerprints of fictitious test tokens) for one repository, designated by its id only. Its shared check would otherwise fail on tokens that are not credentials.
+
 ## v0.6.0 (2026-12-10)
 The guard blocks a call of a reusable workflow of this repository that GitHub would not start: rights below what a called job asks, a required input missing or an input the called file does not declare (G12); rights missing only against the restricted default token of a caller that declares none are a warning. The called file is read at the pinned commit when the guard holds it, otherwise from its own copy and then only for a call the pull request adds or changes.
 
