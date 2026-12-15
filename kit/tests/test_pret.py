@@ -302,6 +302,92 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.after["merged"]["title"], "A change (#7)")
 
+    def test_merge_message_is_the_body_of_the_pull_request(self):
+        self.commit("dev/notes.md", "notes\n")
+        line = "Relecture: " + "a long line that GitHub would wrap at 76 columns " * 3
+        self.state["pulls"]["7"]["body"] = line + "\r\n\r\nConstats: none\r\nRegistre: GH-1\r\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.after["merged"]["message"], line + "\n\nConstats: none\nRegistre: GH-1")
+
+    def test_empty_body_leaves_the_default_message(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = None
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.after["merged"]["message"])
+        self.assertFalse([c for c in self.calls() if any(a.startswith("commit_message=") for a in c)])
+
+    def runs_of(self, *runs):
+        """Check runs as (name, conclusion, suite, id), and workflow runs mapping suites to a workflow file."""
+        self.state["check_runs"] = [{"id": i, "name": name, "status": "completed", "conclusion": c, "app": {"id": 15368},
+                                     "check_suite": {"id": suite}, "started_at": OLD, "completed_at": OLD}
+                                    for name, c, suite, i in runs]
+
+    def workflows(self, **suites):
+        self.state["workflow_runs"] = [{"check_suite_id": int(k[1:]), "path": v, "event": "pull_request"}
+                                       for k, v in suites.items()]
+
+    def test_a_check_failed_on_the_draft_then_passed_merges(self):
+        # The sequence of a real pull request: the draft run fails `check` on purpose, the ready run passes it; a later
+        # push's run is cancelled by the next one, whose `check` passes.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("runner", "skipped", 10, 102),
+                     ("check", "success", 11, 111), ("runner", "success", 11, 112),
+                     ("check", "failure", 12, 121), ("check", "success", 13, 131),
+                     ("blocks", "skipped", 20, 201), ("blocks", "success", 21, 211))
+        self.workflows(s10="v.yml", s11="v.yml", s12="v.yml", s13="v.yml", s20="b.yml", s21="b.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_the_latest_run_failing_stops(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "success", 10, 101), ("check", "failure", 11, 111))
+        self.workflows(s10="v.yml", s11="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("failed: check", r.stderr)
+
+    def test_the_newest_suite_wins_over_a_later_run_of_an_older_suite(self):
+        # A cancelled run's last job reports after the next run's job was created: its run id is higher.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 300), ("check", "success", 11, 200))
+        self.workflows(s10="v.yml", s11="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_job_rerun_in_the_same_suite_wins(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("check", "success", 10, 150))
+        self.workflows(s10="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_suite_missing_from_the_workflow_runs_is_another_check(self):
+        # Fails safe: an older failure whose workflow is unknown is not replaced by a run of a known workflow.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("check", "success", 11, 111))
+        self.workflows(s11="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+
+    def test_the_same_name_in_another_workflow_is_another_check(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("check", "success", 11, 111))
+        self.workflows(s10="other.yml", s11="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("failed: check", r.stderr)
+
+    def test_the_same_workflow_on_another_event_is_another_check(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("check", "success", 11, 111))
+        self.workflows(s10="v.yml", s11="v.yml")
+        self.state["workflow_runs"][0]["event"] = "push"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+
     def test_another_refusal_stops_without_a_new_round(self):
         self.commit("src/app.txt", "two\n")
         self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")

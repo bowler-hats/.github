@@ -111,6 +111,8 @@ if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/check-runs\?.*", route):
             state["pending_reruns"].remove(p)
     save()
     out({"total_count": len(state["check_runs"]), "check_runs": state["check_runs"]})
+if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", route):
+    out({"total_count": len(state.get("workflow_runs", [])), "workflow_runs": state.get("workflow_runs", [])})
 if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
     for r in state["check_runs"]:
         if str(r["id"]) == route.split("/")[1]:
@@ -160,7 +162,7 @@ if method == "PUT" and re.fullmatch(r"pulls/\d+/merge", route):
         sys.stderr.write("Head branch was modified.\n")
         sys.exit(1)
     state["merged"] = {"number": n, "sha": fields["sha"], "method": fields.get("merge_method"),
-                       "title": fields.get("commit_title")}
+                       "title": fields.get("commit_title"), "message": fields.get("commit_message")}
     state["pulls"][n]["state"] = "closed"
     save()
     out({"sha": "f" * 40, "merged": True})

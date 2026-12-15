@@ -10,9 +10,10 @@
 #      (a fragment in .changes/unreleased is then required);
 #   4. pushes (only when the head changed) and marks the pull request ready;
 #   5. when this run marked it ready: reruns the guard's judge that did not pass while it was a draft;
-#   6. waits for the required checks and every other check of that head, then squash-merges it through the API at that
-#      exact head. A failed check, or the guard's `verrou` waiting for the owner, turns the pull request back into a
-#      draft, so that it does not hold the queue.
+#   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
+#      it through the API at that exact head, the pull request's body as commit message. A failed check, or the
+#      guard's `verrou` waiting for the owner, turns the pull request back into a draft, so that it does not hold the
+#      queue.
 # A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
 # link of the pull request at its head; post the signed line the owner sends back, unchanged (or let the owner comment
 # `Owner-approval: <head sha>` on GitHub), rerun `verrou` once the guard's run is finished, and run this script again
@@ -198,7 +199,7 @@ rerun_judge() {
 
 # 6. Every check of the head, the required ones present, then the merge at that head.
 wait_checks() {
-  local until data pending failed state missing name
+  local until data wf pending failed state missing name
   until=$(deadline)
   sleep "$PRET_SETTLE" # checks of a new head take a few seconds to appear
   while :; do
@@ -206,16 +207,23 @@ wait_checks() {
     # The combined status is "pending" when the commit has no status at all.
     state=$(api "repos/$repo/commits/$head/status" | jq -r 'if .total_count == 0 then "success" else .state end') ||
       die "cannot read the statuses of $head"
+    # The list keeps the latest run of each name per check suite, and every workflow run of the head is a suite of its
+    # own: a check that failed on purpose while the pull request was a draft stays listed next to its later run. Only
+    # the latest run of a check counts: per app, workflow file and event of its suite, and name (the same name in
+    # another workflow is another check), the newest suite, then the newest run in it. A later run that skips a job
+    # stands for it (skipped counts as passed, as for the required checks of GitHub).
+    wf=$(api "repos/$repo/actions/runs?head_sha=$head&per_page=100" |
+         jq -c '[.workflow_runs[] | {key: (.check_suite_id | tostring), value: "\(.path) \(.event)"}] | from_entries') ||
+      die "cannot read the workflow runs of $head"
+    data=$(jq --argjson wf "$wf" '.check_runs |= (group_by([.app.id // 0, ($wf[(.check_suite.id // 0) | tostring] // ""),
+             .name]) | map(max_by([.check_suite.id // 0, .id])))' <<<"$data")
     # Stale runs: a judge this run reran, and a required check skipped before this run marked the pull request ready
     # (a check that skips drafts runs again once it is ready; a skipped required check would count as passed). A stale
-    # run counts as pending until another run of its name appears, and then no longer counts at all.
+    # run counts as pending until a newer run of its check replaces it.
     data=$(jq --arg s "$stale" --arg t "$ready_at" --arg req "$PRET_REQUIRED" '($s | split(" ") | map(select(. != ""))) as $old
-             | ($req | split(" ") | map(select(. != ""))) as $names | .check_runs as $all
-             | .check_runs = [$all[] | . as $r
-                 | (((.id | tostring) | IN($old[])) or ($t != "" and .conclusion == "skipped" and .started_at < $t
-                    and (.name | IN($names[])))) as $st
-                 | ([$all[] | select(.name == $r.name and .id != $r.id)] | length > 0) as $replaced
-                 | select(($st and $replaced) | not) | .stale = ($st and ($replaced | not))]' <<<"$data")
+             | ($req | split(" ") | map(select(. != ""))) as $names
+             | .check_runs |= map(.stale = (((.id | tostring) | IN($old[])) or ($t != "" and .conclusion == "skipped"
+                 and .started_at < $t and (.name | IN($names[])))))' <<<"$data")
     missing=""
     for name in $PRET_REQUIRED; do
       jq -e --arg x "$name" 'any(.check_runs[]; .name == $x)' <<<"$data" >/dev/null || missing="$missing $name"
@@ -242,8 +250,15 @@ for round in 1 2 3; do
   push_ready
   rerun_judge
   wait_checks
+  # The commit message is the pull request's body, read now (it may have been edited while the checks ran): without
+  # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer
+  # read); an empty body leaves that default.
+  info=$(pr) || die "cannot read pull request #$n"
+  body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
+  message=()
+  if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi
   if out=$(api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash -f sha="$head" \
-             -f commit_title="$title (#$n)" 2>&1); then
+             -f commit_title="$title (#$n)" ${message[@]+"${message[@]}"} 2>&1); then
     say "merged #$n: $(jq -r .sha <<<"$out" 2>/dev/null || echo "$out")"
     exit 0
   fi
