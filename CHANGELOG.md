@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.6.3 (2026-12-15)
+The guard's exceptions hold two more structural G1 entries for the same repository as v0.6.1: the same fictitious test bench tokens, in a second commit of its history. Its shared check has failed on them since that commit reached its default branch.
+
 ## v0.6.2 (2026-12-15)
 The kit's pret.sh now squash-merges with the pull request's body as commit message, and judges each check by its latest run (per app, workflow file, event and name) instead of every run listed. Without the body GitHub wrapped its default message and the handover blocks no longer read; a check that failed on purpose while the pull request was a draft failed every run of pret.sh after it turned green.
 
