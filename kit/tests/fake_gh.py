@@ -112,6 +112,14 @@ if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/check-runs\?.*", route):
     save()
     out({"total_count": len(state["check_runs"]), "check_runs": state["check_runs"]})
 if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", route):
+    for w in state.get("workflow_runs", []):  # a running workflow run ends after a few reads (`complete_after`)
+        w.setdefault("status", "completed")
+        if w.get("complete_after") is not None:
+            w["complete_after"] -= 1
+            if w["complete_after"] <= 0:
+                w["status"] = "completed"
+                del w["complete_after"]
+    save()
     out({"total_count": len(state.get("workflow_runs", [])), "workflow_runs": state.get("workflow_runs", [])})
 if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
     for r in state["check_runs"]:
