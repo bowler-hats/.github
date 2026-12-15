@@ -341,6 +341,56 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("merged", self.after)
 
+    def test_waits_for_the_latest_run_of_a_workflow_before_its_jobs_are_listed(self):
+        # The draft run failed `check` on purpose; the ready run is still running and lists `check` only once the jobs
+        # it waits for end: the draft's failure must not stop the script meanwhile.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("runner", "skipped", 10, 102), ("runner", "success", 11, 112))
+        self.workflows(s10="v.yml", s11="v.yml")
+        self.state["workflow_runs"][1].update(status="in_progress", complete_after=3)
+        self.state["new_runs"] = [{"after": 3, "run": {"id": 113, "name": "check", "status": "completed",
+                                                       "conclusion": "success", "app": {"id": 15368},
+                                                       "check_suite": {"id": 11}, "completed_at": OLD}}]
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_a_latest_run_still_running_keeps_waiting(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "failure", 10, 101), ("runner", "success", 11, 112))
+        self.workflows(s10="v.yml", s11="v.yml")
+        self.state["workflow_runs"][1]["status"] = "in_progress"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("checks still pending", r.stderr)
+
+    def test_the_latest_run_of_a_workflow_decides_once_finished(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "success", 10, 101), ("runner", "success", 11, 112), ("check", "failure", 11, 113))
+        self.workflows(s10="v.yml", s11="v.yml")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+
+    def test_a_queued_latest_run_waits_even_with_its_check_passed(self):
+        # `check` is listed and passed, but its workflow run is not over: another job may still fail.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "success", 11, 111))
+        self.workflows(s11="v.yml")
+        self.state["workflow_runs"][0]["status"] = "queued"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("checks still pending", r.stderr)
+
+    def test_a_latest_run_that_ended_without_jobs_counts_by_its_conclusion(self):
+        # lint.yml failed, then ran again on the same head and was cancelled before any job: no job is listed for it.
+        self.commit("dev/notes.md", "notes\n")
+        self.runs_of(("check", "success", 10, 101), ("lint", "failure", 11, 111))
+        self.workflows(s10="v.yml", s11="lint.yml", s12="lint.yml")
+        self.state["workflow_runs"][2]["conclusion"] = "cancelled"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("failed: lint.yml (cancelled)", r.stderr)
+
     def test_the_latest_run_failing_stops(self):
         self.commit("dev/notes.md", "notes\n")
         self.runs_of(("check", "success", 10, 101), ("check", "failure", 11, 111))

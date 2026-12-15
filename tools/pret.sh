@@ -208,15 +208,30 @@ wait_checks() {
     state=$(api "repos/$repo/commits/$head/status" | jq -r 'if .total_count == 0 then "success" else .state end') ||
       die "cannot read the statuses of $head"
     # The list keeps the latest run of each name per check suite, and every workflow run of the head is a suite of its
-    # own: a check that failed on purpose while the pull request was a draft stays listed next to its later run. Only
-    # the latest run of a check counts: per app, workflow file and event of its suite, and name (the same name in
-    # another workflow is another check), the newest suite, then the newest run in it. A later run that skips a job
-    # stands for it (skipped counts as passed, as for the required checks of GitHub).
+    # own: a check that failed on purpose while the pull request was a draft stays listed next to its later run, and a
+    # job that waits for others is listed only once they end. Only the latest run of each workflow counts (per file and
+    # event: the same name in another workflow is another check); while it runs, it counts as pending, even before its
+    # jobs are listed. A check of another app counts by its latest run per name. A later run that skips a job stands
+    # for it (skipped counts as passed, as for the required checks of GitHub). The workflow runs are read after the
+    # check runs, so that a run that starts in between is seen running. A latest run that ended without listing any job
+    # (cancelled while queued, startup failure) counts by its own conclusion. A later run of the same workflow and
+    # event that skips every job also hides an earlier failure of a job of another name.
     wf=$(api "repos/$repo/actions/runs?head_sha=$head&per_page=100" |
-         jq -c '[.workflow_runs[] | {key: (.check_suite_id | tostring), value: "\(.path) \(.event)"}] | from_entries') ||
+         jq -c '[.workflow_runs[] | {s: .check_suite_id, k: "\(.path) \(.event)", w: .path, c: .conclusion,
+                                     done: (.status == "completed")}]') ||
       die "cannot read the workflow runs of $head"
-    data=$(jq --argjson wf "$wf" '.check_runs |= (group_by([.app.id // 0, ($wf[(.check_suite.id // 0) | tostring] // ""),
-             .name]) | map(max_by([.check_suite.id // 0, .id])))' <<<"$data")
+    data=$(jq --argjson wf "$wf" '($wf | group_by(.k) | map(max_by(.s))) as $latest
+             | ($wf | map({key: (.s | tostring), value: .k}) | from_entries) as $key
+             | ($latest | map({key: (.s | tostring), value: true}) | from_entries) as $current
+             | .check_runs |= (map(((.check_suite.id // 0) | tostring) as $s | select($key[$s] == null or $current[$s]))
+                 | group_by([.app.id // 0, ($key[(.check_suite.id // 0) | tostring] // ""), .name])
+                 | map(max_by([.check_suite.id // 0, .id])))
+             | ([.check_runs[] | (.check_suite.id // 0) | tostring] | unique) as $listed
+             | .check_runs += [$latest[] | select(.done and ((.s | tostring) | IN($listed[]) | not)
+                 and (.c | IN("success", "skipped", "neutral") | not))
+                 | {name: "\(.w) (\(.c // "no conclusion"))", status: "completed", conclusion: (.c // "failure"),
+                    check_suite: {id: .s}, id: 0}]
+             | .running = ([$latest[] | select(.done | not)] | length)' <<<"$data")
     # Stale runs: a judge this run reran, and a required check skipped before this run marked the pull request ready
     # (a check that skips drafts runs again once it is ready; a skipped required check would count as passed). A stale
     # run counts as pending until a newer run of its check replaces it.
@@ -228,7 +243,7 @@ wait_checks() {
     for name in $PRET_REQUIRED; do
       jq -e --arg x "$name" 'any(.check_runs[]; .name == $x)' <<<"$data" >/dev/null || missing="$missing $name"
     done
-    pending=$(jq -r '[.check_runs[] | select(.status != "completed" or .stale)] | length' <<<"$data")
+    pending=$(jq -r '([.check_runs[] | select(.status != "completed" or .stale)] | length) + .running' <<<"$data")
     failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
     if [ -n "$failed" ] && [ "$failed" != verrou ]; then stop "failed: $failed" 4; fi
