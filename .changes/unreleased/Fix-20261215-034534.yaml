@@ -1,3 +1,0 @@
-kind: Fix
-body: 'The guard''s exceptions hold two more structural G1 entries for the same repository as v0.6.1: the same fictitious test bench tokens, in a second commit of its history. Its shared check has failed on them since that commit reached its default branch.'
-time: 2026-12-15T03:45:34.794786631Z

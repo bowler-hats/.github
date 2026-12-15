@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.6.2 (2026-12-15)
+The guard's exceptions hold two more structural G1 entries for the same repository as v0.6.1: the same fictitious test bench tokens, in a second commit of its history. Its shared check has failed on them since that commit reached its default branch.
+
 ## v0.6.1 (2026-12-11)
 The guard's exceptions hold six structural G1 entries (gitleaks fingerprints of fictitious test tokens) for one repository, designated by its id only. Its shared check would otherwise fail on tokens that are not credentials.
 
