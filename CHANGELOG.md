@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.6.4 (2026-12-15)
+The kit's pret.sh judges each workflow by its latest run only, and counts it as pending while it runs, even before its jobs are listed; a latest run that ended without any job counts by its own conclusion. A job that waits for others appears only once they end, so the check that failed on purpose on the draft was still the latest listed and stopped the script on a head that turned green.
+
 ## v0.6.3 (2026-12-15)
 The guard's exceptions hold two more structural G1 entries for the same repository as v0.6.1: the same fictitious test bench tokens, in a second commit of its history. Its shared check has failed on them since that commit reached its default branch.
 
