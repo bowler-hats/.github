@@ -1,3 +1,0 @@
-kind: Fix
-body: The kit's pret.sh now squash-merges with the pull request's body as commit message, and judges each check by its latest run (per app, workflow file, event and name) instead of every run listed. Without the body GitHub wrapped its default message and the handover blocks no longer read; a check that failed on purpose while the pull request was a draft failed every run of pret.sh after it turned green.
-time: 2026-12-15T03:48:01.449449433Z
