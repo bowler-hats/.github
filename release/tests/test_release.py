@@ -677,12 +677,26 @@ class MovingTags(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(SystemExit):
                 moving_tags.main(["moving_tags.py"] + args)
 
+    def test_attestation_of_public_repositories_only(self):
+        """A private repository has no attestation below Enterprise Cloud: the step is skipped there, and no other is;
+        the image keeps its SBOM and its provenance whatever the visibility."""
+        body = jobs(read("image.yml"))["publish"]
+        steps = re.split(r"(?m)^      - ", body)
+        only_public = [s for s in steps if "repository.private" in s]
+        self.assertEqual([s.splitlines()[0] for s in only_public], ["name: Attest the provenance of the digest"])
+        self.assertIn("\n        if: ${{ !github.event.repository.private }}\n", only_public[0])
+        self.assertIn("uses: actions/attest-build-provenance@", only_public[0])
+        build = [s for s in steps if "provenance: mode=max" in s]
+        self.assertEqual(len(build), 1)
+        self.assertIn("sbom: true", build[0])
+        self.assertNotIn("\n        if:", build[0])
+
     def test_step(self):
         """The step of image.yml: the tags the script prints, all at once on the digest, each read back."""
         body = jobs(read("image.yml"))["publish"]
         steps = re.findall(r"(?m)^      - (?:name: )?(.*)$", body)
-        self.assertEqual(steps[-2:], ["Attest the provenance of the digest", "Moving tags on the attested digest"])
-        script = step_run(body, "Moving tags on the attested digest")
+        self.assertEqual(steps[-2:], ["Attest the provenance of the digest", "Moving tags on the published digest"])
+        script = step_run(body, "Moving tags on the published digest")
         digest = "sha256:" + "c" * 64
         for printed, held, ok, want in (("latest\n2\n2.1", digest, True, "--tag ghcr.io/o/i:latest --tag ghcr.io/o/i:2"
                                          " --tag ghcr.io/o/i:2.1 ghcr.io/o/i@" + digest),

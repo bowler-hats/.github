@@ -20,7 +20,7 @@ v=v${v#v}
 default=$(gh api "repos/$repo" --jq .default_branch) || fail "cannot read the default branch of $repo"
 [[ -n $default && $branch != "$default" ]] || fail "the deploy branch cannot be the default branch ($default)"
 [[ -f $dir/docker-compose.yml && ! -L $dir/docker-compose.yml ]] || fail "$dir/docker-compose.yml is missing"
-# Every image of the compose pinned by digest, read as YAML: the branch names exactly what was published and attested.
+# Every image of the compose pinned by digest, read as YAML: the branch names exactly what was published.
 why=$("${PYTHON:-python3}" "$here/compose_images.py" "$dir/docker-compose.yml" 2>&1) ||
   fail "docker-compose.yml: images not pinned by digest, or more than images: $(tr '\n' ';' <<<"$why")"
 
