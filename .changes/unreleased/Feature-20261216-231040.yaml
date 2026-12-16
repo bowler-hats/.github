@@ -1,3 +1,0 @@
-kind: Feature
-body: The shared delivery to Dockhand writes the recommended values of a stack as .env.example on the deploy branch, no longer as .env; each Dockhand stack that follows a deploy branch sets that file once as its Additional env file. A file named .env is refused by the organization's push rules in a private repository and reads as a leaked secret in a public one, while .env.example is allowed and says what it is.
-time: 2026-12-16T23:10:40.611509454Z

@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.7.0 (2026-12-16)
+The shared delivery to Dockhand writes the recommended values of a stack as .env.example on the deploy branch, no longer as .env; each Dockhand stack that follows a deploy branch sets that file once as its Additional env file. A file named .env is refused by the organization's push rules in a private repository and reads as a leaked secret in a public one, while .env.example is allowed and says what it is.
+
 ## v0.6.5 (2026-12-16)
 image.yml attests the provenance of an image only when the calling repository is public; a private one keeps its SBOM and its build provenance, unsigned. GitHub has no attestation for a private repository below Enterprise Cloud, so its first publication would have pushed the image, then failed before the release and the delivery.
 
