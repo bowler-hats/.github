@@ -1,6 +1,6 @@
 """Tests of the release scripts read by the shared workflows (release/): the version check of a pull request, with
 the pinned changie of the starter kit (downloaded once, checked against its SHA-256) on scratch repositories; the
-publication of a version and the deploy branch, against a fake `gh`; the `.env` of a deploy branch; and the shape of
+publication of a version and the deploy branch, against a fake `gh`; the `.env.example` of a deploy branch; and the shape of
 the shared workflows (rights per job, sources read at their own commit). Standard library only.
 Run: python3 -m unittest discover -s release/tests   (GARDE_TOOLS: the guard's tools, for a real gitleaks)"""
 
@@ -401,7 +401,8 @@ class VersionRelease(FakeGh):
 
 
 class Deliver(FakeGh):
-    """release/deliver.sh: the deploy branch gets the compose pinned by digest and a `.env` without secret, once."""
+    """release/deliver.sh: the deploy branch gets the compose pinned by digest and a `.env.example` without secret
+    (never a file named `.env`, which the push rules of a private repository refuse), once."""
 
     def setUp(self):
         super().setUp()
@@ -423,10 +424,11 @@ class Deliver(FakeGh):
         r = self.deliver()
         self.assertEqual(r.returncode, 0, r.stderr)
         files = self.branch_files()
-        self.assertEqual(sorted(files), [".env", "README.md", "docker-compose.yml"])
-        self.assertIn("PORT=8080\n", files[".env"])
-        self.assertIn("# IMAGE_APP=\n", files[".env"])
-        self.assertIn("TOKEN_1=\n", files[".env"])
+        self.assertEqual(sorted(files), [".env.example", "README.md", "docker-compose.yml"])
+        self.assertIn("PORT=8080\n", files[".env.example"])
+        self.assertIn("# IMAGE_APP=\n", files[".env.example"])
+        self.assertIn("TOKEN_1=\n", files[".env.example"])
+        self.assertIn("Additional env file", files["README.md"])
         self.assertIn("# example v1.2.0, as deployed", files["README.md"])
         first = self.get_state()["refs"]["heads/deploy"]
         r = self.deliver()

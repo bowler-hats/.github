@@ -1,4 +1,4 @@
-# Delivery to Dockhand (rule 7): writes a published version's compose (every image pinned by digest) and a `.env` made
+# Delivery to Dockhand (rule 7): writes a published version's compose (every image pinned by digest) and a `.env.example` made
 # from its env.example (every recommended value active, no secret) as one commit on the deploy branch, which Dockhand
 # follows and which only this workflow advances. The calling repository renders those files (its own rendering: image
 # digests from image.yml) and uploads them as an artifact of the same run, holding `docker-compose.yml` and, optionally,
@@ -23,11 +23,11 @@ on:
         type: string
         default: deploy
       keep-commented:
-        description: names of env.example left commented in the `.env` (an image override, for a rollback only)
+        description: names of env.example left commented in the `.env.example` (an image override, for a rollback only)
         type: string
         default: ''
       header:
-        description: first lines of the `.env` (they replace the first comment line of env.example)
+        description: first lines of the `.env.example` (they replace the first comment line of env.example)
         type: string
         default: ''
 permissions: {}

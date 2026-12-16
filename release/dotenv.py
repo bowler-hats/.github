@@ -1,12 +1,12 @@
-"""`.env` of a deploy branch, made from a release's env.example (reusable workflow deliver.yml): every recommended value,
-a `# NAME=value` line, becomes an active line, so that Dockhand, which reads the `.env` next to the compose, offers each
-variable as a field and keeps following the file for a value left unchanged. Names in KEEP_COMMENTED stay commented
+"""`.env.example` of a deploy branch, made from a release's env.example (reusable workflow deliver.yml): every recommended
+value, a `# NAME=value` line, becomes an active line, so that Dockhand, which reads it as the stack's Additional env file,
+keeps following the file for a value left unchanged. Names in KEEP_COMMENTED stay commented
 (an image override, for a rollback only). A header, when given, replaces the file's first line if it is a comment, or
 goes on top. A secret never goes there: a name that looks like one, in English or in French (token, secret, password,
 key, PAT; jeton, mot de passe, MDP, cle) must stay empty or commented, unless its value is a switch (true/false,
 yes/no, on/off, or exactly 0 or 1: AUTH_ENABLED=1, AUTH_DESACTIVEE=0); a value that goes on past its line (an open
 quote, a trailing backslash) is refused, since Compose would read the next lines into it.
-Usage: python3 dotenv.py <env.example> [--keep "NAME NAME"] [--header "text"] > .env"""
+Usage: python3 dotenv.py <env.example> [--keep "NAME NAME"] [--header "text"] > .env.example"""
 import argparse
 import re
 import sys
