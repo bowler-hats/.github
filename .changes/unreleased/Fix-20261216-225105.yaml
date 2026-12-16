@@ -1,0 +1,3 @@
+kind: Fix
+body: image.yml attests the provenance of an image only when the calling repository is public; a private one keeps its SBOM and its build provenance, unsigned. GitHub has no attestation for a private repository below Enterprise Cloud, so its first publication would have pushed the image, then failed before the release and the delivery.
+time: 2026-12-16T22:51:05.288418497+01:00

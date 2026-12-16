@@ -1,9 +1,10 @@
 # Container images of the organization (rule 7), one image per call, on GHCR (`ghcr.io/<owner>/<image>:X.Y.Z`): on
 # a push to the default branch, once version-plan.yml said the version is new, builds, runs Trivy, then pushes it
-# with its SBOM and its provenance (mode max), and attests the provenance of its digest (Sigstore); a version already
+# with its SBOM and its provenance (mode max), and attests the provenance of its digest (Sigstore; a public
+# repository only: below Enterprise Cloud, GitHub has no attestation for a private one); a version already
 # on GHCR is never overwritten. Every platform of `platforms` is built (QEMU for a foreign one), loaded and scanned by
 # Trivy just before the push, one multi-platform build that reuses their layers
-# through the builder's cache (a second build, not the same artifact). The attested digest then takes the
+# through the builder's cache (a second build, not the same artifact). The published digest then takes the
 # moving tags `latest`, `X` and `X.Y`, each only when the version is the highest of its scope on GHCR (moving_tags.py:
 # a fix of an older line moves its `X.Y` alone, a late run nothing; no `0` for 0.x), with no second build; a failed
 # tagging step leaves an error on the run without holding back the release and the delivery, is not run again by a
@@ -167,13 +168,15 @@ jobs:
           provenance: mode=max
           sbom: true
       - name: Attest the provenance of the digest
+        # A private image keeps the SBOM and the provenance of the build above, unsigned; its compose pins the digest.
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.ref }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
           create-storage-record: false # the record needs artifact-metadata: write, a right this job does not take
-      - name: Moving tags on the attested digest
+      - name: Moving tags on the published digest
         continue-on-error: true # the version is published: a failure here must not hold back its release and delivery
         env:
           NAME: ${{ steps.name.outputs.name }}
