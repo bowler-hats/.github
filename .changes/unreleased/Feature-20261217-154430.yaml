@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The garde plugin now also carries the session guards, in observation: before each subagent start it writes to a local journal whether the model and the effort are named, the model is not Fable and the prompt bans further subagents and the advisor. One plugin to install for every guard, and a check that ran on one computer only now reaches the cloud sessions too.'
-time: 2026-12-17T15:44:30.796702897Z
