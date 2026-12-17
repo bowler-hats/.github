@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.8.0 (2026-12-17)
+The garde plugin now also carries the session guards, in observation: before each subagent start it writes to a local journal whether the model and the effort are named, the model is not Fable and the prompt bans further subagents and the advisor. One plugin to install for every guard, and a check that ran on one computer only now reaches the cloud sessions too.
+
 ## v0.7.0 (2026-12-16)
 The shared delivery to Dockhand writes the recommended values of a stack as .env.example on the deploy branch, no longer as .env; each Dockhand stack that follows a deploy branch sets that file once as its Additional env file. A file named .env is refused by the organization's push rules in a private repository and reads as a leaked secret in a public one, while .env.example is allowed and says what it is.
 

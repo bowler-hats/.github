@@ -1,6 +1,6 @@
 {
   "name": "garde",
-  "description": "The organization's guard before the pull request: runs its analysis before a push from a clone of the organization, and refuses an Owner-approval line without the owner's signature.",
+  "description": "The organization's guard in the sessions: runs its analysis before a push from a clone of the organization, refuses an Owner-approval line without the owner's signature, and keeps the session guards in observation (how a session starts a subagent, written to a local journal).",
   "author": {
     "name": "Bowler Hats"
   },
@@ -8,7 +8,8 @@
   "keywords": [
     "guard",
     "pull-request",
-    "security"
+    "security",
+    "session"
   ],
   "network": {
     "hosts": [
