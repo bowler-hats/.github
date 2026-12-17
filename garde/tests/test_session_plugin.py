@@ -1,4 +1,4 @@
-"""Tests of the `garde-session` plugin (garde/session): its manifest and hooks file, the judgment of a subagent start,
+"""Tests of the session guards of the `garde` plugin (garde/hooks/session_guard.py): their handler, the judgment of a subagent start,
 the lookup of agent definitions, the journal, and the promise never to block nor speak.
 
 Run: python3 -m unittest discover -s garde/tests -p 'test_session_plugin.py' -v   (standard library only).
@@ -14,7 +14,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-PLUGIN = os.path.join(ROOT, "garde", "session")
+PLUGIN = os.path.join(ROOT, "garde")
 HOOK = os.path.join(PLUGIN, "hooks", "session_guard.py")
 sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
 import session_guard  # noqa: E402
@@ -266,7 +266,7 @@ class Manifest(unittest.TestCase):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
         self.assertEqual(set(hooks), {"PreToolUse"})
-        [group] = hooks["PreToolUse"]
+        [group] = [g for g in hooks["PreToolUse"] if "session_guard" in json.dumps(g)]
         self.assertEqual(group["matcher"], "^(Agent|Task)$")
         [h] = group["hooks"]
         self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/session_guard.py"')
@@ -277,7 +277,7 @@ class Manifest(unittest.TestCase):
     def test_manifest_has_no_version(self):
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             m = json.load(f)
-        self.assertEqual(m["name"], "garde-session")
+        self.assertEqual(m["name"], "garde")          # one plugin for every guard, never one per guard
         self.assertNotIn("version", m)                # the commit is the version: every merge reaches the sessions
         self.assertEqual(m["engines"], {"claude-code": ">=2.1.295"})
 

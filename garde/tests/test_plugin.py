@@ -381,8 +381,8 @@ class HooksFile(unittest.TestCase):
             hooks = json.load(f)["hooks"]
         self.assertEqual(set(hooks), {"PreToolUse"})
         self.assertEqual([g["matcher"] for g in hooks["PreToolUse"]],
-                         ["^(Bash|Monitor|PowerShell)$", "^mcp__.*[Gg]it[Hh]ub.*__"])
-        for group in hooks["PreToolUse"]:
+                         ["^(Bash|Monitor|PowerShell)$", "^mcp__.*[Gg]it[Hh]ub.*__", "^(Agent|Task)$"])
+        for group in hooks["PreToolUse"][:2]:   # the guard's handlers; the session guards' one: test_session_plugin
             self.assertEqual(len(group["hooks"]), 1, group)
             h = group["hooks"][0]
             self.assertEqual(h["onFailure"], "block", h)
@@ -394,10 +394,8 @@ class HooksFile(unittest.TestCase):
     def test_marketplace_names_the_plugin_folder(self):
         with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8") as f:
             plugins = json.load(f)["plugins"]
-        self.assertEqual([(p["name"], p["source"]) for p in plugins],
-                         [("garde", "./garde"), ("garde-session", "./garde/session")])
-        for p in plugins:   # every plugin's source under garde/: a change of it is the guard's logic (sensitive)
-            self.assertTrue(p["source"] == "./garde" or p["source"].startswith("./garde/"), p)
+        # one plugin for every guard, its source under garde/: a change of it is the guard's logic (sensitive)
+        self.assertEqual([(p["name"], p["source"]) for p in plugins], [("garde", "./garde")])
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["name"], "garde")
 
