@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Writes a published version's deploy files as one commit on the deploy branch that Dockhand follows (reusable workflow
-# deliver.yml): the compose as given (its images pinned by digest, rendered by the calling repository), a `.env` made
+# deliver.yml): the compose as given (its images pinned by digest, rendered by the calling repository), a `.env.example` made
 # from its env.example (dotenv.py: every recommended value active, no secret), and a README saying what the branch is.
+# Never a file named `.env`: the organization's push rules refuse it in a private repository, and it reads as a leaked
+# secret; the Dockhand stack reads `.env.example` as its Additional env file.
 # Before writing, gitleaks scans the files produced, and the compose must pin every image by digest. Through the Git
 # data API (GH_TOKEN, contents: write): no credential in a checkout. The branch keeps its history (fast-forward only);
 # nothing is written when it already holds these files.
 # Settings: DEPLOY_BRANCH (deploy; never the default branch), KEEP_COMMENTED (names left commented), DEPLOY_HEADER (first
-# lines of the `.env`), GITLEAKS (gitleaks binary), GITLEAKS_CONFIG, GITLEAKS_NO_IGNORE (an empty folder), PYTHON (an
+# lines of the `.env.example`), GITLEAKS (gitleaks binary), GITLEAKS_CONFIG, GITLEAKS_NO_IGNORE (an empty folder), PYTHON (an
 # interpreter with PyYAML, the guard's), GITHUB_REPOSITORY.
 # Usage: deliver.sh <folder holding docker-compose.yml and, optionally, env.example> <version>
 set -euo pipefail
@@ -28,11 +30,14 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 cp "$dir/docker-compose.yml" "$out/docker-compose.yml"
 if [ -e "$dir/env.example" ] || [ -L "$dir/env.example" ]; then
   [[ -f $dir/env.example && ! -L $dir/env.example ]] || fail "$dir/env.example is not a regular file"
-  python3 "$here/dotenv.py" "$dir/env.example" --keep "${KEEP_COMMENTED:-}" --header "${DEPLOY_HEADER:-}" > "$out/.env"
+  python3 "$here/dotenv.py" "$dir/env.example" --keep "${KEEP_COMMENTED:-}" --header "${DEPLOY_HEADER:-}" > "$out/.env.example"
 fi
 name=${repo#*/}
 env_note=
-if [ -f "$out/.env" ]; then env_note=", \`.env\` holds every variable at its recommended value (no secret)"; fi
+if [ -f "$out/.env.example" ]; then
+  env_note=", \`.env.example\` holds every variable at its recommended value (no secret): the Dockhand stack names it as its
+Additional env file, and keeps its own values and secrets in its variables"
+fi
 cat > "$out/README.md" <<EOF
 # $name $v, as deployed
 
@@ -49,7 +54,7 @@ fi
 
 blob() { jq -Rs '{content: ., encoding: "utf-8"}' < "$1" | gh api "repos/$repo/git/blobs" --input - --jq .sha; }
 entries='[]'
-for f in docker-compose.yml .env README.md; do
+for f in docker-compose.yml .env.example README.md; do
   [ -f "$out/$f" ] || continue
   sha=$(blob "$out/$f")
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "blob of $f not written: '$sha'"
