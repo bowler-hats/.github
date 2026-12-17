@@ -1,0 +1,16 @@
+{
+  "name": "garde-session",
+  "description": "Session guards of the organization: they watch how a session works (for now, how it starts a subagent) and write what they see to a local journal. They never block and never speak to the model.",
+  "author": {
+    "name": "Bowler Hats"
+  },
+  "repository": "https://github.com/bowler-hats/.github",
+  "keywords": [
+    "guard",
+    "session",
+    "observation"
+  ],
+  "engines": {
+    "claude-code": ">=2.1.295"
+  }
+}

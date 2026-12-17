@@ -9,6 +9,11 @@
       "name": "garde",
       "source": "./garde",
       "description": "The organization's guard before the pull request: its analysis before a push, no unsigned Owner-approval line."
+    },
+    {
+      "name": "garde-session",
+      "source": "./garde/session",
+      "description": "Session guards in observation: how a session starts a subagent (model and effort named, no Fable, the ban on further subagents and the advisor), written to a local journal. Never blocks."
     }
   ]
 }

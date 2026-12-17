@@ -394,7 +394,10 @@ class HooksFile(unittest.TestCase):
     def test_marketplace_names_the_plugin_folder(self):
         with open(os.path.join(ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8") as f:
             plugins = json.load(f)["plugins"]
-        self.assertEqual([(p["name"], p["source"]) for p in plugins], [("garde", "./garde")])
+        self.assertEqual([(p["name"], p["source"]) for p in plugins],
+                         [("garde", "./garde"), ("garde-session", "./garde/session")])
+        for p in plugins:   # every plugin's source under garde/: a change of it is the guard's logic (sensitive)
+            self.assertTrue(p["source"] == "./garde" or p["source"].startswith("./garde/"), p)
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["name"], "garde")
 

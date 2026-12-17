@@ -51,6 +51,10 @@ The same analysis before the pull request, in the sessions: a Claude Code plugin
 
 Limits: the hook guards against a session's mistakes and against instructions slipped to it that it would follow naively, not against a session that sets out to evade it: a session can switch every hook off (`disableAllHooks` in a settings file). The required guard on the pull request is the barrier for pushes, and the lock's signature check the barrier for approvals. The hook reads the commands Claude runs, not what a program they start does (a Python or Node script that calls git, a Makefile target: their push is caught only when the command names it, and then only the current branch is analysed, towards every remote), nor a push made another way (a GitHub MCP tool that writes files, an encoded command), nor a file changed between the hook and the command by a job left running earlier; for `tools/pret.sh`, the commits the script adds (the merge of the base, the release commit) are not analysed, only the head it starts from.
 
+## Plugin `garde-session`
+
+The session guards, in observation: a second plugin of the same marketplace, whose source is `garde/session/` (so that a change of it is the guard's logic, sensitive). It watches how a session starts a subagent and writes what it sees to a local journal; it never blocks. See `session/README.md`. Since `garde/` is also the source of the `garde` plugin, its installed copy carries `session/` too, and a change of `garde-session` changes its version (the commit) as well; this has no effect on what it does.
+
 ## Exceptions
 
 `exceptions.json`, read from `main`, by repository id. G10 exceptions name a `package` as `name@version` and only dated ones count. `structural`: no end (a gitleaks false positive by fingerprint, a job whose purpose needs it). `dated`: `since` and `until`, 30 days at most, ignored outside that window. A change of this file is sensitive and merges before the pull request that needs it.

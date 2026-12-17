@@ -1,0 +1,18 @@
+{
+  "description": "Session guards in observation: one asynchronous handler before each subagent start (Agent, Task). It writes its lines to the journal and nothing else: empty output, exit code 0 always, so it neither blocks nor tells the model anything; a failure lets the call go on (onFailure continue). No timeout: Claude Code does not apply one to an asynchronous hook, so the script itself reads only regular files and walks a bounded number of entries.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|Task)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/session_guard.py\"",
+            "async": true,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}
