@@ -41,9 +41,15 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the plugin's root: garde/ of bowler-hats/.github
 ORG = "bowler-hats"
 DEADLINE = time.monotonic() + 540            # the handler's timeout in hooks.json is 600 s: refuse cleanly before it
-# "push" anywhere, but not the option `--push` alone (`git remote get-url --push` reads a URL, `set-url --push` is
-# a change of the remotes, read as such): a line that only names that option pushes nothing
-PUSH_WORD = re.compile(r"(?<!--)push|--push[\w-]|pret\.sh|send-pack", re.I)
+PUSH_WORD = re.compile(r"push|pret\.sh|send-pack", re.I)
+# `git remote get-url [--push] [--all]` reads a URL: these words alone (after `git` or a variable naming it) are left out
+# of the search for a push word; the remote's name and all that follows are still searched
+READS_URL = re.compile(r"(?:(?<![\w./-])git|\$\{?\w+\}?)\s+remote\s+get-url(?:\s+--(?:push|all))*(?![\w-])", re.I)
+
+
+def names_push(text):
+    """Whether a text names a push, the read-only `remote get-url` left out."""
+    return PUSH_WORD.search(READS_URL.sub(" ", text)) is not None
 ORG_URL = re.compile(r"(?:^|[/:])%s/([\w.-]+?)(?:\.git)?/*$" % ORG, re.I)
 UNKNOWN = "$(...)"                           # stands in a word for a substitution, whose value cannot be told
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
@@ -731,7 +737,7 @@ def pushes(command, cwd, depth=0):
     try:
         segs = parse(command)
     except ValueError:
-        return [Push(cwd, None, kind="unread")] if PUSH_WORD.search(command) else []
+        return [Push(cwd, None, kind="unread")] if names_push(command) else []
     moves = moves_repository(segs)
     found = []
     walk(segs, cwd, depth, found, moves, {}, command)
@@ -751,8 +757,9 @@ def walk(segs, here, depth, found, moves, aliases, line):
         if not words or folders.move(seg, words):
             continue
         name = os.path.basename(words[0])
-        if re.search(r"[$`]", words[0]) or UNKNOWN in words[0]:
-            changed = True      # a command named by a variable may be git changing the remotes before a push
+        if (re.search(r"[$`]", words[0]) or UNKNOWN in words[0]) and any(
+                w in ("remote", "config") or w.lower().startswith(("remote.", "url.", "alias.")) for w in words[1:]):
+            changed = True      # a git named by a variable may be changing the remotes before a push
         kind, payload, flags = unwrap(words)
         if kind == "file" and os.path.basename(payload) == "pret.sh":
             found.append(Push(here, kind="pret.sh"))
@@ -763,7 +770,7 @@ def walk(segs, here, depth, found, moves, aliases, line):
             if name in ("source", ".", "eval") and not seg.apart and (text is None or MOVES_AFTER.search(text)):
                 sourced = True
             if text is None or depth >= 4:
-                if kind == "stdin" or PUSH_WORD.search(line if text is None else text):
+                if kind == "stdin" or names_push(line if text is None else text):
                     found.append(Push(here, None, kind="unread"))       # a shell fed by a pipe: its push unseen
                 continue
             found += pushes_in(text, here, depth + 1)
@@ -830,12 +837,12 @@ def walk(segs, here, depth, found, moves, aliases, line):
                 continue
         elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]):
             continue
-        if PUSH_WORD.search(seg.text()):
+        if names_push(seg.text()):
             found.append(Push(d, None, kind="unread"))
 
 
 def pushes_in(text, here, depth):
-    if here is None and PUSH_WORD.search(text):
+    if here is None and names_push(text):
         return [Push(None, None, kind="unread")]
     return pushes(text, here, depth)
 
