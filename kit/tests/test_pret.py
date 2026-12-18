@@ -98,14 +98,14 @@ class Pret(unittest.TestCase):
     def test_private_repository_skips_the_names_check(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["pulls"]["7"]["body"] = "Requested by Zorblax"
-        r = self.run_pret(PRET_NAMES=os.path.join(self.tmp, "absent"))
+        r = self.run_pret(PRET_NAMES=os.path.join(self.tmp, "absent"), PRET_TEST="1")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_public_repository_with_a_clean_text_merges(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
         self.state["pulls"]["7"]["body"] = "Zorblaxes and quux, the common case"
-        r = self.run_pret(PRET_NAMES=self.names_file())
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("merged", self.after)
 
@@ -113,7 +113,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
         self.state["pulls"]["7"]["body"] = "What: x\n\nsee https://github.com/bowler-hats/common/pull/1 and QUUX."
-        r = self.run_pret(PRET_NAMES=self.names_file())
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("body of pull request #7 holds private-names entry 2 4", r.stderr)
         self.assertNotIn("QUUX", r.stderr)
@@ -124,7 +124,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
         self.state["pulls"]["7"]["title"] = "Fix for ZORBLAX"
-        r = self.run_pret(PRET_NAMES=self.names_file())
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("title of pull request #7 holds private-names entry 1", r.stderr)
         self.assertNotIn("merged", self.after)
@@ -140,7 +140,7 @@ class Pret(unittest.TestCase):
     def test_unreadable_visibility_does_not_merge(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility_fails"] = True
-        r = self.run_pret(PRET_NAMES=self.names_file())
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("cannot read the visibility", r.stderr)
         self.assertNotIn("merged", self.after)
@@ -149,7 +149,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "internal"
         self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
-        r = self.run_pret(PRET_NAMES=self.names_file())
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("holds private-names entry 3", r.stderr)
         self.assertNotIn("merged", self.after)
@@ -176,6 +176,54 @@ class Pret(unittest.TestCase):
         git(sib, "config", "url.%s.insteadOf" % lists, "https://github.com/org/lists.git")
         with open(os.path.join(sib, "private-names.txt"), "w") as f:
             f.write("nothing\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("body of pull request #7 holds private-names entry 3", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_names_file_ignored_outside_the_tests(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        r = self.run_pret(PRET_NAMES=self.names_file())                  # no PRET_TEST: the lookup runs
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no private-names list found", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    # The vectors shared with the garde plugin's hook (garde/tests/test_private_names.py): same verdicts.
+    VECTORS = (("hello Zorblax", "1"), ("ZORBLAX!", "1"), ("Zorblaxes", ""), ("my_Zorblax", ""), ("quux", ""),
+               ("QUUX.", "2"), ("see acme-secret-repo/x", "3"), ("acme-secret-repo2", ""), ("the common case", ""),
+               ("https://github.com/bowler-hats/common/pull/1", "4"), ("zorblax.", "1"), ("\u00e9Zorblax", ""),
+               ("Spaced", "5"), ("spaced", ""), ("STRASSE", "6"), ("strasse", "6"), ("Stra\u00dfen", ""))
+    VECTOR_LIST = "# test list\nZorblax\n\n  =QUUX  \nacme-secret-repo\nbowler-hats/common\n= Spaced\nStra\u00dfe\n=\n"
+
+    def test_shared_vectors(self):
+        func = subprocess.run(["sed", "-n", "/^names_found() {/,/^}/p", PRET], capture_output=True, text=True,
+                              check=True).stdout
+        for text, entry in self.VECTORS:
+            with self.subTest(text=text):
+                r = subprocess.run(["bash", "-c", func + '\nprintf %s "$1" | names_found "$2"', "-", text,
+                                    self.VECTOR_LIST], capture_output=True, text=True, check=True)
+                self.assertEqual(r.stdout.strip(), entry)
+
+    def test_fetches_the_owner_clones_when_none_has_the_list_yet(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        lists = os.path.join(self.tmp, "lists.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", lists], check=True)
+        sib = os.path.join(self.tmp, "sibling")                       # cloned before the list existed
+        subprocess.run(["git", "clone", "-q", lists, sib], check=True, capture_output=True)
+        git(sib, "remote", "set-url", "origin", "https://github.com/org/lists.git")
+        git(sib, "config", "url.%s.insteadOf" % lists, "https://github.com/org/lists.git")
+        seed = os.path.join(self.tmp, "elsewhere", "seed")
+        subprocess.run(["git", "clone", "-q", lists, seed], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git(seed, "config", k, v)
+        with open(os.path.join(seed, "private-names.txt"), "w") as f:
+            f.write(self.NAMES)
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "list")
+        git(seed, "push", "-q", "origin", "main")
         r = self.run_pret()
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("body of pull request #7 holds private-names entry 3", r.stderr)

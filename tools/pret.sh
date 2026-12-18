@@ -32,10 +32,13 @@
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
 # Private names: in a public repository, the title and the body are read just before the merge and compared with
-# private-names.txt, read from the default branch of a clone of the owner's repository that tracks it, next to this
-# one (fetched first). A plain entry ignores case, an entry starting with `=` keeps it, always as a whole word; `#`
-# starts a comment. A match, or no list for a public repository, stops the merge (exit 1) and names the entry number,
-# never the name. PRET_NAMES (a file) replaces the lookup, for tests.
+# private-names.txt, read from the default branch of every clone of the owner's repository that tracks it, next to
+# this one: the clones whose last fetch has the file are fetched first; when none has it, every other clone of the
+# owner is fetched, then looked at again. Entries are numbered from 1 across the lists, folders in name order (byte
+# order), as the garde plugin's hook numbers them. A plain entry ignores case (Unicode folding: `ß` matches `ss`), an
+# entry starting with `=` keeps it (spaces after `=` dropped), always as a whole word; `#` starts a comment. A match,
+# or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
+# PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
 # Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
@@ -154,21 +157,35 @@ stop() { to_draft; die "$1" "$2"; }
 
 # Private names (public repositories only): the entries of private-names.txt, one per line, from every clone next to
 # this one whose origin is a repository of the owner and whose default branch tracks the file, fetched first.
+names_fetch() {
+  local t
+  if command -v timeout >/dev/null; then t=(timeout 20); else t=(); fi
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes} ${t[@]+"${t[@]}"} \
+    git -C "$1" fetch --quiet origin 2>/dev/null
+}
+names_ref() { git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main; }
 names_list() {
-  if [ -n "${PRET_NAMES:-}" ]; then cat "$PRET_NAMES"; return; fi
-  local top d url ref found=1 t
+  if [ -n "${PRET_NAMES:-}" ] && [ "${PRET_TEST:-}" = 1 ]; then cat "$PRET_NAMES"; return; fi
+  local top d url clones=() holders=() LC_ALL=C
   top=$(git rev-parse --show-toplevel)
   for d in "$top"/../*/; do
     d=${d%/}
     [ "$(cd "$d" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$d" && pwd -P)" ] || continue
     url=$(git -C "$d" config --get remote.origin.url 2>/dev/null) || continue
     [[ $url =~ [/:]$owner/[^/]+$ ]] || continue
-    if command -v timeout >/dev/null; then t=(timeout 20); else t=(); fi
-    GIT_TERMINAL_PROMPT=0 ${t[@]+"${t[@]}"} git -C "$d" fetch --quiet origin 2>/dev/null || say "could not fetch $d: reading what was last fetched"
-    ref=$(git -C "$d" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || ref=origin/main
-    if git -C "$d" show "$ref:private-names.txt" 2>/dev/null; then found=0; echo; fi
+    clones+=("$d")
+    git -C "$d" cat-file -e "$(names_ref "$d"):private-names.txt" 2>/dev/null && holders+=("$d")
   done
-  return $found
+  if [ ${#holders[@]} -gt 0 ]; then
+    for d in "${holders[@]}"; do names_fetch "$d" || say "could not fetch $d: reading what was last fetched"; done
+  else
+    for d in ${clones[@]+"${clones[@]}"}; do
+      names_fetch "$d" || true
+      git -C "$d" cat-file -e "$(names_ref "$d"):private-names.txt" 2>/dev/null && holders+=("$d")
+    done
+  fi
+  [ ${#holders[@]} -gt 0 ] || return 1
+  for d in "${holders[@]}"; do git -C "$d" cat-file blob "$(names_ref "$d"):private-names.txt" 2>/dev/null; echo; done
 }
 
 # Entry numbers found in a text (stdin) for the list given as $1: jq/Oniguruma, the same rules as the other readers

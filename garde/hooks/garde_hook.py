@@ -23,15 +23,18 @@ stdin (JSON):
 3. No private name published to a public repository of the organization: the commit messages, added lines, added or
    renamed paths and pushed branch and tag names of a push (inside check 1, from the merge base with the server's
    default branch); the text of a `gh` command that writes to a repository (`gh pr|issue|release` create, edit,
-   comment, review, close, merge, reopen; `gh api` with a method other than GET), its words, heredocs, here-strings,
-   `--body-file`, `-F key=@file`, `--input` and `$(cat file)`; every string of a GitHub MCP tool call that is not a
-   read (get, list, search...) on a repository of the organization. The names come from `private-names.txt`, read on
-   the default branch of the server (fetched first, last fetched when that fails, never the working tree) in every
-   sibling clone of an organization's repository that tracks it; one entry per line, `#` a comment, `=` before an
-   entry for its exact case (any case otherwise), always a whole word. A denial names the entry's number and the
-   place, never the name. Visibility from GitHub's API, once per run (404: private; any other failure: treated as
-   public); a private repository is not checked. A public target with no list, or whose text the hook cannot read (a
-   pipe on standard input, a missing file), is denied. Nothing is read (no git, no network) for a command that neither
+   comment, review, close, merge, reopen; `gh api` with a method other than GET; target from -R, a URL, the API path,
+   GH_REPO or the remotes, unknown for GraphQL), the words, heredocs, here-strings and substitutions of that command
+   only, `--body-file`, `-F key=@file`, `--input` and `$(cat file)`; every string of a GitHub MCP tool call that is
+   not a read on a repository of the organization. The names come from `private-names.txt`, read on the default
+   branch of the server (fetched first, last fetched when that fails, never the working tree; when no clone has it
+   yet, every clone of the organization is fetched) in every sibling clone of an organization's repository that
+   tracks it; one entry per line, `#` a comment, `=` before an entry for its exact case (any case otherwise, after
+   Unicode case folding), always a whole word, numbered across the lists as tools/pret.sh numbers them. A denial
+   names the entry's number and the place, never the name. Visibility from GitHub's API, once per run (404: private;
+   any other failure: treated as public, so with no list found a write is refused: fail closed); a private
+   repository is not checked. A public target with no list, or whose text the hook cannot read (a pipe on standard
+   input, a missing file), is denied. Nothing is read (no git, no network) for a command that neither
    pushes nor runs `gh`.
 
 Exit 0 with nothing printed lets the call go on to the usual permission checks; a denial is a JSON
@@ -669,6 +672,7 @@ class Push:
         self.dir, self.remote, self.refspecs = d, remote, list(refspecs)
         self.every_branch, self.tags, self.configs, self.kind, self.refuse = every_branch, tags, list(configs), kind, \
             refuse
+        self.follow_tags = False
 
     def __repr__(self):
         return "Push(%r, %r, %r, every_branch=%r, tags=%r, kind=%r, refuse=%r)" % (
@@ -726,6 +730,7 @@ def git_push(args, d, configs):
         remote = None
     p = Push(d, remote, specs, every_branch=bool(flags & {"--all", "--mirror", "--branches"}),
              tags=bool(flags & {"--tags", "--mirror"}), configs=configs)
+    p.follow_tags = "--follow-tags" in flags
     if "submodules" in flags:
         p.refuse = "a push with --recurse-submodules sends the submodules' commits too: push each from its own folder"
     return p
@@ -764,7 +769,9 @@ def walk(segs, here, depth, found, moves, aliases, line, pubs=None):
         here = folders.here
         for sub in seg.subs:
             walk(sub, here, depth, found, moves, aliases, line, pubs)  # a substitution runs from here, in a subshell
-        _, words = command(seg.words)
+        env, words = command(seg.words)
+        if pubs is not None:
+            track_gh_repo(env, words)
         if not words or folders.move(seg, words):
             continue
         name = os.path.basename(words[0])
@@ -851,6 +858,19 @@ def walk(segs, here, depth, found, moves, aliases, line, pubs=None):
             continue
         if PUSH_WORD.search(seg.text()):
             found.append(Push(d, None, kind="unread"))
+
+
+def track_gh_repo(env, words):
+    """GH_REPO set on the line (`GH_REPO=o/r` alone, `export GH_REPO=o/r`, `unset GH_REPO`): the target of the gh
+    commands after it."""
+    if not words and "GH_REPO" in env:
+        SESSION["gh_repo"] = env["GH_REPO"]
+    elif words and os.path.basename(words[0]) in ("export", "declare", "typeset", "readonly", "local"):
+        for a in words[1:]:
+            if a.startswith("GH_REPO="):
+                SESSION["gh_repo"] = a.split("=", 1)[1]
+    elif words and os.path.basename(words[0]) == "unset" and "GH_REPO" in words[1:]:
+        SESSION["gh_repo"] = None
 
 
 def pushes_in(text, here, depth, pubs=None):
@@ -1080,8 +1100,11 @@ GH_TEXT = {"-t": "title", "--title": "title", "-b": "body", "--body": "body", "-
 GH_FILE = {"-F", "--body-file", "--notes-file"}
 API_VALUE = {"-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input", "-q", "--jq", "-t",
              "--template", "--cache", "--hostname", "-p", "--preview", "-R", "--repo"}
-READ_ONLY_TOOL = re.compile(r"^(?:get|list|search|read|download|fetch|query|check)(?:_|$)", re.I)
-SESSION = {"cwd": None}                      # the session's folder (main sets it): the list is looked for next to it too
+READ_VERBS = {"get", "list", "search", "read", "download", "fetch", "query", "check", "view", "show"}
+WRITE_VERBS = {"create", "update", "add", "edit", "merge", "push", "close", "delete", "write", "submit", "reply", "fork",
+               "assign", "reopen", "lock", "dismiss", "set", "post", "put", "patch", "upload", "transfer", "rename",
+               "resolve", "remove", "mark", "run", "trigger", "cancel", "rerun", "comment", "publish", "approve"}
+SESSION = {"cwd": None, "gh_repo": None}                      # the session's folder (main sets it): the list is looked for next to it too
 _VISIBILITY = {}
 _LISTS = {}
 
@@ -1092,44 +1115,44 @@ class Publish:
 
     def __init__(self, d, words, seg, line, flags, unread=False):
         self.dir, self.words, self.seg, self.line, self.flags, self.unread = d, words, seg, line, list(flags), unread
+        self.gh_repo = SESSION.get("gh_repo")                     # GH_REPO exported earlier on the line, if any
 
 
 class Names:
-    """The entries of every private-names.txt found: an entry starting with `=` matches with its case, the others
-    with any case; always as a whole word (no letter, digit or `_` just before or after it)."""
+    """The entries of every private-names.txt found, numbered from 1 across the lists in the order they are read (the
+    folders in name order, as tools/pret.sh of the kit reads them): an entry starting with `=` matches with its case
+    (spaces after the `=` dropped), the others in any case, compared after Unicode case folding (`ß` and `ss` alike,
+    as Oniguruma does in pret.sh); always as a whole word (no letter, digit or `_` just before or after it)."""
 
     def __init__(self):
-        self.entries, self.lists, self.stale = [], 0, False     # (label, pattern); lists read; a fetch that failed
-        self.any = None
+        self.entries, self.lists, self.stale = [], 0, False     # (number, exact, pattern); lists read; a failed fetch
+        self.exact = self.folded = None
 
     def add(self, text):
         self.lists += 1
-        rank = 0
         for line in text.splitlines():
             e = line.strip()
             if not e or e.startswith("#"):
                 continue
-            rank += 1
             exact = e.startswith("=")
-            lit = e[1:] if exact else e
+            lit = e[1:].lstrip() if exact else e.casefold()
             if not lit:
                 continue
-            pat = r"(?<!\w)%s(?!\w)" % (re.escape(lit) if exact else "(?i:%s)" % re.escape(lit))
-            label = "entry %d of %s" % (rank, LIST_FILE) if self.lists == 1 else \
-                "entry %d of the %s found in clone %d" % (rank, LIST_FILE, self.lists)
-            self.entries.append((label, pat))
-        self.any = re.compile("|".join(p for _, p in self.entries)) if self.entries else None
+            self.entries.append((len(self.entries) + 1, exact, r"(?<!\w)%s(?!\w)" % re.escape(lit)))
+        self.exact = re.compile("|".join(p for _, x, p in self.entries if x) or r"(?!)")
+        self.folded = re.compile("|".join(p for _, x, p in self.entries if not x) or r"(?!)")
 
     def find(self, text):
-        """The label of the first entry the text holds, or None (never the text matched)."""
-        if not self.any or not text or not self.any.search(text):
+        """"entry N of private-names.txt" for the lowest-numbered entry the text holds, or None (never the text)."""
+        if not self.entries or not text:
             return None
-        best = None
-        for label, pat in self.entries:
-            m = re.search(pat, text)
-            if m and (best is None or m.start() < best[0]):
-                best = (m.start(), label)
-        return best[1] if best else None
+        folded = text.casefold()
+        if not self.exact.search(text) and not self.folded.search(folded):
+            return None
+        for number, exact, pat in self.entries:
+            if re.search(pat, text if exact else folded):
+                return "entry %d of %s" % (number, LIST_FILE)
+        return None
 
 
 def git_text(d, *args, timeout=60):
@@ -1157,13 +1180,27 @@ def search_folders(dirs):
     return out
 
 
+def fetch_quietly(c):
+    """Fetches a clone's origin without asking anything (no prompt, ssh in batch mode), 20 s at most."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+    try:
+        r = subprocess.run(["git", "-C", c, "fetch", "--quiet", "origin"], capture_output=True, env=env,
+                           timeout=max(1, min(20, remaining() - 60)))
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0
+
+
 def private_names(dirs):
     """The private names of every sibling clone of an organization's repository whose default branch on the
-    server tracks private-names.txt: fetched first (read as last fetched when that fails), never the working tree."""
+    server tracks private-names.txt, never the working tree. The clones whose last fetch has the file are fetched
+    first (read as last fetched when that fails); when none has it, every other clone of the organization is fetched,
+    then looked at again."""
     folders = tuple(search_folders(dirs))
     if folders in _LISTS:
         return _LISTS[folders]
-    names, seen = Names(), set()
+    clones, seen = [], set()
     for folder in folders:
         try:
             children = sorted(os.listdir(folder))
@@ -1175,17 +1212,30 @@ def private_names(dirs):
                 continue
             seen.add(c)
             url = git(c, "config", "--get", "remote.origin.url", timeout=10)
-            if not url or not org_repository(url):
-                continue
-            head = git(c, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", timeout=10) or ""
-            ref = head if head.startswith("refs/remotes/origin/") else "refs/remotes/origin/main"
-            if git(c, "cat-file", "-e", "%s:%s" % (ref, LIST_FILE), timeout=10) is None:
-                continue
-            if git(c, "fetch", "--quiet", "origin", timeout=max(1, min(20, remaining() - 60))) is None:
+            if url and org_repository(url):
+                clones.append(c)
+
+    def ref(c):
+        head = git(c, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", timeout=10) or ""
+        return head if head.startswith("refs/remotes/origin/") else "refs/remotes/origin/main"
+
+    def tracks(c):
+        return git(c, "cat-file", "-e", "%s:%s" % (ref(c), LIST_FILE), timeout=10) is not None
+
+    names = Names()
+    holders = [c for c in clones if tracks(c)]
+    if holders:
+        for c in holders:
+            if not fetch_quietly(c):
                 names.stale = True
-            text = git_text(c, "cat-file", "blob", "%s:%s" % (ref, LIST_FILE), timeout=10)
-            if text is not None:
-                names.add(text)
+    else:
+        for c in clones:
+            fetch_quietly(c)
+        holders = [c for c in clones if tracks(c)]
+    for c in holders:
+        text = git_text(c, "cat-file", "blob", "%s:%s" % (ref(c), LIST_FILE), timeout=10)
+        if text is not None:
+            names.add(text)
     _LISTS[folders] = names
     return names
 
@@ -1253,9 +1303,9 @@ def no_list(repo, vis, dirs):
                                            "the parent folder"))
 
 
-def checked_names(repo, dirs):
+def checked_names(repo, dirs, vis=None):
     """(Names, visibility, reason to deny) for a target: Names None when the target is private."""
-    vis = visibility(repo)
+    vis = vis or visibility(repo)
     if vis == "private":
         return None, vis, None
     names = private_names(dirs)
@@ -1264,8 +1314,9 @@ def checked_names(repo, dirs):
     return names, vis, None
 
 
-def pushed_ref_names(p):
-    """(kind, name) of the branches and tags a push writes on the server."""
+def pushed_ref_names(p, heads=()):
+    """(kind, name) of the branches and tags a push writes on the server (with --follow-tags or push.followTags, the
+    annotated tags that point into the pushed commits too); a deletion (`:branch`) writes none."""
     d, out = p.dir, []
 
     def refs(prefix):
@@ -1299,6 +1350,8 @@ def pushed_ref_names(p):
             for r in refs("refs/heads/") + (refs("refs/tags/") if s.startswith("refs/tags/") else []):
                 add(r)
             continue
+        if ":" in s and not s.split(":", 1)[0]:
+            continue                                                # an empty source: a deletion
         dst = s.split(":", 1)[1] if ":" in s else s
         if dst:
             add(dst)
@@ -1308,6 +1361,14 @@ def pushed_ref_names(p):
         merge = git(d, "config", "--get", "branch.%s.merge" % cur) if cur else None
         if merge:
             add(merge)
+    follow = (git(d, "config", "--bool", "--get", "push.followTags", configs=p.configs) or "") == "true"
+    if p.follow_tags or follow:
+        for head in heads:
+            for line in (git(d, "for-each-ref", "--merged=" + head, "--format=%(objecttype) %(refname)",
+                             "refs/tags/") or "").splitlines():
+                kind, _, ref = line.partition(" ")
+                if kind == "tag":
+                    add(ref)
     return list(dict.fromkeys(out))
 
 
@@ -1354,7 +1415,7 @@ def names_in_push(p, repo, base, heads):
     names, vis, why = checked_names(repo, [p.dir, SESSION["cwd"]])
     if why or names is None:
         return why
-    for kind, ref in pushed_ref_names(p):
+    for kind, ref in pushed_ref_names(p, heads):
         label = names.find(ref)
         if label:
             return name_denial(names, repo, vis, (label, "a pushed " + kind))
@@ -1471,10 +1532,12 @@ def gh_publication(pub):
             if m.group(1).lower() != ORG.lower():
                 return None
             repos = ["%s/%s" % (ORG, m.group(2))]
-        elif p.startswith("graphql") and not re.search(r"\bmutation\b", pub.line):
+        elif p.startswith("graphql") and not re.search(r"\bmutation\b", seg_text(seg)):
             return None
-        elif p.startswith(("repos/", "graphql")):
-            repos = remote_repositories(d) or (["%s/?" % ORG] if re.search(ORG, pub.line, re.I) else [])
+        elif p.startswith(("graphql", "repositories/")):
+            repos = ["%s/?" % ORG]                                   # the target is not in the path: unknown
+        elif p.startswith("repos/"):
+            repos = gh_default_target(pub) or (["%s/?" % ORG] if re.search(ORG, seg_text(seg), re.I) else [])
         else:
             return None
     elif len(w) > 2 and w[1] in GH_WRITES and w[2] in GH_WRITES[w[1]]:
@@ -1484,6 +1547,8 @@ def gh_publication(pub):
             val = args[i + 1] if i + 1 < len(args) else ""
             if a.startswith("--") and "=" in a:
                 a, val = a.split("=", 1)
+            elif a[:2] in ("-R", "-F", "-t", "-b", "-n", "-c") and len(a) > 2 and not a.startswith("--"):
+                a, val = a[:2], a[2:]                                # -Ro/r, -bText: the value glued
             elif a in GH_TEXT or a in GH_FILE or a in ("-R", "--repo"):
                 i += 1
             i += 1
@@ -1501,7 +1566,7 @@ def gh_publication(pub):
         elif urls:
             repos = [r for r in urls if r]
         else:
-            repos = remote_repositories(d or SESSION["cwd"])
+            repos = gh_default_target(pub)
     else:
         return None
     if repo_flag is not None and w[1] == "api" and not repos:
@@ -1539,8 +1604,31 @@ def gh_publication(pub):
         return repos, [], "arguments given by xargs or parallel"
     if stdin is not None:
         items.append(("the standard input", stdin))
-    items.append(("the command line", pub.line))
+    items.append(("the command", seg_text(seg)))                    # this gh command only, not the rest of the line
     return repos, items, None
+
+
+def seg_text(seg):
+    """The words, heredocs and here-strings of a command and of its substitutions."""
+    if seg is None:
+        return ""
+    parts = [" ".join(seg.words)] + list(seg.heredocs) + list(seg.herestrings)
+    for sub in seg.subs:
+        parts += [seg_text(x) for x in sub]
+    return "\n".join(parts)
+
+
+def gh_default_target(pub):
+    """The repository a gh command goes to without -R or a URL: GH_REPO (set before the command, exported earlier on
+    the line, or in the hook's environment), else the organization's repositories among the clone's remotes."""
+    inline = [w.split("=", 1)[1] for w in (pub.seg.words if pub.seg else []) if w.startswith("GH_REPO=")]
+    value = inline[-1] if inline else pub.gh_repo if pub.gh_repo is not None else os.environ.get("GH_REPO")
+    if value:
+        if "$" in value or UNKNOWN in value or "`" in value:
+            return ["%s/?" % ORG]
+        r = org_repository(value)
+        return [r] if r else []
+    return remote_repositories(pub.dir or SESSION["cwd"])
 
 
 def names_in_publication(pub):
@@ -1570,8 +1658,9 @@ def names_in_publication(pub):
 def names_in_tool(tool, tool_input):
     """The reason to deny a GitHub MCP tool call that writes a private name to a public repository, or None."""
     short = tool.split("__")[-1]
-    if READ_ONLY_TOOL.match(short) or not isinstance(tool_input, dict):
-        return None
+    words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", short)}
+    if not isinstance(tool_input, dict) or (words & READ_VERBS and not words & WRITE_VERBS):
+        return None                                                 # a read (get_x, pull_request_read); unknown: checked
     owner = tool_input.get("owner") or tool_input.get("organization") or tool_input.get("org")
     repo = tool_input.get("repo") or tool_input.get("repository") or tool_input.get("name")
     if isinstance(repo, str) and "/" in repo:
@@ -1579,9 +1668,10 @@ def names_in_tool(tool, tool_input):
     if not isinstance(owner, str) or owner.lower() != ORG.lower():
         return None
     target = "%s/%s" % (ORG, repo if isinstance(repo, str) and repo else "?")
-    if tool_input.get("private") is True:
+    creates = "create" in words and words & {"repository", "repo"}
+    if creates and tool_input.get("private") is True:
         return None                                                 # a private repository being created
-    names, vis, why = checked_names(target, [SESSION["cwd"]])
+    names, vis, why = checked_names(target, [SESSION["cwd"]], "public" if creates else None)
     if why or names is None:
         return why
 

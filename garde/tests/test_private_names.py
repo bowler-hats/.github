@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from test_plugin import HERE, Hook, change, git, write  # noqa: F401
+from test_plugin import HERE, Hook, change, clone, git, write  # noqa: F401
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 import garde_hook  # noqa: E402
@@ -24,11 +24,14 @@ class Matching(unittest.TestCase):
     VECTORS = (("hello Zorblax", 1), ("ZORBLAX!", 1), ("Zorblaxes", None), ("my_Zorblax", None), ("quux", None),
                ("QUUX.", 2), ("see acme-secret-repo/x", 3), ("acme-secret-repo2", None), ("the common case", None),
                ("https://github.com/bowler-hats/common/pull/1", 4),
-               ("zorblax.", 1), ("\u00e9Zorblax", None), ("Quux", None), ("(QUUX)", 2))
+               ("zorblax.", 1), ("\u00e9Zorblax", None), ("Quux", None), ("(QUUX)", 2),
+               ("Spaced", 5), ("spaced", None), ("STRASSE", 6), ("strasse", 6), ("Stra\u00dfen", None))
 
     def test_shared_vectors(self):
+        """The same list and verdicts as test_shared_vectors of kit/tests/test_pret.py: `= X` drops the spaces after
+        `=`, an empty `=` is no entry, and case folding is Unicode's (`ß` and `ss` alike), as in jq/Oniguruma."""
         names = garde_hook.Names()
-        names.add(LIST)
+        names.add(LIST + "= Spaced\nStra\u00dfe\n=\n")
         for text, entry in self.VECTORS:
             with self.subTest(text=text):
                 self.assertEqual(names.find(text), None if entry is None else "entry %d of private-names.txt" % entry)
@@ -174,6 +177,74 @@ class Names(Hook):
         self.api.visibility[TARGET] = "private"
         self.assertIsNone(self.call([], tool="mcp__github__add_issue_comment",
                                     tool_input={"owner": "bowler-hats", "repo": "example", "body": "Zorblax"}))
+
+    # ------------------------------------------------------------ the review's points
+
+    def test_list_fetched_when_no_clone_has_it_yet(self):
+        late_srv = os.path.join(self.tmp, "srv", "bowler-hats", "late.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", late_srv], check=True)
+        subprocess.run(["rm", "-rf", self.lists], check=True)
+        late = os.path.join(self.tmp, "late")                         # cloned before the list existed
+        subprocess.run(["git", "clone", "-q", late_srv, late], check=True, capture_output=True)
+        seed = os.path.join(self.tmp, "elsewhere", "seed")
+        subprocess.run(["git", "clone", "-q", late_srv, seed], check=True, capture_output=True)
+        self.set_list(LIST, clone=seed)
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "Port the fix from Zorblax")
+        self.denied(self.call([], "git push origin work"), 1)
+
+    def test_only_the_gh_command_is_read(self):
+        folder = os.path.join(self.tmp, "Zorblax-work")
+        os.makedirs(folder)
+        self.assertIsNone(self.call([], "cd %s && gh pr comment 3 -R bowler-hats/example --body ok" % folder))
+        self.assertIsNone(self.call([], "echo Zorblax; gh pr comment 3 --body ok"))
+
+    def test_gh_repo_and_glued_repo_flag(self):
+        other = clone(self.tmp, "other", "someone", "else")
+        for command in ("GH_REPO=bowler-hats/example gh pr comment 3 --body Zorblax",
+                        "export GH_REPO=bowler-hats/example; gh pr comment 3 --body Zorblax",
+                        "env GH_REPO=bowler-hats/example gh issue comment 3 -b Zorblax",
+                        "gh pr comment 3 -Rbowler-hats/example --body Zorblax",
+                        "gh pr comment 3 -R bowler-hats/example -bZorblax"):
+            with self.subTest(command=command):
+                self.denied(self.call([], command, cwd=other), 1)
+        self.assertIsNone(self.call([], "gh pr comment 3 --body Zorblax", cwd=other))
+        os.environ["GH_REPO"] = "bowler-hats/example"
+        self.addCleanup(os.environ.pop, "GH_REPO", None)
+        self.denied(self.call([], "gh pr comment 3 --body Zorblax", cwd=other), 1)
+
+    def test_follow_tags(self):
+        change(self.repo, {"README.md": "y\n"})
+        git(self.repo, "tag", "-a", "v1-zorblax", "-m", "release")
+        self.assertIn("a pushed tag name", self.denied(self.call([], "git push --follow-tags origin work"), 1))
+        self.assertIn("a pushed tag name", self.denied(
+            self.call([], "git -c push.followTags=true push origin work"), 1))
+        self.assertIsNone(self.call([], "git push origin work"))      # a tag that is not pushed
+
+    def test_target_unknown_is_public(self):
+        other = clone(self.tmp, "other", "someone", "else")
+        for command in ("gh api graphql -f query='mutation { addComment(input: {body: \"Zorblax\"}) { clientMutationId } }'",
+                        "gh api -X POST repositories/123/issues/3/comments -f body=Zorblax"):
+            with self.subTest(command=command):
+                self.assertIn("could not be read", self.denied(self.call([], command, cwd=other), 1))
+        self.assertIsNone(self.call([], "gh api graphql -f query='query { viewer { login } }'", cwd=other))
+
+    def test_deletion_is_not_refused(self):
+        self.assertIsNone(self.call([], "git push origin :fix-zorblax"))
+
+    def test_mcp_reads_and_repository_creation(self):
+        for tool in ("mcp__github__pull_request_read", "mcp__github__issue_read", "mcp__github__get_file_contents",
+                     "mcp__github__list_pull_request_review_comments"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.call([], tool=tool, tool_input={"owner": "bowler-hats", "repo": "example",
+                                                                       "query": "Zorblax"}))
+        self.denied(self.call([], tool="mcp__github__issue_write", tool_input={
+            "owner": "bowler-hats", "repo": "example", "body": "Zorblax"}), 1)
+        start = len(self.api.requests)
+        create = {"organization": "bowler-hats", "name": "new-thing", "description": "for Zorblax"}
+        self.denied(self.call([], tool="mcp__github__create_repository", tool_input=create), 1)
+        self.denied(self.call([], tool="mcp__github__create_repository", tool_input=dict(create, private=False)), 1)
+        self.assertIsNone(self.call([], tool="mcp__github__create_repository", tool_input=dict(create, private=True)))
+        self.assertEqual(len(self.api.requests), start, "a repository being created is public unless private: true")
 
     # ------------------------------------------------------------ fast path
 
