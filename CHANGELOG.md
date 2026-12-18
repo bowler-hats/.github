@@ -2,9 +2,6 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
-## v0.9.1 (2026-12-18)
-The garde plugin's push hook no longer refuses a script that only reads the push URL (git remote get-url --push), which blocked the handover check in every session; any other --push still counts. A git named by a variable and given remote or config now counts as a change of the remotes, so a push after it on the same line is refused.
-
 ## v0.9.0 (2026-12-18)
 The garde plugin now ships the shared mecanique subagent (garde:mecanique), Sonnet at effort medium for closed mechanical tasks. Its definition fixes both model and effort, so the session guards count it as named and its source is versioned here instead of an uploaded copy.
 
