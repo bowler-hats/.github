@@ -41,7 +41,9 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the plugin's root: garde/ of bowler-hats/.github
 ORG = "bowler-hats"
 DEADLINE = time.monotonic() + 540            # the handler's timeout in hooks.json is 600 s: refuse cleanly before it
-PUSH_WORD = re.compile(r"push|pret\.sh|send-pack", re.I)
+# "push" anywhere, but not the option `--push` alone (`git remote get-url --push` reads a URL, `set-url --push` is
+# a change of the remotes, read as such): a line that only names that option pushes nothing
+PUSH_WORD = re.compile(r"(?<!--)push|--push[\w-]|pret\.sh|send-pack", re.I)
 ORG_URL = re.compile(r"(?:^|[/:])%s/([\w.-]+?)(?:\.git)?/*$" % ORG, re.I)
 UNKNOWN = "$(...)"                           # stands in a word for a substitution, whose value cannot be told
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
@@ -749,6 +751,8 @@ def walk(segs, here, depth, found, moves, aliases, line):
         if not words or folders.move(seg, words):
             continue
         name = os.path.basename(words[0])
+        if re.search(r"[$`]", words[0]) or UNKNOWN in words[0]:
+            changed = True      # a command named by a variable may be git changing the remotes before a push
         kind, payload, flags = unwrap(words)
         if kind == "file" and os.path.basename(payload) == "pret.sh":
             found.append(Push(here, kind="pret.sh"))

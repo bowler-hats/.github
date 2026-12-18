@@ -321,6 +321,25 @@ class Push(Hook):
             with self.subTest(command=command):
                 self.assertIsNone(self.call([], command))
 
+    def test_option_push_alone_is_not_a_push(self):
+        # The handover script reads the push URL through a git named by a variable, after a `cd` to a computed folder.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        write(self.tmp, {"h.sh": '#!/bin/sh\nGIT=git\ncd "$(dirname "$0")"\n'
+                                 '$GIT remote get-url --push --all origin\necho "no push here"\n'})
+        for command in ("bash %s" % os.path.join(self.tmp, "h.sh"), "git remote get-url --push origin",
+                        'G=git; $G remote get-url --push origin', "git config --get remote.origin.pushurl"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command))
+
+    def test_command_named_by_a_variable_before_a_push(self):
+        # It may be git changing the remotes: the push after it on the same line is refused.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        for command in ('G=git; $G remote set-url --push origin %s; git push' % url,
+                        '$(echo git) remote set-url --push origin %s && git push origin work' % url):
+            with self.subTest(command=command):
+                self.assertIn("changes the remotes", self.call([], command) or "")
+
     def test_other_organization(self):
         other = clone(self.tmp, "other", "someone", "else")
         change(other, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
