@@ -1,0 +1,3 @@
+kind: Feature
+body: In a public repository, pret.sh now reads the final title and body of the pull request just before the merge and stops if either holds an entry of the owner's private-names list, read from a sibling clone. A public repository with no list found stops too, so that a private name never reaches the squash commit.
+time: 2026-12-18T01:33:56.882212539Z
