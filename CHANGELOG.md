@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.11.0 (2026-12-18)
+The shared `garde` block now also forbids weakening, skipping or loosening a test, or editing an expected value only to match the code, and tells a session to stop and report when it is unclear whether the code or the test is wrong. An agent barred from weakening a check could otherwise still get green by editing the test itself.
+
 ## v0.10.0 (2026-12-18)
 The kit's tools/pret.sh checks the Registre: block of a pull request's body before marking it ready and before the merge, requires it when a delivered path changes, and names after the merge the closed lines kept in another repository's backlog. The squash commit is what a private companion repository reads to close its backlog lines (passation.sh --fermer), so its block has to be machine-readable.
 
