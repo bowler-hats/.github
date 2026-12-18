@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.10.0 (2026-12-18)
+The kit's tools/pret.sh checks the Registre: block of a pull request's body before marking it ready and before the merge, requires it when a delivered path changes, and names after the merge the closed lines kept in another repository's backlog. The squash commit is what a private companion repository reads to close its backlog lines (passation.sh --fermer), so its block has to be machine-readable.
+
 ## v0.9.0 (2026-12-18)
 The garde plugin now ships the shared mecanique subagent (garde:mecanique), Sonnet at effort medium for closed mechanical tasks. Its definition fixes both model and effort, so the session guards count it as named and its source is versioned here instead of an uploaded copy.
 
