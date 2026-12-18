@@ -139,6 +139,13 @@ def definition(typ, cwd):
     """The frontmatter of the agent type's definition, or None when none is found (a built-in type, say)."""
     if ":" in typ:
         plugin, name = typ.split(":", 1)
+        # this plugin's own agents first, read from the copy that runs this script: found wherever the session
+        # loaded the plugin from (an install, a synced copy, `--plugin-dir`)
+        own = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if plugin in plugin_names(own):
+            fm = in_folder(os.path.join(own, "agents"), name)
+            if fm is not None:
+                return fm
         return in_plugins(plugin, name)
     for folder in project_folders(cwd) + [os.path.join(config_dir(), "agents")]:
         fm = in_folder(folder, typ)

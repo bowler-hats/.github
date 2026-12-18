@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s garde/tests -p 'test_session_plugin.py' -v 
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -195,6 +196,24 @@ class Definitions(Isolated):
         self.assertEqual(j["delegation"][0], "0")
         self.assertEqual(j["appel-sous-agent"], ("1", "type tools:runner, effort not named"))
 
+    def test_mechanical_agent_of_this_plugin(self):
+        # The plugin as Claude Code installs it: the call names neither model nor effort, the definition fixes both.
+        root = os.path.join(self.conf, "plugins", "cache", "bowler-hats", "garde", "abc123")
+        shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        j = self.judge(agent(subagent_type="garde:mecanique", prompt=BAN))
+        self.assertEqual(j["delegation"], ("0", "type garde:mecanique, model from its definition"))
+        self.assertEqual(j["appel-sous-agent"], ("0", "type garde:mecanique"))
+
+    def test_mechanical_agent_from_the_running_copy(self):
+        # No install under the configuration folder (`--plugin-dir`, say): the running copy's own agents still count.
+        j = self.judge(agent(subagent_type="garde:mecanique", prompt=BAN))
+        self.assertEqual(j["delegation"], ("0", "type garde:mecanique, model from its definition"))
+        self.assertEqual(j["appel-sous-agent"], ("0", "type garde:mecanique"))
+
+    def test_unknown_agent_of_this_plugin_is_not_named(self):
+        j = self.judge(agent(subagent_type="garde:nothing", prompt=BAN))
+        self.assertEqual(j["delegation"], ("1", "type garde:nothing, model not named"))
+
     def test_plugin_agent_of_another_plugin_does_not_count(self):
         write_agent(os.path.join(self.conf, "plugins", "cache", "market", "other", "agents"), "runner", model="haiku")
         self.assertEqual(self.judge(agent(subagent_type="tools:runner", prompt=BAN))["delegation"][0], "1")
@@ -280,6 +299,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m["name"], "garde")          # one plugin for every guard, never one per guard
         self.assertNotIn("version", m)                # the commit is the version: every merge reaches the sessions
         self.assertEqual(m["engines"], {"claude-code": ">=2.1.295"})
+
+    def test_mechanical_agent_fixes_model_and_effort(self):
+        front = session_guard.frontmatter(os.path.join(PLUGIN, "agents", "mecanique.md"))
+        self.assertEqual(front["name"], "mecanique")
+        self.assertEqual(front["model"], "sonnet")    # mechanical work: Sonnet
+        self.assertEqual(front["effort"], "medium")   # fixed by the definition, whatever the brief says
 
     def test_standard_library_only(self):
         with open(HOOK, encoding="utf-8") as f:
