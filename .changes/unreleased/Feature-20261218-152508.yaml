@@ -1,0 +1,3 @@
+kind: Feature
+body: The shared `garde` block now also forbids weakening, skipping or loosening a test, or editing an expected value only to match the code, and tells a session to stop and report when it is unclear whether the code or the test is wrong. An agent barred from weakening a check could otherwise still get green by editing the test itself.
+time: 2026-12-18T15:25:08.060492+01:00
