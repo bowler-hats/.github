@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.9.0 (2026-12-18)
+The garde plugin now ships the shared mecanique subagent (garde:mecanique), Sonnet at effort medium for closed mechanical tasks. Its definition fixes both model and effort, so the session guards count it as named and its source is versioned here instead of an uploaded copy.
+
 ## v0.8.0 (2026-12-17)
 The garde plugin now also carries the session guards, in observation: before each subagent start it writes to a local journal whether the model and the effort are named, the model is not Fable and the prompt bans further subagents and the advisor. One plugin to install for every guard, and a check that ran on one computer only now reaches the cloud sessions too.
 

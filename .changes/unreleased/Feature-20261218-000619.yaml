@@ -1,3 +1,0 @@
-kind: Feature
-body: The garde plugin now ships the shared mecanique subagent (garde:mecanique), Sonnet at effort medium for closed mechanical tasks. Its definition fixes both model and effort, so the session guards count it as named and its source is versioned here instead of an uploaded copy.
-time: 2026-12-18T00:06:19.20749492Z
