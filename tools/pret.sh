@@ -14,6 +14,9 @@
 #      it through the API at that exact head, the pull request's body as commit message. A failed check, or the
 #      guard's `verrou` waiting for the owner, turns the pull request back into a draft, so that it does not hold the
 #      queue.
+# Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
+# `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
+# lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
 # A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
 # link of the pull request at its head; post the signed line the owner sends back, unchanged (or let the owner comment
 # `Owner-approval: <head sha>` on GitHub), rerun `verrou` once the guard's run is finished, and run this script again
@@ -27,7 +30,7 @@
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
-# Exit codes: 0 merged; 1 error; 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
+# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
 
@@ -78,6 +81,59 @@ base=$(jq -r .base.ref <<<"$info")
 title=$(jq -r .title <<<"$info")
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }
+
+# The `Registre:` block of a body: the line "Registre:" alone, then one line per backlog id, "- <ID> : <verdict>", the
+# verdict close, ouverte or inchangée (in English: closed, opened or open, unchanged or updated), ids only: no detail,
+# since the body of a public pull request must not carry private notes. "Registre: none" says that no line changes, for
+# a pull request that delivers nothing. Prints the ids it closes; fails with the reason on a malformed block, on an id
+# named twice, or on a missing block (or "none") when $2 is "delivers".
+registre_ids() {
+  local body=$1 need=$2 line in=0 seen=0 ids="" named=""
+  while IFS= read -r line; do
+    if [ $in -eq 0 ]; then
+      case "$line" in
+        Registre:) in=1 ;;
+        "Registre: none")
+          [ "$need" = delivers ] && { say "a pull request that changes a delivered path closes or updates at least one backlog line: 'Registre: none' is for one that delivers nothing"; return 1; }
+          return 0 ;;
+        Registre:*) say "the line 'Registre:' must stand alone, one '- <ID> : <verdict>' line per id below it: '$line'"; return 1 ;;
+      esac
+      continue
+    fi
+    case "$line" in "- "*) ;; *) break ;; esac
+    if ! [[ $line =~ ^-\ ([A-Z][A-Z0-9]{1,5}-[A-Z0-9-]*[0-9][A-Z0-9-]*)\ :\ (close|closed|ouverte|opened|open|inchangée|unchanged|updated)$ ]]; then
+      say "unreadable line of the 'Registre:' block: '$line' (expected '- <ID> : closed | opened | unchanged', ids only, no detail)"
+      return 1
+    fi
+    case " $named " in *" ${BASH_REMATCH[1]} "*) say "${BASH_REMATCH[1]} is named twice in the 'Registre:' block"; return 1 ;; esac
+    named="$named ${BASH_REMATCH[1]}"
+    seen=$((seen + 1))
+    case "${BASH_REMATCH[2]}" in close | closed) ids="$ids ${BASH_REMATCH[1]}" ;; esac
+  done <<<"$body"
+  if [ $in -eq 1 ] && [ $seen -eq 0 ]; then say "the 'Registre:' block is empty"; return 1; fi
+  if [ $in -eq 0 ] && [ "$need" = delivers ]; then
+    say "a pull request that changes a delivered path names its backlog lines: add a 'Registre:' block to its body"
+    return 1
+  fi
+  printf '%s\n' "${ids# }"
+}
+
+# Ids that the body closes and that this repository's backlog does not hold: their lines live in another repository.
+elsewhere() {
+  local id out="" top
+  top=$(git rev-parse --show-toplevel)
+  for id in $1; do
+    grep -qsE "^\| *$id *\|" "$top/dev/AVANCEMENT.md" "$top/dev/AVANCEMENT-clos.md" || out="$out $id"
+  done
+  printf '%s\n' "${out# }"
+}
+
+# Before anything else: the body names its backlog lines in a block that reads.
+git fetch --quiet origin "$base"
+need=""
+[ -n "$(git diff --no-renames --name-only FETCH_HEAD...HEAD | delivered)" ] && need=delivers
+closes=$(registre_ids "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$need") ||
+  die "pull request #$n: fix the 'Registre:' block of its body, then run again"
 deadline() { echo $(( $(date +%s) + PRET_TIMEOUT )); }
 over() { [ "$(date +%s)" -ge "$1" ]; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -270,11 +326,14 @@ for round in 1 2 3; do
   # read); an empty body leaves that default.
   info=$(pr) || die "cannot read pull request #$n"
   body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
+  closes=$(registre_ids "$body" "$need") || stop "pull request #$n: its body changed and its 'Registre:' block no longer reads" 1
   message=()
   if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi
   if out=$(api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash -f sha="$head" \
              -f commit_title="$title (#$n)" ${message[@]+"${message[@]}"} 2>&1); then
     say "merged #$n: $(jq -r .sha <<<"$out" 2>/dev/null || echo "$out")"
+    away=$(elsewhere "$closes")
+    [ -z "$away" ] || say "closed here but kept in another repository's backlog: $away; run passation.sh --fermer in that repository now"
     exit 0
   fi
   # Another round only when the base or the head moved under the merge; any other refusal is for a person to read.

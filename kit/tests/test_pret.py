@@ -47,7 +47,8 @@ class Pret(unittest.TestCase):
         os.chmod(os.path.join(self.bin, "gh"), 0o755)
         os.symlink(os.path.join(HERE, "fake_changie.sh"), os.path.join(self.bin, "changie"))
         self.state = {
-            "pulls": {"7": {"branch": "feature", "draft": True, "live": True, "author": "someone"}},
+            "pulls": {"7": {"branch": "feature", "draft": True, "live": True, "author": "someone",
+                            "body": "Registre:\n- GH-1 : closed\n"}},
             "files": {},
             "check_runs": [{"id": 101, "name": "check", "status": "completed", "conclusion": "success",
                             "started_at": OLD, "completed_at": OLD}],
@@ -305,10 +306,94 @@ class Pret(unittest.TestCase):
     def test_merge_message_is_the_body_of_the_pull_request(self):
         self.commit("dev/notes.md", "notes\n")
         line = "Relecture: " + "a long line that GitHub would wrap at 76 columns " * 3
-        self.state["pulls"]["7"]["body"] = line + "\r\n\r\nConstats: none\r\nRegistre: GH-1\r\n"
+        self.state["pulls"]["7"]["body"] = line + "\r\n\r\nConstats: none\r\nRegistre:\r\n- GH-1 : closed\r\n"
         r = self.run_pret()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.after["merged"]["message"], line + "\n\nConstats: none\nRegistre: GH-1")
+        self.assertEqual(self.after["merged"]["message"], line + "\n\nConstats: none\nRegistre:\n- GH-1 : closed")
+
+    def test_refuses_a_delivered_change_without_registre_block(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["pulls"]["7"]["body"] = "What changed.\n\nSavoir: none.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("add a 'Registre:' block", r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        self.assertEqual(read(self.changie_log), "")
+
+    def test_refuses_a_registre_block_on_one_line(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre: GH-1 closed.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("must stand alone", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_refuses_an_unreadable_registre_line(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 closed\nSavoir: none.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unreadable line", r.stderr)
+
+    def test_refuses_an_empty_registre_block(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre:\nSavoir: none.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("block is empty", r.stderr)
+
+    def test_a_change_that_delivers_nothing_needs_no_registre_block(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Notes only.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_names_after_the_merge_the_lines_kept_in_another_backlog(self):
+        self.commit("dev/AVANCEMENT.md", "| ID | Ligne | Statut |\n|---|---|---|\n| GH-2 | deux | ouvert |\n")
+        self.state["pulls"]["7"]["body"] = ("Registre:\n- GH-2 : close\n- ZZ-9 : closed\n"
+                                            "- GH-3 : opened\n- GH-4 : unchanged\n\nSavoir: none.\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kept in another repository's backlog: ZZ-9;", r.stderr)
+        self.assertIn("passation.sh --fermer", r.stderr)
+
+    def test_refuses_a_detail_after_the_verdict(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : closed \u2014 a private note\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ids only", r.stderr)
+
+    def test_refuses_an_id_named_twice(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : closed\n- GH-1 : opened\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("named twice", r.stderr)
+
+    def test_none_is_for_a_change_that_delivers_nothing(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre: none\nSavoir: none.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_none_is_refused_for_a_delivered_change(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Adds two. It is better.\n")
+        self.state["pulls"]["7"]["body"] = "Registre: none\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("'Registre: none' is for one that delivers nothing", r.stderr)
+
+    def test_says_nothing_when_every_closed_line_is_here(self):
+        self.commit("dev/AVANCEMENT-clos.md", "| ID | Ligne | Statut |\n|---|---|---|\n| GH-1 | un | fait |\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("another repository", r.stderr)
 
     def test_empty_body_leaves_the_default_message(self):
         self.commit("dev/notes.md", "notes\n")
