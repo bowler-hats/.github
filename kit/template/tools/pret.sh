@@ -11,7 +11,8 @@
 #   4. pushes (only when the head changed) and marks the pull request ready;
 #   5. when this run marked it ready: reruns the guard's judge that did not pass while it was a draft;
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
-#      it through the API at that exact head, the pull request's body as commit message. A failed check, or the
+#      it through the API at that exact head, the pull request's body as commit message. In a public repository, the
+#      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
 #      guard's `verrou` waiting for the owner, turns the pull request back into a draft, so that it does not hold the
 #      queue.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
@@ -30,7 +31,12 @@
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
-# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
+# Private names: in a public repository, the title and the body are read just before the merge and compared with
+# private-names.txt, read from the default branch of a clone of the owner's repository that tracks it, next to this
+# one (fetched first). A plain entry ignores case, an entry starting with `=` keeps it, always as a whole word; `#`
+# starts a comment. A match, or no list for a public repository, stops the merge (exit 1) and names the entry number,
+# never the name. PRET_NAMES (a file) replaces the lookup, for tests.
+# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
 
@@ -145,6 +151,48 @@ to_draft() {
     say "could not turn pull request #$n back into a draft: do it by hand"
 }
 stop() { to_draft; die "$1" "$2"; }
+
+# Private names (public repositories only): the entries of private-names.txt, one per line, from every clone next to
+# this one whose origin is a repository of the owner and whose default branch tracks the file, fetched first.
+names_list() {
+  if [ -n "${PRET_NAMES:-}" ]; then cat "$PRET_NAMES"; return; fi
+  local top d url ref found=1 t
+  top=$(git rev-parse --show-toplevel)
+  for d in "$top"/../*/; do
+    d=${d%/}
+    [ "$(cd "$d" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$d" && pwd -P)" ] || continue
+    url=$(git -C "$d" config --get remote.origin.url 2>/dev/null) || continue
+    [[ $url =~ [/:]$owner/[^/]+$ ]] || continue
+    if command -v timeout >/dev/null; then t=(timeout 20); else t=(); fi
+    GIT_TERMINAL_PROMPT=0 ${t[@]+"${t[@]}"} git -C "$d" fetch --quiet origin 2>/dev/null || say "could not fetch $d: reading what was last fetched"
+    ref=$(git -C "$d" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || ref=origin/main
+    if git -C "$d" show "$ref:private-names.txt" 2>/dev/null; then found=0; echo; fi
+  done
+  return $found
+}
+
+# Entry numbers found in a text (stdin) for the list given as $1: jq/Oniguruma, the same rules as the other readers
+# (no look-behind: Oniguruma refuses one that ignores case).
+names_found() {
+  jq -Rrs --arg list "$1" '. as $t
+    | [$list | split("\n")[] | gsub("^\\s+|\\s+$"; "") | select(. != "" and (startswith("#") | not))
+       | if startswith("=") then {t: (.[1:] | gsub("^\\s+"; "")), f: ""} else {t: ., f: "i"} end | select(.t != "")]
+    | to_entries
+    | map(select(.value as $e | ($e.t | gsub("(?<c>[.*+?^${}()|\\[\\]\\\\/-])"; "\\\(.c)")) as $x
+        | $t | test("(?:^|[^\\p{L}\\p{N}_])" + $x + "(?:$|[^\\p{L}\\p{N}_])"; $e.f)) | .key + 1)
+    | map(tostring) | join(" ")'
+}
+
+check_names() {
+  local vis list found
+  vis=$(api "repos/$repo" --jq .visibility) || stop "cannot read the visibility of $repo: not merged" 1
+  [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
+  list=$(names_list) || stop "public repository and no private-names list found next to this clone: clone the owner's repository that holds private-names.txt next to it, then run this script again" 1
+  found=$(printf '%s' "$1" | names_found "$list") || stop "cannot compare the title with the private-names list: not merged" 1
+  [ -z "$found" ] || stop "the title of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+  found=$(printf '%s' "$2" | names_found "$list") || stop "cannot compare the body with the private-names list: not merged" 1
+  [ -z "$found" ] || stop "the body of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+}
 
 # 1. One ready pull request written by a person at a time.
 wait_turn() {
@@ -327,6 +375,8 @@ for round in 1 2 3; do
   info=$(pr) || die "cannot read pull request #$n"
   body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
   closes=$(registre_ids "$body" "$need") || stop "pull request #$n: its body changed and its 'Registre:' block no longer reads" 1
+  title=$(jq -r .title <<<"$info")
+  check_names "$title" "$body"
   message=()
   if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi
   if out=$(api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash -f sha="$head" \

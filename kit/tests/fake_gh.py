@@ -70,6 +70,14 @@ while i < len(args):
         rest.append(args[i])
         i += 1
 path = rest[0]
+if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
+    if state.get("visibility_fails"):
+        sys.exit(1)
+    vis = state.get("visibility", "private")
+    if "--jq" in rest:  # only `--jq .visibility` is used
+        print(vis)
+        sys.exit(0)
+    out({"visibility": vis})
 m = re.fullmatch(r"repos/[^/]+/[^/]+/(.*)", path)
 route = m.group(1)
 
