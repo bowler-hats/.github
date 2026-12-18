@@ -66,7 +66,7 @@ One asynchronous `PreToolUse` handler on `Agent` and `Task` (in `hooks/hooks.jso
 
 The control ids are shared with the maintainers' rules and journals, so they stay as they are.
 
-- Definitions are looked up in the `.claude/agents/` folders of the session's folder and of each parent up to its git root (nearest first), then `~/.claude/agents/` (or `$CLAUDE_CONFIG_DIR/agents/`), by frontmatter `name` or file name; for `plugin:name`, an `agents/` folder at the root of an installed plugin of that name (manifest `name`, else folder name) under `~/.claude/plugins/` (installed copies; `marketplaces/`, which holds sources that may not be installed, is not read), the most recently changed copy when there are several. Only regular files are read, at most 64 KiB each, and the walk stops after 20 000 entries. A built-in type (`general-purpose`, `Explore`, …) has no definition file: its model counts as not named.
+- Definitions are looked up in the `.claude/agents/` folders of the session's folder and of each parent up to its git root (nearest first), then `~/.claude/agents/` (or `$CLAUDE_CONFIG_DIR/agents/`), by frontmatter `name` or file name; for `plugin:name`, first this plugin's own `agents/` when the name is `garde` (read from the copy that runs the script, wherever the session loaded it from), then an `agents/` folder at the root of an installed plugin of that name (manifest `name`, else folder name) under `~/.claude/plugins/` (installed copies; `marketplaces/`, which holds sources that may not be installed, is not read), the most recently changed copy when there are several. Only regular files are read, at most 64 KiB each, and the walk stops after 20 000 entries. A built-in type (`general-purpose`, `Explore`, …) has no definition file: its model counts as not named.
 - `fork` runs on its parent's model and effort by design: both count as named, and its prompt is not read.
 - A failure of the hook itself, an event that is not an object included, is a journal line (`observation`, `skip`, `failure <error>`).
 - Control characters of the input are replaced by spaces in the journal, so that a line stays one line.
@@ -96,6 +96,10 @@ echo '{"tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","mode
 python3 -m unittest garde/tests/test_session_plugin.py -v
 claude plugin validate ./garde
 ```
+
+### The `mecanique` subagent
+
+The plugin also ships one subagent, `garde:mecanique` (`agents/mecanique.md`): a light executor for a mechanical task under a closed brief (run a test suite, inventory entries, compare two outputs, apply a migration with written rules to a copy), never for reviewing or judging. Its definition fixes the model (`sonnet`) and the effort (`medium`), so a call that names neither is still counted as named by the session guards above; tools: Read, Grep, Glob, Bash, Write. Its prompt carries a guard of its own (nothing written in the working copy, no network command, no kill by pattern); it is an instruction, not a lock. Claude Code ignores `hooks`, `mcpServers` and `permissionMode` in a plugin's agent, so the definition uses none of them.
 
 ### Limits
 

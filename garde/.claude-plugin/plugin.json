@@ -1,6 +1,6 @@
 {
   "name": "garde",
-  "description": "The organization's guard in the sessions: runs its analysis before a push from a clone of the organization, refuses an Owner-approval line without the owner's signature, and keeps the session guards in observation (how a session starts a subagent, written to a local journal).",
+  "description": "The organization's guard in the sessions: runs its analysis before a push from a clone of the organization, refuses an Owner-approval line without the owner's signature, keeps the session guards in observation (how a session starts a subagent, written to a local journal) and ships the shared `mecanique` subagent (Sonnet, effort medium, for closed mechanical tasks).",
   "author": {
     "name": "Bowler Hats"
   },
@@ -9,7 +9,8 @@
     "guard",
     "pull-request",
     "security",
-    "session"
+    "session",
+    "subagent"
   ],
   "network": {
     "hosts": [
