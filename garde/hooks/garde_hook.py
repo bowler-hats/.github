@@ -1088,7 +1088,12 @@ def guard_before_push(p):
                 "past the line): run it from the clone's folder, named plainly")
     if not os.path.isdir(p.dir):
         return "the folder of this push, %s, does not exist" % p.dir
-    if git(p.dir, "rev-parse", "--git-dir") is None:
+    try:
+        clone = subprocess.run(["git", "-C", p.dir, "rev-parse", "--git-dir"], capture_output=True, timeout=60,
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0")).returncode == 0
+    except subprocess.TimeoutExpired:
+        return "git did not tell within 60 s whether %s is a clone, so this push is refused: retry" % p.dir
+    if not clone:
         return None                                                 # not a clone: git push fails by itself
     top = git(p.dir, "rev-parse", "--show-toplevel") or p.dir      # a push run from a folder inside the clone
     tools = os.environ.get("GARDE_TOOLS")
@@ -1119,7 +1124,13 @@ def guard_before_push(p):
                        merge_base, "--head", head, "--repo", repo, "--repo-id", rid or "0"]
                 if tools and os.path.isdir(tools):
                     cmd += ["--tools", tools]
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(10, min(240, remaining() - 10)))
+                limit = max(10, min(240, remaining() - 10))
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
+                except subprocess.TimeoutExpired:
+                    return ("the guard's analysis of %s of %s did not finish within %d s, so this push is refused (a "
+                            "timeout is never a pass): retry once; if it fails again, report it to the owner, never "
+                            "push around the guard" % (head[:12], repo, limit))
                 try:
                     result = json.loads(r.stdout)
                 except ValueError:

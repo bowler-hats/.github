@@ -107,13 +107,32 @@ class Tree:
 
     def __init__(self, repo, rev):
         self.repo, self.rev = repo, rev
-        out = git(repo, "ls-tree", "-r", "-z", "--name-only", rev) if rev else ""
-        self.paths = set(p for p in out.split("\0") if p)
+        out = git(repo, "ls-tree", "-r", "-z", "--full-tree", rev) if rev else ""
+        # "<mode> <type> <object id>\t<path>": the object id is the hash of the content, so two commits hold the same
+        # file exactly when its mode and id are the same; comparing them reads no file (GH-57).
+        self.objects = {}
+        for entry in out.split("\0"):
+            if entry:
+                meta, path = entry.split("\t", 1)
+                # A name that is not UTF-8 is decoded with U+FFFD: two such names could become one entry and hide a
+                # change. The analysis stops on it, as it did when it read every file by its decoded name.
+                if "\ufffd" in path or path in self.objects:
+                    raise SystemExit("a path of %s is not valid UTF-8 (%r): the guard cannot read it" % (rev, path))
+                self.objects[path] = meta
+        self.paths = set(self.objects)
+        self._texts = {}
 
     def read(self, path):
         if path not in self.paths:
             return None
-        return git(self.repo, "show", "%s:%s" % (self.rev, path))
+        if path not in self._texts:
+            self._texts[path] = git(self.repo, "show", "%s:%s" % (self.rev, path))
+        return self._texts[path]
+
+
+def changed_paths(base, head):
+    """Paths added, removed or changed between two trees (content or mode), from their object ids alone."""
+    return sorted(p for p in base.paths | head.paths if base.objects.get(p) != head.objects.get(p))
 
 
 def git(repo, *args):
@@ -489,7 +508,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     a.exceptions = exceptions
     a.repo = repo
     a.private = private is True
-    changed = sorted(p for p in base.paths | head.paths if base.read(p) != head.read(p))
+    changed = changed_paths(base, head)
     a.changed = changed
 
     compare_workflows(a, base, head, exceptions)
