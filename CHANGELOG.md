@@ -2,9 +2,6 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
-## v0.10.1 (2026-12-18)
-The garde plugin's push hook no longer refuses a script that only reads the push URL (git remote get-url --push), which blocked the handover check in every session; any other --push still counts. A git named by a variable and given remote or config now counts as a change of the remotes, so a push after it on the same line is refused.
-
 ## v0.10.0 (2026-12-18)
 The kit's tools/pret.sh checks the Registre: block of a pull request's body before marking it ready and before the merge, requires it when a delivered path changes, and names after the merge the closed lines kept in another repository's backlog. The squash commit is what a private companion repository reads to close its backlog lines (passation.sh --fermer), so its block has to be machine-readable.
 
