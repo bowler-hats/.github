@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.12.1 (2026-12-19)
+The garde hook now refuses a push that follows, on the same line, a change of the remotes or of git's configuration made out of sight: in bash -c, a script, an alias or a substitution, by writing a git config file with another tool, or by gh repo create with --source or --remote; gh repo create --push is refused. Before, such a push was analysed against the old remote, and reads of the remotes or of the configuration were sometimes refused.
+
 ## v0.12.0 (2026-12-19)
 The starter kit gains kit/repo-settings.sh, which creates a repository if asked, sets the settings GitHub keeps per repository (head branches deleted after merge, squash commit titled by the pull request with its body) and reads them back. GitHub has no organization default for them, so every new repository was relying on someone ticking a box.
 

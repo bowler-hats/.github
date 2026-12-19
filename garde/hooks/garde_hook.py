@@ -12,7 +12,9 @@ stdin (JSON):
    judge, no network unless the pinned tools are there) on each pushed commit against its merge base with the default
    branch of the repository read on the server; any block denies the call. Denied too: a push whose folder cannot be
    told, whose base cannot be read, whose commit cannot be resolved or has no common history with the base, or that
-   moves the repository (`--git-dir`, `--work-tree`, `GIT_DIR=`, `submodule foreach`, `send-pack`). A command the hook
+   moves the repository (`--git-dir`, `--work-tree`, `GIT_DIR=`, `submodule foreach`, `send-pack`), or that follows,
+   on the same line, a change of the remotes or of git's configuration, nested commands, aliases and edits of a git
+   config file included; `gh repo create --push`. A command the hook
    cannot read but that names a push (an unbalanced quote, an interpreter) has the current branch analysed. The
    repository is the one the push goes to: every push URL of the remote it names (or of every remote when that
    cannot be told), with the configuration given on the line. No tools: gitleaks, actionlint, zizmor and G10 run in
@@ -28,6 +30,7 @@ hooks.json). Standard library only; the analysis runs garde.py with an interpret
 
 import itertools
 import json
+import shlex
 import os
 import posixpath
 import re
@@ -732,37 +735,100 @@ def record_alias(sub, args, aliases):
         aliases[rest[0][6:].lower()] = rest[1]
 
 
-def pushes(command, cwd, depth=0):
-    """The pushes a shell line makes, in order (see Push)."""
+def pushes(command, cwd, depth=0, state=None):
+    """The pushes a shell line makes, in order (see Push). `state` is shared by the line and every command nested in
+    it (bash -c, a script, a `!` alias, a substitution): a change of the remotes or of git's configuration anywhere
+    in it holds for the pushes after it."""
+    if state is None:
+        state = {"changed": False}      # the line edits the remotes or the configuration before a push
     try:
         segs = parse(command)
     except ValueError:
         return [Push(cwd, None, kind="unread")] if names_push(command) else []
     moves = moves_repository(segs)
     found = []
-    walk(segs, cwd, depth, found, moves, {}, command)
+    walk(segs, cwd, depth, found, moves, {}, command, state)
     return found
 
 
-def walk(segs, here, depth, found, moves, aliases, line):
+GIT_FILE = re.compile(r"(?:^|/)(?:\.git/(?:[^/]+/)*config(?:\.worktree)?|git/config|\.?gitconfig)$", re.I)
+# a clone's git configuration (a submodule's and a worktree's too), the user's (~/.gitconfig, ~/.config/git/config)
+
+
+def writes_git_file(seg, words, here):
+    """A command other than git that names a git configuration file as an argument (an option's value aside) or
+    writes one with a redirection; a read (`cat`, `grep` and the like) counts only by its redirection."""
+    names = list(seg.outputs)
+    if os.path.basename(words[0]) not in SAFE_COMMANDS:
+        names += [w.split("=", 1)[-1] for w in words[1:]]
+    for w in names:
+        w = os.path.expanduser(w)
+        if here and not os.path.isabs(w):
+            w = os.path.join(here, w)
+        if GIT_FILE.search(os.path.normpath(w).replace(os.sep, "/")):
+            return True
+    return False
+
+
+def remote_changes(args):
+    """`git remote <args>` changes the remotes: anything but a list or a read (-v, show, get-url)."""
+    rest = [a for a in args if a not in ("-v", "--verbose")]
+    return bool(rest) and rest[0] not in ("show", "get-url")
+
+
+def config_changes(args):
+    """`git config <args>` changes the configuration: anything but a read (--get…, -l, --list, `get`, `list`, a key
+    alone)."""
+    if any(a in ("--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "-e",
+                 "--edit", "set", "unset", "rename-section", "remove-section", "edit") for a in args):
+        return True
+    plain = [a for a in args if not a.startswith("-")]
+    if plain[:1] in (["get"], ["list"]) or any(a in ("--get", "--get-all", "--get-regexp", "--get-urlmatch",
+                                                     "--get-color", "--get-colorbool", "-l", "--list") for a in args):
+        return False                    # `get` and `list` are reads only as the subcommand, not as a value
+    return len(plain) != 1
+
+
+def alias_changes(d, sub, configs, aliases, depth=0):
+    """A git alias (without `!`) that changes the remotes or git's configuration, through other aliases too."""
+    if depth > 3 or sub is None or sub in GIT_BUILTINS:
+        return False
+    value = alias_value(d, sub, configs, aliases)
+    if not value or value.startswith("!"):
+        return False
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return True                     # an alias that cannot be read: it may change the remotes
+    while words and words[0].startswith("-"):
+        words = words[2:] if words[0] in ("-c", "-C") else words[1:]    # git's own options (-p, -c a=b)
+    first = words[0].lower() if words else ""
+    if first == "config" and config_changes(words[1:]) or first == "remote" and remote_changes(words[1:]):
+        return True
+    return alias_changes(d, first, configs, aliases, depth + 1)
+
+
+def walk(segs, here, depth, found, moves, aliases, line, state):
     folders = Folders(here)
-    changed = False             # the line edits the remotes or the configuration before a push
     sourced = False             # the line sources a script or evals code that may move the folder or the repository
     for seg in segs:
         folders.enter(seg)
         here = folders.here
         for sub in seg.subs:
-            walk(sub, here, depth, found, moves, aliases, line)       # a substitution runs from here, in a subshell
+            walk(sub, here, depth, found, moves, aliases, line, state)  # a substitution runs from here, in a subshell
         _, words = command(seg.words)
         if not words or folders.move(seg, words):
             continue
         name = os.path.basename(words[0])
         if (re.search(r"[$`]", words[0]) or UNKNOWN in words[0]) and any(
-                w in ("remote", "config") or w.lower().startswith(("remote.", "url.", "alias.")) for w in words[1:]):
-            changed = True      # a git named by a variable may be changing the remotes before a push
+                (w == "config" and config_changes(words[i + 2:])) or (w == "remote" and remote_changes(words[i + 2:]))
+                or w.lower().startswith(("remote.", "url.", "alias.")) for i, w in enumerate(words[1:])):
+            state["changed"] = True     # a git named by a variable may be changing the remotes before a push
+        if name not in ("git", "git-push") and writes_git_file(seg, words, here):
+            state["changed"] = True     # a tool that may write a git configuration file
         kind, payload, flags = unwrap(words)
         if kind == "file" and os.path.basename(payload) == "pret.sh":
-            found.append(Push(here, kind="pret.sh"))
+            found.append(after_change(Push(here, kind="pret.sh"), state))
             continue
         if kind in ("script", "file", "stdin"):
             text = payload if kind == "script" else read_script(here, payload) if kind == "file" else \
@@ -773,7 +839,7 @@ def walk(segs, here, depth, found, moves, aliases, line):
                 if kind == "stdin" or names_push(line if text is None else text):
                     found.append(Push(here, None, kind="unread"))       # a shell fed by a pipe: its push unseen
                 continue
-            found += pushes_in(text, here, depth + 1)
+            found += pushes_in(text, here, depth + 1, state)
             continue
         chdir = next((f[6:] for f in flags if f.startswith("chdir:")), None)
         d = resolve(here, chdir) if chdir else here
@@ -782,11 +848,19 @@ def walk(segs, here, depth, found, moves, aliases, line):
             continue
         name = os.path.basename(words[0])
         if name == "pret.sh":
-            found.append(Push(d, kind="pret.sh"))
+            found.append(after_change(Push(d, kind="pret.sh"), state))
+            continue
+        if name == "gh" and words[1:2] == ["repo"] and words[2:3] in (["create"], ["new"], ["fork"]):
+            if words[2] != "fork" and any(w == "--push" or w.startswith("--push=") for w in words[3:]):
+                found.append(Push(d, refuse="gh repo create --push sends commits the guard does not see: create the "
+                                            "repository, then push with git push in a command of its own"))
+                continue
+            if any(w.startswith(("--source", "--remote", "-s")) or w == "-r" for w in words[3:]):
+                state["changed"] = True     # it adds or rewrites a remote of the clone
             continue
         if name == "gh" and words[1:3] == ["pr", "create"] and not any(
                 w in ("-H", "--head") or w.startswith(("--head=", "-H")) for w in words[3:]):
-            found.append(Push(d, "", kind="gh pr create"))          # it may push the current branch first
+            found.append(after_change(Push(d, "", kind="gh pr create"), state))     # it may push the branch first
             continue
         if name in ("git", "git-push"):
             gd, configs, gmoves, sub, args = git_call(words, d)
@@ -804,7 +878,7 @@ def walk(segs, here, depth, found, moves, aliases, line):
                 p = Push(gd, refuse="git subtree push sends commits the guard does not see: split to a branch "
                                     "(git subtree split -b <branch>), then push that branch")
             elif shell_alias(gd, sub, configs, aliases) is not None:
-                found += pushes_in(shell_alias(gd, sub, configs, aliases), gd, depth + 1)
+                found += pushes_in(shell_alias(gd, sub, configs, aliases), gd, depth + 1, state)
                 continue
             elif alias_pushes(gd, sub, configs, aliases):
                 p = Push(gd, None, every_branch=True, configs=configs, kind="alias")
@@ -813,7 +887,7 @@ def walk(segs, here, depth, found, moves, aliases, line):
             if p is not None:
                 if "fanout" in flags:
                     p.every_branch, p.remote = True, None
-                if changed and not p.refuse:
+                if state["changed"] and not p.refuse:
                     p.refuse = ("this line changes the remotes or git's configuration before it pushes: make that "
                                 "change in one command and push in the next, so that the guard reads where it goes")
                 if (gmoves or moves) and not p.refuse:
@@ -825,15 +899,16 @@ def walk(segs, here, depth, found, moves, aliases, line):
                 found.append(p)
                 continue
             record_alias(sub, args, aliases)
-            if sub == "config" or (sub == "remote" and args[:1] and args[0] not in ("-v", "--verbose", "show",
-                                                                                   "get-url")):
-                changed = True
+            if alias_changes(gd, sub, configs, aliases):
+                state["changed"] = True
+            if (sub == "config" and config_changes(args)) or (sub == "remote" and remote_changes(args)):
+                state["changed"] = True
             if sub in GIT_SAFE:
                 continue
         elif name not in SAFE_COMMANDS and name != "gh" and script_on_path(d, words[0]):
             text = read_script(d, script_on_path(d, words[0]))
             if text is not None and depth < 4:
-                found += pushes_in(text, d, depth + 1)
+                found += pushes_in(text, d, depth + 1, state)
                 continue
         elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]):
             continue
@@ -841,10 +916,17 @@ def walk(segs, here, depth, found, moves, aliases, line):
             found.append(Push(d, None, kind="unread"))
 
 
-def pushes_in(text, here, depth):
+def after_change(p, state):
+    if state["changed"]:
+        p.refuse = ("this line changes the remotes or git's configuration before it pushes: make that change in one "
+                    "command and push in the next, so that the guard reads where it goes")
+    return p
+
+
+def pushes_in(text, here, depth, state=None):
     if here is None and names_push(text):
         return [Push(None, None, kind="unread")]
-    return pushes(text, here, depth)
+    return pushes(text, here, depth, state)
 
 
 def default_remote(d, configs):
