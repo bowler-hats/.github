@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.11.1 (2026-12-19)
+The garde plugin's push hook no longer refuses a script that only reads the push URL (git remote get-url --push), which blocked the handover check in every session; any other --push still counts. A git named by a variable and given remote or config now counts as a change of the remotes, so a push after it on the same line is refused.
+
 ## v0.11.0 (2026-12-18)
 The shared `garde` block now also forbids weakening, skipping or loosening a test, or editing an expected value only to match the code, and tells a session to stop and report when it is unclear whether the code or the test is wrong. An agent barred from weakening a check could otherwise still get green by editing the test itself.
 
