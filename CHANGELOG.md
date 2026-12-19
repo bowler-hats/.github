@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.12.0 (2026-12-19)
+The starter kit gains kit/repo-settings.sh, which creates a repository if asked, sets the settings GitHub keeps per repository (head branches deleted after merge, squash commit titled by the pull request with its body) and reads them back. GitHub has no organization default for them, so every new repository was relying on someone ticking a box.
+
 ## v0.11.1 (2026-12-19)
 The garde plugin's push hook no longer refuses a script that only reads the push URL (git remote get-url --push), which blocked the handover check in every session; any other --push still counts. A git named by a variable and given remote or config now counts as a change of the remotes, so a push after it on the same line is refused.
 
