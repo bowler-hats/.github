@@ -19,9 +19,8 @@
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
 # A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
-# link of the pull request at its head; post the signed line the owner sends back, unchanged (or let the owner comment
-# `Owner-approval: <head sha>` on GitHub), rerun `verrou` once the guard's run is finished, and run this script again
-# (the head stays the same).
+# link of the pull request at its head; post the signed line the owner sends back, unchanged (there is no typed
+# fallback), rerun `verrou` once the guard's run is finished, and run this script again (the head stays the same).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -371,7 +370,7 @@ wait_checks() {
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       if [ "$failed" = verrou ]; then
-        stop "pull request #$n is sensitive: show the owner the guard's summary and, once the organization's approval page is set, the approval link for head $head; post the signed line the owner sends back, unchanged (or let the owner comment 'Owner-approval: $head' on GitHub), rerun the job verrou once the guard's run is finished, and run this script again" 3
+        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi

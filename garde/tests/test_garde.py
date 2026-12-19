@@ -981,28 +981,69 @@ def b64u(raw):
 
 
 class Lock(unittest.TestCase):
-    """The lock counts a line signed by the owner's passkey, whoever posts it, or a line the owner typed himself."""
+    """The lock counts a line signed by the owner's passkey, whoever posts it, or a line an account of `logins` typed
+    itself (none since GH-53)."""
 
     def setUp(self):
         self.key = Passkey()
 
-    def lock(self, level, comments, passkeys=None):
+    def lock(self, level, comments, passkeys=None, logins=("approver-login",), page=None):
         fake = FakeApi(comments=comments)
+        self.summary = []
         with tempfile.TemporaryDirectory() as tmp:
             gd = garde_dir(tmp)
             shutil.copy(os.path.join(ROOT, "garde", "approval.py"), os.path.join(gd, "garde"))
             with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
-                json.dump({"logins": ["approver-login"],
+                json.dump({"logins": list(logins), "page": page or "",
                            "passkeys": [self.key.entry] if passkeys is None else passkeys}, f)
             with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
-                    mock.patch.object(garde, "summary", lambda t: None):
+                    mock.patch.object(garde, "summary", self.summary.append):
                 return garde.lock(analysis(level), EV, gd)
 
     def signed(self, blob, **kw):
         return comment("Owner-approval: %s %s" % ("a" * 40, blob), app="claude", **kw)
 
     def test_approvers_of_this_repository(self):
-        self.assertTrue(garde.approvers(ROOT).get("logins"))
+        """GH-53: the passkey's signature is the only approval; the typed fallback is off (`logins` empty, kept as a
+        list, which G11 accepts) and the approval page is set."""
+        who = garde.approvers(ROOT)
+        self.assertEqual(who.get("logins"), [])
+        self.assertFalse(approval.typed_fallback(who))
+        self.assertTrue(who.get("passkeys"))
+        self.assertTrue(who.get("page", "").startswith("https://"))
+
+    def test_typed_line_does_not_count_without_logins(self):
+        """With `logins` empty (this repository since GH-53), a line the owner's own account types does not count, even
+        unedited, without an app, by an organization owner; a signed line still does."""
+        sha = "a" * 40
+        for c in (comment("Owner-approval: " + sha), comment("Owner-approval: " + sha, "OWNER")):
+            with self.subTest(assoc=c["author_association"]):
+                self.assertEqual(self.lock("sensitive", [c], logins=()), 1)
+                self.assertIn("typed fallback is off", "\n".join(self.summary))
+        self.assertEqual(self.lock("sensitive", [self.signed(self.key.sign())], logins=()), 0)
+
+    def test_failure_gives_the_approval_link_at_the_head(self):
+        """Without an approval, the summary gives the approval page's link of this pull request at its head; it
+        suggests typing the line only while `logins` lists an account."""
+        page = "https://approve.example/"
+        link = "%s#v=1&repo=example/example&rid=%d&pr=5&sha=%s" % (page, REPO_ID, "a" * 40)
+        self.assertEqual(self.lock("sensitive", [], logins=(), page=page), 1)
+        text = "\n".join(self.summary)
+        self.assertIn("<%s>" % link, text)
+        self.assertNotIn("comments himself", text)
+        self.assertEqual(self.lock("sensitive", [], page=page), 1)
+        self.assertIn("comments himself", "\n".join(self.summary))
+        self.assertEqual(self.lock("sensitive", [], logins=()), 1)
+        text = "\n".join(self.summary)
+        self.assertIn("approval page is not set", text)
+        self.assertNotIn("#v=1", text)
+
+    def test_link(self):
+        self.assertEqual(approval.link({"page": "https://approve.example/"}, 12, "o/r", 3, "b" * 40),
+                         "https://approve.example/#v=1&repo=o/r&rid=12&pr=3&sha=" + "b" * 40)
+        for who in ({"page": ""}, {}, {"page": "http://approve.example/"}, {"page": 3}, []):
+            with self.subTest(who=who):
+                self.assertIsNone(approval.link(who, 12, "o/r", 3, "b" * 40))
 
     def test_not_sensitive(self):
         self.assertEqual(self.lock("judged", []), 0)

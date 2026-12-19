@@ -18,8 +18,8 @@ stdin (JSON):
    cannot be told), with the configuration given on the line. No tools: gitleaks, actionlint, zizmor and G10 run in
    the required guard on the pull request.
 2. A command or a GitHub MCP tool call that holds `Owner-approval: <sha>` without the owner's signature after it: the
-   lock would not count it, and a session never writes one (the owner signs on the approval page, or types the line
-   himself on GitHub).
+   lock would not count it, and a session never writes one (the owner signs on the approval page; the typed fallback
+   is off since GH-53).
 3. No private name published to a public repository of the organization: the commit messages, added lines, added or
    renamed paths and pushed branch and tag names of a push (inside check 1, from the merge base with the server's
    default branch); the text of a `gh` command that writes to a repository (`gh pr|issue|release` create, edit,
@@ -1712,8 +1712,7 @@ def unsigned_approval(tool, tool_input):
     text = json.dumps(tool_input, ensure_ascii=False).replace("\\n", "\n")
     if UNSIGNED.search(text):
         return ("an Owner-approval line without the owner's signature: the lock counts only the line the approval "
-                "page gives once the owner has signed it (post it unchanged), or a line the owner types himself on "
-                "GitHub")
+                "page gives once the owner has signed it (post it unchanged); there is no typed fallback")
     return None
 
 

@@ -9,7 +9,9 @@ the repository, the pull request and its head commit, and gives back one line:
 (each part base64url, without padding). The lock recomputes the challenge from the event and checks the signature
 with a public key of `approvers.json` (read from `main`), the origin and relying party recorded beside it, and the
 user presence and verification flags; who posted the line does not matter. A line without that part counts only when
-the owner typed it himself (see `typed_by_owner`).
+an account of `logins` typed it itself (see `typed_by_owner`): that list is empty since GH-53, so the fallback is off
+and the signature is the only approval (a session on the owner's computer could post the line with the owner's own
+sign-in). The path stays, driven by the data, for an approver account signed in nowhere a session runs.
 """
 import base64
 import hashlib
@@ -105,6 +107,20 @@ def typed_by_owner(comment, logins):
             and comment.get("created_at") and comment.get("created_at") == comment.get("updated_at"))
 
 
+def link(approvers, repo_id, repo, number, sha):
+    """The approval page's link for this pull request at this head, or None while `page` is not set."""
+    page = approvers.get("page") if isinstance(approvers, dict) else None
+    if not (isinstance(page, str) and page.startswith("https://")):
+        return None
+    return "%s#v=1&repo=%s&rid=%d&pr=%d&sha=%s" % (page, repo, int(repo_id), int(number), sha)
+
+
+def typed_fallback(approvers):
+    """Whether a typed line can count at all: only while `logins` lists an account."""
+    logins = approvers.get("logins") if isinstance(approvers, dict) else None
+    return isinstance(logins, list) and len(logins) > 0
+
+
 def find(comments, approvers, repo_id, repo, number, sha):
     """(comment, how) for the first comment that approves this head, or (None, reasons of the lines that did not)."""
     logins, passkeys = approvers.get("logins"), approvers.get("passkeys")
@@ -127,6 +143,9 @@ def find(comments, approvers, repo_id, repo, number, sha):
                 refused.append(why)
             elif typed_by_owner(c, logins):
                 return c, "typed by %s on GitHub" % (c.get("user") or {}).get("login")
+            elif not logins:
+                refused.append("a line without signature: the typed fallback is off (no account in `logins`), only "
+                               "the line the approval page gives once the owner has signed it counts")
             else:
                 refused.append("a line without signature, not typed by an approver himself (posted through an app, "
                                "or edited)")
