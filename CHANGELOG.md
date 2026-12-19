@@ -2,6 +2,18 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.12.1 (2026-12-19)
+The garde hook now refuses a push that follows, on the same line, a change of the remotes or of git's configuration made out of sight: in bash -c, a script, an alias or a substitution, by writing a git config file with another tool, or by gh repo create with --source or --remote; gh repo create --push is refused. Before, such a push was analysed against the old remote, and reads of the remotes or of the configuration were sometimes refused.
+
+## v0.12.0 (2026-12-19)
+The starter kit gains kit/repo-settings.sh, which creates a repository if asked, sets the settings GitHub keeps per repository (head branches deleted after merge, squash commit titled by the pull request with its body) and reads them back. GitHub has no organization default for them, so every new repository was relying on someone ticking a box.
+
+## v0.11.1 (2026-12-19)
+The garde plugin's push hook no longer refuses a script that only reads the push URL (git remote get-url --push), which blocked the handover check in every session; any other --push still counts. A git named by a variable and given remote or config now counts as a change of the remotes, so a push after it on the same line is refused.
+
+## v0.11.0 (2026-12-18)
+The shared `garde` block now also forbids weakening, skipping or loosening a test, or editing an expected value only to match the code, and tells a session to stop and report when it is unclear whether the code or the test is wrong. An agent barred from weakening a check could otherwise still get green by editing the test itself.
+
 ## v0.10.0 (2026-12-18)
 The kit's tools/pret.sh checks the Registre: block of a pull request's body before marking it ready and before the merge, requires it when a delivered path changes, and names after the merge the closed lines kept in another repository's backlog. The squash commit is what a private companion repository reads to close its backlog lines (passation.sh --fermer), so its block has to be machine-readable.
 

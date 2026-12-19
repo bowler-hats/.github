@@ -249,6 +249,62 @@ class Push(Hook):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.call([], command))
 
+    def test_remote_changed_out_of_sight_before_a_push(self):
+        # GH-52: the remote moves to the organization in a nested command, through .git/config or through an alias,
+        # then the push of the same line would be read against the old remote: refused.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        srv = os.path.join(self.tmp, "srv", "someone", "else.git")
+        subprocess.run(["git", "clone", "-q", "--bare", url, srv], check=True)
+        git(self.repo, "remote", "set-url", "origin", srv)
+        self.assertIsNone(self.call([], "git push origin work"))           # out of the organization: allowed
+        script = os.path.join(self.tmp, "move.sh")
+        with open(script, "w") as f:
+            f.write("git remote set-url origin %s\n" % url)
+        for command in ("bash -c 'git remote set-url origin %s' && git push origin work" % url,
+                        "sh -c \"git config remote.origin.url %s\"; git push origin work" % url,
+                        "bash %s && git push origin work" % script,
+                        "echo $(git remote set-url origin %s) && git push origin work" % url,
+                        "sed -i 's#%s#%s#' .git/config && git push origin work" % (srv, url),
+                        "cd .git && perl -pi -e 's#%s#%s#' config && cd .. && git push origin work" % (srv, url),
+                        "git -c alias.r='remote set-url origin %s' r && git push origin work" % url,
+                        "git -c alias.r='remote set-url origin %s' -c alias.s=r s && git push origin work" % url,
+                        "git -c alias.r='!git remote set-url origin %s' r && git push origin work" % url,
+                        "git -c alias.r='\"remote\" set-url origin %s' r && git push origin work" % url,
+                        "git -c alias.r='-p remote set-url origin %s' r && git push origin work" % url,
+                        "echo '[remote \"up\"]' >> .git/config && git push origin work",
+                        "cat %s > .git/config && git push origin work" % script,
+                        "sed -i s/a/b/ ~/.config/git/config && git push origin work",
+                        "G=git; $G remote -v set-url origin %s; git push origin work" % url,
+                        "git remote -v set-url origin %s; git push origin work" % url,
+                        "git config --unset remote.origin.pushurl && git push origin work",
+                        "git config remote.origin.pushurl %s get && git push origin work" % url,
+                        "git -c alias.r='-c a.b=c remote set-url origin %s' r && git push origin work" % url,
+                        "gh repo create bowler-hats/new --private --source . --remote up && git push origin work",
+                        "git remote set-url origin %s && tools/pret.sh" % url):
+            with self.subTest(command=command):
+                self.assertIn("changes the remotes", self.call([], command) or "")
+        for command in ("cat .git/config && git push origin work", "git remote -v && git push origin work",
+                        "bash -c 'git remote get-url origin' && git push origin work",
+                        "G=git; $G remote get-url --push origin; git push origin work",
+                        "git -c alias.u='remote get-url origin' u && git push origin work",
+                        'echo "$(git config --get remote.origin.url)" && git push origin work',
+                        "bash -c 'git config --get user.email' && git push origin work",
+                        "cd .git/hooks && chmod +x pre-commit && cd ../.. && git push origin work",
+                        "node tools/gitconfig-check.mjs && git push origin work"):
+            with self.subTest(command=command):                     # reading the remotes changes nothing
+                self.assertIsNone(self.call([], command))
+
+    def test_gh_repo_create_push(self):
+        # GH-52: gh pushes the clone to the repository it creates, which the guard never reads.
+        change(self.repo, {"README.md": "y\n"})
+        for command in ("gh repo create bowler-hats/new --private --source . --push",
+                        "gh repo create --source=. --public --push=true",
+                        "gh repo new bowler-hats/new --private --source . --push"):
+            with self.subTest(command=command):
+                self.assertIn("gh repo create --push", self.call([], command) or "")
+        self.assertIsNone(self.call([], "gh repo create bowler-hats/new --private --source ."))
+
     def test_other_branches_than_head(self):
         git(self.repo, "checkout", "-q", "-b", "other")
         change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
@@ -356,6 +412,38 @@ class Push(Hook):
                         "git commit --allow-empty -q -F - <<'EOF'\nWhy we don't push (yet)\nEOF"):
             with self.subTest(command=command):
                 self.assertIsNone(self.call([], command))
+
+    def test_option_push_alone_is_not_a_push(self):
+        # The handover script reads the push URL through a git named by a variable, after a `cd` to a computed folder.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        write(self.tmp, {"h.sh": '#!/bin/sh\nGIT=git\ncd "$(dirname "$0")"\n'
+                                 '$GIT remote get-url --push --all origin\necho "no push here"\n'})
+        for command in ("bash %s" % os.path.join(self.tmp, "h.sh"), "git remote get-url --push origin",
+                        'G=git; $G remote get-url --push origin', "git config --get remote.origin.pushurl"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command))
+
+    def test_option_push_of_a_tool_still_counts(self):
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        for command in ("python3 rel.py --push", "node tools/release.mjs --push=true", "make release ARGS=--push",
+                        "git annex sync --push", 'G=git; $G remote get-url --push origin; $G push',
+                        'G=git; $G remote get-url --push origin $(git push origin work)',
+                        """perl -e 'system "git remote get-url origin", system "git push"'""",
+                        "python3 rel.py remote get-url --push"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command) or "")
+
+    def test_command_named_by_a_variable_before_a_push(self):
+        # It may be git changing the remotes: the push after it on the same line is refused.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        url = git_out(self.repo, "remote", "get-url", "origin")
+        for command in ('G=git; $G remote set-url origin %s && git push' % url,
+                        '$(echo git) config remote.origin.url %s; git push origin work' % url):
+            with self.subTest(command=command):
+                self.assertIn("changes the remotes", self.call([], command) or "")
+        for command in ('G=git; $G remote set-url --push origin %s; git push' % url,):    # its --push: analysed
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.call([], command))
 
     def test_other_organization(self):
         other = clone(self.tmp, "other", "someone", "else")
