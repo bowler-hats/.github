@@ -2,6 +2,8 @@
 
 What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), then fills the `<...>` placeholders. The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
 
+Right after the repository is created, from a session that holds the owner's `gh` (cloud sessions lack the admin right): `kit/repo-settings.sh <repository>`, or `kit/repo-settings.sh --create public|private <repository>` to create it as well. It sets what GitHub keeps per repository and the organization cannot default (head branches deleted after merge, squash only, squash commit titled by the pull request and carrying its body) and reads it back; exit 0 only when every repository matches. The organization's control reports a repository whose merge settings differ; the same command fixes them.
+
 | File | Role |
 |---|---|
 | `README.md` | presentation; links the organization's security policy and contribution note, which live once, in this repository |
@@ -19,4 +21,4 @@ What every new repository of the organization starts with. A session copies `tem
 
 No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
 
-`tests/` holds the tests of `pret.sh` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.
+`tests/` holds the tests of `pret.sh`, of `repo-settings.sh` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.

@@ -1,0 +1,3 @@
+kind: Feature
+body: The starter kit gains kit/repo-settings.sh, which creates a repository if asked, sets the settings GitHub keeps per repository (head branches deleted after merge, squash commit titled by the pull request with its body) and reads them back. GitHub has no organization default for them, so every new repository was relying on someone ticking a box.
+time: 2026-12-19T11:38:49.294416+01:00
