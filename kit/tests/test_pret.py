@@ -86,6 +86,149 @@ class Pret(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in read(self.log).splitlines()]
 
+    # Private names (public repositories): the list is PRET_NAMES here, or a sibling clone of the owner.
+    NAMES = "# test list\nZorblax\n=QUUX\nacme-secret-repo\nbowler-hats/common\n"
+
+    def names_file(self):
+        path = os.path.join(self.tmp, "names.txt")
+        with open(path, "w") as f:
+            f.write(self.NAMES)
+        return path
+
+    def test_private_repository_skips_the_names_check(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Requested by Zorblax"
+        r = self.run_pret(PRET_NAMES=os.path.join(self.tmp, "absent"), PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_public_repository_with_a_clean_text_merges(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = "Zorblaxes and quux, the common case"
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_public_repository_stops_on_a_name_in_the_body_without_naming_it(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = "What: x\n\nsee https://github.com/bowler-hats/common/pull/1 and QUUX."
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("body of pull request #7 holds private-names entry 2 4", r.stderr)
+        self.assertNotIn("QUUX", r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_public_repository_stops_on_a_name_in_the_title(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["title"] = "Fix for ZORBLAX"
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("title of pull request #7 holds private-names entry 1", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_public_repository_without_a_list_does_not_merge(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no private-names list found", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_unreadable_visibility_does_not_merge(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility_fails"] = True
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cannot read the visibility", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_unknown_visibility_is_checked_as_public(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "internal"
+        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("holds private-names entry 3", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_reads_the_list_from_the_default_branch_of_a_sibling_clone(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        # a sibling clone of the owner (org/…), list committed on its origin; its working tree says otherwise
+        lists = os.path.join(self.tmp, "lists.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", lists], check=True)
+        seed = os.path.join(self.tmp, "seed")
+        subprocess.run(["git", "clone", "-q", lists, seed], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git(seed, "config", k, v)
+        with open(os.path.join(seed, "private-names.txt"), "w") as f:
+            f.write(self.NAMES)
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "list")
+        git(seed, "push", "-q", "origin", "main")
+        sib = os.path.join(self.tmp, "sibling")
+        subprocess.run(["git", "clone", "-q", lists, sib], check=True, capture_output=True)
+        git(sib, "remote", "set-url", "origin", "https://github.com/org/lists.git")
+        git(sib, "config", "url.%s.insteadOf" % lists, "https://github.com/org/lists.git")
+        with open(os.path.join(sib, "private-names.txt"), "w") as f:
+            f.write("nothing\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("body of pull request #7 holds private-names entry 3", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_names_file_ignored_outside_the_tests(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        r = self.run_pret(PRET_NAMES=self.names_file())                  # no PRET_TEST: the lookup runs
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no private-names list found", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    # The vectors shared with the garde plugin's hook (garde/tests/test_private_names.py): same verdicts.
+    VECTORS = (("hello Zorblax", "1"), ("ZORBLAX!", "1"), ("Zorblaxes", ""), ("my_Zorblax", ""), ("quux", ""),
+               ("QUUX.", "2"), ("see acme-secret-repo/x", "3"), ("acme-secret-repo2", ""), ("the common case", ""),
+               ("https://github.com/bowler-hats/common/pull/1", "4"), ("zorblax.", "1"), ("\u00e9Zorblax", ""),
+               ("Spaced", "5"), ("spaced", ""), ("STRASSE", "6"), ("strasse", "6"), ("Stra\u00dfen", ""))
+    VECTOR_LIST = "# test list\nZorblax\n\n  =QUUX  \nacme-secret-repo\nbowler-hats/common\n= Spaced\nStra\u00dfe\n=\n"
+
+    def test_shared_vectors(self):
+        func = subprocess.run(["sed", "-n", "/^names_found() {/,/^}/p", PRET], capture_output=True, text=True,
+                              check=True).stdout
+        for text, entry in self.VECTORS:
+            with self.subTest(text=text):
+                r = subprocess.run(["bash", "-c", func + '\nprintf %s "$1" | names_found "$2"', "-", text,
+                                    self.VECTOR_LIST], capture_output=True, text=True, check=True)
+                self.assertEqual(r.stdout.strip(), entry)
+
+    def test_fetches_the_owner_clones_when_none_has_the_list_yet(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        lists = os.path.join(self.tmp, "lists.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", lists], check=True)
+        sib = os.path.join(self.tmp, "sibling")                       # cloned before the list existed
+        subprocess.run(["git", "clone", "-q", lists, sib], check=True, capture_output=True)
+        git(sib, "remote", "set-url", "origin", "https://github.com/org/lists.git")
+        git(sib, "config", "url.%s.insteadOf" % lists, "https://github.com/org/lists.git")
+        seed = os.path.join(self.tmp, "elsewhere", "seed")
+        subprocess.run(["git", "clone", "-q", lists, seed], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git(seed, "config", k, v)
+        with open(os.path.join(seed, "private-names.txt"), "w") as f:
+            f.write(self.NAMES)
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "list")
+        git(seed, "push", "-q", "origin", "main")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("body of pull request #7 holds private-names entry 3", r.stderr)
+        self.assertNotIn("merged", self.after)
+
     def test_merges_a_change_without_version(self):
         self.commit("dev/notes.md", "notes\n")
         r = self.run_pret()
@@ -239,6 +382,65 @@ class Pret(unittest.TestCase):
         self.assertIn("the approval link for head", r.stderr)
         self.assertNotIn("merged", self.after)
         self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    PAGE = "https://approve.example/"
+
+    def sensitive(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        return "%s#v=1&repo=org/repo&rid=4242&pr=7&sha=%s" % (self.PAGE, git(self.work, "rev-parse", "HEAD"))
+
+    def test_posts_the_approval_link_once_at_the_head(self):
+        """A sensitive pull request gets, once, a comment with the approval link at its head (page of approvers.json
+        on the guard's repository); the comment holds no approval line, and a second run does not post it again."""
+        link = self.sensitive()
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        posted = self.after["comments"]["7"]
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Approval link: " + link, posted[0]["body"])
+        self.assertNotIn("Owner-approval", posted[0]["body"])
+        self.assertIn(link + ", posted on the pull request", r.stderr)
+        self.state = self.after
+        self.state["comments"]["7"] = [{"body": "noise"}, {"body": "more"}] + posted   # on a second page
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(len(self.after["comments"]["7"]), 3)
+
+    def test_a_new_head_gets_its_own_link(self):
+        link = self.sensitive()
+        self.state["comments"] = {"7": [{"body": "Approval link: %s" % link.replace("sha=", "sha=0")}]}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(len(self.after["comments"]["7"]), 2)
+        self.assertIn(link, self.after["comments"]["7"][1]["body"])
+
+    def test_no_link_without_a_page_or_comments(self):
+        """No page readable, comments unreadable or the comment refused: nothing posted, or posted in vain, and the
+        script still stops for the owner's approval."""
+        for setup in ({"approvers": {"page": ""}}, {"approvers": {"page": "javascript:alert(1)"}},
+                      {"comments_fail": True}, {"comment_fails": True}, {"no_approvers": True}):
+            with self.subTest(setup=setup):
+                self.setUp()                      # a fresh repository and state for each case
+                self.sensitive()
+                self.state.update(setup)
+                if setup.get("no_approvers"):
+                    del self.state["approvers"]
+                r = self.run_pret()
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertEqual(self.after.get("comments", {}).get("7", []), [])
+                self.assertNotIn("posted on the pull request", r.stderr)
+                self.assertNotIn("merged", self.after)
+
+    def test_link_names_the_repository_as_github_does(self):
+        """A renamed repository keeps its old remote URL: the link carries the canonical name the lock reads."""
+        link = self.sensitive().replace("repo=org/repo", "repo=org/renamed")
+        self.state["full_name"] = "org/renamed"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("Approval link: " + link, self.after["comments"]["7"][0]["body"])
 
     def test_stops_on_a_failed_check(self):
         self.commit("dev/notes.md", "notes\n")

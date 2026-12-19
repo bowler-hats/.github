@@ -17,3 +17,10 @@ textarea { width: 100%; box-sizing: border-box; font: 13px/1.4 ui-monospace, mon
 a { color: inherit; }
 #sha { font-size: .8em; word-break: break-all; }
 #fingerprint { font: 1.3em ui-monospace, monospace; }
+#items { list-style: none; padding: 0; }
+#items li { background: #fff; border-radius: .6rem; padding: .8rem 1rem; margin: .8rem 0; }
+#items .item { margin: 0; word-break: break-word; }
+a.button { display: block; text-align: center; text-decoration: none; padding: .8rem 1.2rem; border-radius: .6rem; background: #1f4fbf; color: #fff; margin-top: .5rem; }
+@media (prefers-color-scheme: dark) {
+  #items li { background: #14214a; }
+}

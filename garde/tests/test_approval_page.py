@@ -45,6 +45,24 @@ class ApprovalPage(unittest.TestCase):
         self.assertIsNone(approval.verify(m.group(2), keys, 42, "Example/Example", 12, "a" * 40))
         self.assertIn("another repository", approval.verify(m.group(2), keys, 42, "Example/Example", 13, "a" * 40))
 
+    def test_list_of_waiting_pull_requests(self):
+        """Opened without a fragment, the page lists the pull requests whose lock failed on their head, titles as
+        text, says when GitHub's anonymous limit is reached, and its Sign link opens the signing step at that head;
+        the line signed there is the one the lock accepts, and Copy copies it whole."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "result.json")
+            r = subprocess.run(["node", os.path.join(HERE, "approve_list_e2e.js"),
+                                os.path.join(ROOT, "garde", "approve"), out], capture_output=True, text=True,
+                               timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("FAIL", r.stdout)
+            with open(out, encoding="utf-8") as f:
+                result = json.load(f)
+        m = approval.LINE.match(result["line"])
+        self.assertTrue(m, result["line"])
+        self.assertIsNone(approval.verify(m.group(2), [result["entry"]], 1483780929, "bowler-hats/.github", 33,
+                                          "1" * 40))
+
 
 if __name__ == "__main__":
     unittest.main()

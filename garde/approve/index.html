@@ -11,12 +11,19 @@
 <body>
 <main>
   <h1>Owner approval</h1>
+  <section id="list" hidden>
+    <p>Pull requests of the organization that wait for your signature: the guard's lock failed on their current head.</p>
+    <p class="note">Read from GitHub without an account: public repositories only. A private repository's pull request is signed through the approval link posted on it.</p>
+    <p id="status" class="note"></p>
+    <ul id="items"></ul>
+  </section>
   <section id="sign" hidden>
     <p>You approve the merge of</p>
     <p class="what"><span id="repo"></span><br><a id="pull" rel="noreferrer">pull request <strong id="pr"></strong></a><br>at commit <a id="commit" rel="noreferrer"><code id="sha"></code></a></p>
     <p id="title" class="note"></p>
     <p id="warn" class="warn" hidden></p>
     <p class="note">Check the number against the one you asked to merge. Your passkey signs these three values only.</p>
+    <p class="note"><a href="./" id="back">All pull requests waiting for a signature</a></p>
     <button id="go" type="button">Sign with my passkey</button>
   </section>
   <section id="register" hidden>
