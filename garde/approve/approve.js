@@ -1,6 +1,7 @@
-// Owner approval page of the guard (garde/approval.py checks what it produces). Two modes, read from the fragment:
+// Owner approval page of the guard (garde/approval.py checks what it produces). Three modes, read from the fragment:
 //   #v=1&repo=<owner/name>&rid=<repository id>&pr=<number>&sha=<40 hex>  signs that pull request at that commit
 //   #register                                                          creates the passkey, shows its public part
+//   no fragment                       lists the organization's pull requests waiting for a signature (public ones only)
 // The passkey signs SHA-256("garde-approval/v1\n<rid>\n<repo, lowercase>\n<pr>\n<sha>"); nothing is sent anywhere,
 // the result is copied by hand. No third-party code: the page's Content-Security-Policy allows its own files only.
 "use strict";
@@ -151,6 +152,104 @@ $("copy").onclick = async () => {
   }
 };
 
+// The list: the open pull requests of the organization whose guard's lock (check run `verrou`) failed on their current
+// head, read from GitHub's REST API without a token, so public repositories only, and nothing kept. Few calls (the
+// anonymous limit is 60 an hour per address): one search, one list of open pull requests per repository found, one
+// read of the lock's check runs per pull request. Every value from the API is shown as text, never as markup; a Sign
+// link is built only from values held to the same forms as a signing link.
+const ORG = "bowler-hats";
+const API = "https://api.github.com";
+const MAX = 15;                        // pull requests read at most, the most recently updated first
+
+class Limited extends Error {}
+
+async function get(path) {
+  const r = await fetch(API + path, { credentials: "omit", headers: { Accept: "application/vnd.github+json" } });
+  if (r.status === 429 || (r.status === 403 && r.headers.get("x-ratelimit-remaining") === "0")) {
+    const reset = Number(r.headers.get("x-ratelimit-reset"));
+    const at = reset ? new Date(reset * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    throw new Limited("GitHub's limit of anonymous requests is reached (60 an hour from this address)" +
+      (at ? `; it resets at ${at}.` : ".") + " Use the approval link posted on the pull request meanwhile.");
+  }
+  if (r.status === 403) throw new Limited("GitHub refused the anonymous read (403), perhaps its secondary rate limit: " +
+    "try again in a few minutes, or use the approval link posted on the pull request.");
+  if (!r.ok) throw new Error(`GitHub answered ${r.status} to ${path.split("?")[0]}`);
+  return r.json();
+}
+
+function signLink(repo, rid, pr, sha) {
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo) || !/^[1-9]\d*$/.test(String(rid)) ||
+      !/^[1-9]\d*$/.test(String(pr)) || !/^[0-9a-f]{40}$/.test(sha)) return null;
+  return "#" + new URLSearchParams({ v: "1", repo, rid: String(rid), pr: String(pr), sha }).toString();
+}
+
+function item(p) {
+  const li = document.createElement("li");
+  const name = document.createElement("p");
+  name.className = "item";
+  const strong = document.createElement("strong");
+  strong.textContent = `${p.repo} #${p.number}`;
+  name.append(strong, document.createElement("br"));
+  const title = document.createElement("span");
+  title.textContent = p.title;
+  name.append(title);
+  const sha = document.createElement("p");
+  sha.className = "note";
+  sha.textContent = `head ${p.sha.slice(0, 12)}`;
+  const a = document.createElement("a");
+  a.className = "button";
+  a.href = p.link;
+  a.textContent = `Sign ${p.repo} #${p.number}`;
+  li.append(name, sha, a);
+  return li;
+}
+
+async function waiting() {
+  // A Sign link only changes the fragment: start again from it, nothing of the list kept. Only in this mode: the
+  // signing and register modes behave as before.
+  window.addEventListener("hashchange", () => location.reload());
+  $("list").hidden = false;
+  const status = (t) => { $("status").textContent = t; };
+  status("Reading the organization's open pull requests…");
+  try {
+    const q = encodeURIComponent(`org:${ORG} is:pr is:open`);
+    const found = await get(`/search/issues?q=${q}&sort=updated&order=desc&per_page=${MAX}`);
+    const wanted = new Map();          // repository -> numbers of its open pull requests found by the search
+    for (const i of found.items || []) {
+      const m = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)$/.exec(i.repository_url || "");
+      if (!m || !m[1].toLowerCase().startsWith(ORG.toLowerCase() + "/")) continue;
+      if (!wanted.has(m[1])) wanted.set(m[1], new Set());
+      wanted.get(m[1]).add(i.number);
+    }
+    const pulls = [];
+    for (const [repo, numbers] of wanted) {
+      for (const p of await get(`/repos/${repo}/pulls?state=open&per_page=100`)) {
+        if (numbers.has(p.number)) pulls.push({ repo, number: p.number, title: String(p.title || ""),
+                                                 sha: String((p.head || {}).sha || ""),
+                                                 rid: ((p.base || {}).repo || {}).id });
+      }
+    }
+    const list = [];
+    for (const p of pulls) {
+      p.link = signLink(p.repo, p.rid, p.number, p.sha);
+      if (!p.link) continue;
+      const runs = await get(`/repos/${p.repo}/commits/${p.sha}/check-runs?check_name=verrou&per_page=20`);
+      const latest = (runs.check_runs || []).filter((r) => r.head_sha === p.sha)
+        .sort((x, y) => String(y.started_at).localeCompare(String(x.started_at)) || y.id - x.id)[0];
+      if (latest && latest.status === "completed" && latest.conclusion === "failure") list.push(p);
+    }
+    $("items").replaceChildren(...list.map(item));
+    const more = (found.total_count || 0) > MAX ?
+      ` Only the ${MAX} most recently updated of ${found.total_count} open pull requests were read.` : "";
+    status((list.length ? `${list.length} pull request(s) wait for your signature at their current head.`
+                        : `No pull request waits for your signature (${pulls.length} open, public, read).`) + more);
+  } catch (e) {
+    status("");
+    fail(e instanceof Limited ? e.message : "The list could not be read: " + e.message);
+  }
+}
+
 const fragment = location.hash.slice(1);
 if (fragment === "register") register();
+else if (fragment === "") waiting();
 else sign(new URLSearchParams(fragment));

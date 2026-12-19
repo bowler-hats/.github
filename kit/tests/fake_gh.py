@@ -2,6 +2,7 @@
 """A stand-in for `gh`, for the tests of tools/pret.sh: answers the REST calls the script makes from a JSON state
 file (FAKE_STATE), reads pushed heads from the bare origin (FAKE_ORIGIN), and logs every call (FAKE_LOG)."""
 
+import base64
 import datetime
 import json
 import os
@@ -77,7 +78,13 @@ if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if "--jq" in rest:  # only `--jq .visibility` is used
         print(vis)
         sys.exit(0)
-    out({"visibility": vis})
+    out({"visibility": vis, "id": state.get("repo_id", 4242)})
+if method == "GET" and path == "repos/bowler-hats/.github/contents/garde/approvers.json":
+    if "approvers" not in state:
+        sys.stderr.write("HTTP 404: Not Found\n")
+        sys.exit(1)
+    raw = base64.b64encode(json.dumps(state["approvers"]).encode()).decode()
+    out({"encoding": "base64", "content": "\n".join(raw[i:i + 60] for i in range(0, len(raw), 60)) + "\n"})
 m = re.fullmatch(r"repos/[^/]+/[^/]+/(.*)", path)
 route = m.group(1)
 
@@ -160,6 +167,19 @@ if method == "POST" and re.fullmatch(r"actions/jobs/\d+/rerun", route):
                                                            "after": state.get("rerun_after", 1)})
     save()
     out({})
+if method == "GET" and re.fullmatch(r"issues/\d+/comments\?.*", route):
+    if state.get("comments_fail"):
+        sys.exit(1)
+    comments = state.get("comments", {}).get(route.split("/")[1].split("?")[0], [])
+    for i in range(0, max(len(comments), 1), 2):  # --paginate: one JSON array per page (pages of two here)
+        print(json.dumps(comments[i:i + 2]))
+    sys.exit(0)
+if method == "POST" and re.fullmatch(r"issues/\d+/comments", route):
+    if state.get("comment_fails"):
+        sys.exit(1)
+    state.setdefault("comments", {}).setdefault(route.split("/")[1], []).append({"body": fields["body"]})
+    save()
+    out({"id": 1})
 if method == "PUT" and re.fullmatch(r"pulls/\d+/merge", route):
     n = route.split("/")[1]
     if state.get("merge_refusals", 0) > 0:

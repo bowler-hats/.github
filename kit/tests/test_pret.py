@@ -383,6 +383,56 @@ class Pret(unittest.TestCase):
         self.assertNotIn("merged", self.after)
         self.assertTrue(self.after["pulls"]["7"]["draft"])
 
+    PAGE = "https://approve.example/"
+
+    def sensitive(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        return "%s#v=1&repo=org/repo&rid=4242&pr=7&sha=%s" % (self.PAGE, git(self.work, "rev-parse", "HEAD"))
+
+    def test_posts_the_approval_link_once_at_the_head(self):
+        """A sensitive pull request gets, once, a comment with the approval link at its head (page of approvers.json
+        on the guard's repository); the comment holds no approval line, and a second run does not post it again."""
+        link = self.sensitive()
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        posted = self.after["comments"]["7"]
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Approval link: " + link, posted[0]["body"])
+        self.assertNotIn("Owner-approval", posted[0]["body"])
+        self.assertIn(link + ", posted on the pull request", r.stderr)
+        self.state = self.after
+        self.state["comments"]["7"] = [{"body": "noise"}, {"body": "more"}] + posted   # on a second page
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(len(self.after["comments"]["7"]), 3)
+
+    def test_a_new_head_gets_its_own_link(self):
+        link = self.sensitive()
+        self.state["comments"] = {"7": [{"body": "Approval link: %s" % link.replace("sha=", "sha=0")}]}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(len(self.after["comments"]["7"]), 2)
+        self.assertIn(link, self.after["comments"]["7"][1]["body"])
+
+    def test_no_link_without_a_page_or_comments(self):
+        """No page readable, comments unreadable or the comment refused: nothing posted, or posted in vain, and the
+        script still stops for the owner's approval."""
+        for setup in ({"approvers": {"page": ""}}, {"approvers": {"page": "javascript:alert(1)"}},
+                      {"comments_fail": True}, {"comment_fails": True}, {"no_approvers": True}):
+            with self.subTest(setup=setup):
+                self.setUp()                      # a fresh repository and state for each case
+                self.sensitive()
+                self.state.update(setup)
+                if setup.get("no_approvers"):
+                    del self.state["approvers"]
+                r = self.run_pret()
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertEqual(self.after.get("comments", {}).get("7", []), [])
+                self.assertNotIn("merged", self.after)
+
     def test_stops_on_a_failed_check(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["check_runs"][0]["conclusion"] = "failure"

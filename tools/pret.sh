@@ -18,9 +18,11 @@
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
-# A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
-# link of the pull request at its head; post the signed line the owner sends back, unchanged (there is no typed
-# fallback), rerun `verrou` once the guard's run is finished, and run this script again (the head stays the same).
+# A sensitive pull request stops at step 6 on `verrou` (exit 3), after posting on it, once, a comment with the approval
+# link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
+# approval line in it; not posted again when a comment already holds that exact link): show the owner the guard's
+# summary and that link; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun
+# `verrou` once the guard's run is finished, and run this script again (the head stays the same).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -28,6 +30,7 @@
 #   PRET_REQUIRED  check runs that must be present and passed ("check garde juge verrou")
 #   PRET_WAIT      seconds between two polls (30)      PRET_TIMEOUT  seconds before giving up on a wait (3600)
 #   PRET_REPO      owner/name, when the remote URL does not tell it
+#   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
 # Private names: in a public repository, the title and the body are read just before the merge and compared with
@@ -43,7 +46,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE CHANGIE"
+settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE PRET_GARDE CHANGIE"
 for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"; fi; done
 # shellcheck source=/dev/null
 if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
@@ -53,6 +56,7 @@ PRET_REQUIRED=${PRET_REQUIRED-check garde juge verrou}
 PRET_WAIT=${PRET_WAIT:-30}
 PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
 PRET_SETTLE=${PRET_SETTLE:-5}
+PRET_GARDE=${PRET_GARDE:-bowler-hats/.github}
 if [ -z "${CHANGIE:-}" ]; then
   if [ -x "$here/changie.sh" ]; then CHANGIE=$here/changie.sh; else CHANGIE=changie; fi
 fi
@@ -289,6 +293,28 @@ push_ready() {
 
 runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
 
+# The approval link of the pull request at its head, from the `page` the guard reads (garde/approvers.json on the
+# default branch of PRET_GARDE), posted once on the pull request so that the owner finds it there; the comment holds
+# no approval line. Sets `link` (empty when the page or the repository id cannot be read); never stops the script.
+link=""
+approval_link() {
+  local page rid seen
+  page=$(api "repos/$PRET_GARDE/contents/garde/approvers.json" |
+         jq -r '.content | gsub("\\s"; "") | @base64d | fromjson | .page // ""' 2>/dev/null) || page=""
+  [[ $page =~ ^https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*$ ]] || { say "no approval page readable in $PRET_GARDE"; return 0; }
+  rid=$(api "repos/$repo" | jq -r '.id // empty' 2>/dev/null) || rid=""
+  [[ $rid =~ ^[1-9][0-9]*$ ]] || { say "cannot read the id of $repo"; return 0; }
+  link="$page#v=1&repo=$repo&rid=$rid&pr=$n&sha=$head"
+  seen=$(api "repos/$repo/issues/$n/comments?per_page=100" --paginate |
+         jq -s --arg l "$link" '[.[][] | select((.body // "") | contains($l))] | length' 2>/dev/null) || seen=""
+  if [ "$seen" = 0 ]; then
+    api -X POST "repos/$repo/issues/$n/comments" -f body="The guard's lock waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null ||
+      say "could not post the approval link on pull request #$n"
+  elif [ -z "$seen" ]; then
+    say "cannot read the comments of pull request #$n: approval link not posted"
+  fi
+}
+
 # 5. The judge waits for a ready pull request and does not start again by itself: a judge of this head that started
 # before this run marked it ready, and did not pass, runs again once its workflow run is over.
 stale=""
@@ -370,7 +396,8 @@ wait_checks() {
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       if [ "$failed" = verrou ]; then
-        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
+        approval_link
+        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head${link:+ ($link, posted on the pull request)}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi
