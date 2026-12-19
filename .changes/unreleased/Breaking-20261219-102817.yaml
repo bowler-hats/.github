@@ -1,3 +1,0 @@
-kind: Breaking
-body: 'The guard''s lock no longer counts an approval line the owner types on GitHub: the list of approver accounts in approvers.json is now empty, so only a line signed with the owner''s passkey on the approval page releases a sensitive pull request, and the lock''s summary gives that page''s link at the head. A repository that relied on typed approvals must use the approval page; a local session using the owner''s own gh sign-in could otherwise approve in the owner''s name.'
-time: 2026-12-19T10:28:17.500802476Z
