@@ -296,20 +296,25 @@ runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
 # The approval link of the pull request at its head, from the `page` the guard reads (garde/approvers.json on the
 # default branch of PRET_GARDE), posted once on the pull request so that the owner finds it there; the comment holds
 # no approval line. Sets `link` (empty when the page or the repository id cannot be read); never stops the script.
-link=""
+link="" posted=""
 approval_link() {
-  local page rid seen
+  local page rid seen full
+  posted=""
   page=$(api "repos/$PRET_GARDE/contents/garde/approvers.json" |
          jq -r '.content | gsub("\\s"; "") | @base64d | fromjson | .page // ""' 2>/dev/null) || page=""
   [[ $page =~ ^https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*$ ]] || { say "no approval page readable in $PRET_GARDE"; return 0; }
-  rid=$(api "repos/$repo" | jq -r '.id // empty' 2>/dev/null) || rid=""
-  [[ $rid =~ ^[1-9][0-9]*$ ]] || { say "cannot read the id of $repo"; return 0; }
-  link="$page#v=1&repo=$repo&rid=$rid&pr=$n&sha=$head"
+  # the canonical name and id, as the lock reads them from the event (a renamed repository keeps its old remote URL)
+  read -r full rid < <(api "repos/$repo" | jq -r '"\(.full_name // "") \(.id // "")"' 2>/dev/null) || { full=""; rid=""; }
+  [[ $rid =~ ^[1-9][0-9]*$ ]] && [[ $full =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { say "cannot read the name and id of $repo"; return 0; }
+  link="$page#v=1&repo=$full&rid=$rid&pr=$n&sha=$head"
   seen=$(api "repos/$repo/issues/$n/comments?per_page=100" --paginate |
          jq -s --arg l "$link" '[.[][] | select((.body // "") | contains($l))] | length' 2>/dev/null) || seen=""
   if [ "$seen" = 0 ]; then
-    api -X POST "repos/$repo/issues/$n/comments" -f body="The guard's lock waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null ||
-      say "could not post the approval link on pull request #$n"
+    if api -X POST "repos/$repo/issues/$n/comments" -f body="The guard's lock waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null; then
+      posted=1
+    else say "could not post the approval link on pull request #$n"; fi
+  elif [ "${seen:-0}" -gt 0 ] 2>/dev/null; then
+    posted=1
   elif [ -z "$seen" ]; then
     say "cannot read the comments of pull request #$n: approval link not posted"
   fi
@@ -397,7 +402,7 @@ wait_checks() {
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       if [ "$failed" = verrou ]; then
         approval_link
-        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head${link:+ ($link, posted on the pull request)}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
+        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi

@@ -78,7 +78,7 @@ if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if "--jq" in rest:  # only `--jq .visibility` is used
         print(vis)
         sys.exit(0)
-    out({"visibility": vis, "id": state.get("repo_id", 4242)})
+    out({"visibility": vis, "id": state.get("repo_id", 4242), "full_name": state.get("full_name", path[len("repos/"):])})
 if method == "GET" and path == "repos/bowler-hats/.github/contents/garde/approvers.json":
     if "approvers" not in state:
         sys.stderr.write("HTTP 404: Not Found\n")

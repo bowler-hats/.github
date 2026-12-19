@@ -431,7 +431,16 @@ class Pret(unittest.TestCase):
                 r = self.run_pret()
                 self.assertEqual(r.returncode, 3, r.stderr)
                 self.assertEqual(self.after.get("comments", {}).get("7", []), [])
+                self.assertNotIn("posted on the pull request", r.stderr)
                 self.assertNotIn("merged", self.after)
+
+    def test_link_names_the_repository_as_github_does(self):
+        """A renamed repository keeps its old remote URL: the link carries the canonical name the lock reads."""
+        link = self.sensitive().replace("repo=org/repo", "repo=org/renamed")
+        self.state["full_name"] = "org/renamed"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("Approval link: " + link, self.after["comments"]["7"][0]["body"])
 
     def test_stops_on_a_failed_check(self):
         self.commit("dev/notes.md", "notes\n")
