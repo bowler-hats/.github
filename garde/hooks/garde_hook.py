@@ -18,7 +18,7 @@ stdin (JSON):
    cannot read but that names a push (an unbalanced quote, an interpreter) has the current branch analysed: on the
    line typed, any word of the line; inside a script (the text of `bash -c`, `eval` and the like included), the
    words of that command and the lines of the script that bind the variables it names, not a word elsewhere in the
-   script. A shell given -n (noexec) reads its script and runs nothing. The
+   script. A shell given -n (noexec), neither interactive (-i) nor reading standard input (-s), runs nothing. The
    repository is the one the push goes to: every push URL of the remote it names (or of every remote when that
    cannot be told), with the configuration given on the line. No tools: gitleaks, actionlint, zizmor and G10 run in
    the required guard on the pull request.
@@ -428,7 +428,7 @@ def unwrap(words):
     while words:
         name, args = os.path.basename(words[0]), words[1:]
         if name in SHELLS:
-            i, has_c, has_s, noexec = 0, False, False, False
+            i, has_c, has_s, interactive, noexec = 0, False, False, False, False
             while i < len(args) and args[i][:1] in "-+" and args[i] not in ("-", "--"):
                 a = args[i]
                 if a in ("--rcfile", "--init-file"):
@@ -442,6 +442,8 @@ def unwrap(words):
                     has_c = True
                 if "s" in letters:
                     has_s = True        # -s: the script comes on standard input, the words after are its arguments
+                if "i" in letters:
+                    interactive = True  # an interactive shell ignores -n
                 if "n" in letters:
                     noexec = on         # -n (noexec): the shell reads its script and runs nothing; +n turns it off
                 takes = letters.count("o") + letters.count("O")     # -o NAME, -euo NAME, -oe NAME: one word each
@@ -449,8 +451,8 @@ def unwrap(words):
                     noexec = on
                 i += 1 + takes
             i += 1 if i < len(args) and args[i] == "--" else 0
-            if noexec:
-                return "cmd", [], flags
+            if noexec and not interactive and not has_s:
+                return "cmd", [], flags     # -n reads the script and runs nothing (ignored when interactive)
             if has_c:
                 return "script", (args[i] if i < len(args) else ""), flags
             if has_s:

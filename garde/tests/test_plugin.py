@@ -425,7 +425,8 @@ class Push(Hook):
                         "bash -o pipefail -x %s/deploy.sh" % t, "bash %s/subst.sh" % t, "bash %s/loop.sh" % t,
                         "bash -n +n %s/push.sh" % t, "bash -n -o noexec +o noexec %s/push.sh" % t,
                         "bash %s/byvar.sh" % t, 'bash "$NOT_SET_ANYWHERE"; echo push', "bash %s/pipe.sh" % t,
-                        "bash -s x < %s/deploy.sh" % t):
+                        "bash -s x < %s/deploy.sh" % t, "bash -n -i %s/push.sh" % t, "bash -in %s/push.sh" % t,
+                        "bash -n -s < %s/deploy.sh" % t, "echo 'git push origin work' | bash -n -i"):
             with self.subTest(command=command):
                 self.assertIn("G7", self.call([], command, cwd=self.repo))
 
