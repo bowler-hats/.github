@@ -138,6 +138,36 @@ class Push(Hook):
         change(self.repo, {"README.md": "y\n"})
         self.assertIsNone(self.call([], "git push -u origin work"))
 
+    def test_analysis_timeout_refuses(self):
+        """GH-57: an analysis that runs out of time refuses the push with its reason, never lets it through."""
+        change(self.repo, {"README.md": "y\n"})
+        real = subprocess.run
+
+        def slow(cmd, *args, **kwargs):
+            if any(str(c).endswith("garde.py") for c in cmd):
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            return real(cmd, *args, **kwargs)
+
+        [p] = garde_hook.pushes("git push -u origin work", self.repo)
+        with mock.patch.object(garde_hook.subprocess, "run", slow):
+            why = garde_hook.guard_before_push(p)
+        self.assertIn("did not finish", why)
+        self.assertIn("never a pass", why)
+
+    def test_clone_check_timeout_refuses(self):
+        """A timeout while telling whether the folder is a clone refuses the push, never reads as "not a clone"."""
+        change(self.repo, {"README.md": "y\n"})
+        real = subprocess.run
+
+        def slow(cmd, *args, **kwargs):
+            if "--git-dir" in cmd:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            return real(cmd, *args, **kwargs)
+
+        [p] = garde_hook.pushes("git push -u origin work", self.repo)
+        with mock.patch.object(garde_hook.subprocess, "run", slow):
+            self.assertIn("is a clone", garde_hook.guard_before_push(p))
+
     def test_blocked_push(self):
         change(self.repo, {"renovate.json": '{"extends": ["config:recommended"], "minimumReleaseAge": "1 day"}\n'})
         why = self.call([], "git push -u origin work")
