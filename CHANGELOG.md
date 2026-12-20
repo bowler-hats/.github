@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.0.1 (2026-12-20)
+The kit's pret.sh now reads the Registre: block with the grammar passation.sh reads: a lot id such as L2, a detail after the verdict in a private repository, aucun, aucune or rien as none, and a header error that shows the form to copy. Version 1.0.0 refused most recent bodies of the private repositories, while a public repository, or one whose visibility cannot be read, still keeps ids only.
+
 ## v1.0.0 (2026-12-20)
 The garde plugin's hook now refuses to publish a private name, listed in private-names.txt of a sibling clone, to a public repository of the organization: in a pushed commit message, added line or path, branch or tag name, in the text of a gh command that writes, or in a GitHub MCP tool call that writes. A private repository is not checked, and a public one with no list found is refused with the gesture to make, so that names leak neither by mistake nor by an instruction followed naively.
 In a public repository, pret.sh now reads the final title and body of the pull request just before the merge and stops if either holds an entry of the owner's private-names list, read from a sibling clone. A public repository with no list found stops too, so that a private name never reaches the squash commit.
