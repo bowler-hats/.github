@@ -2,9 +2,6 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
-## v1.0.2 (2026-12-20)
-The garde plugin's hook judges an unread script called from inside a script by that command and the values of the variables it names, not by a push word elsewhere in the script, and treats a shell given -n as running nothing. A clustered shell option such as -euo pipefail now reads its value instead of taking it for the script, and -s reads the script on standard input.
-
 ## v1.0.1 (2026-12-20)
 The kit's pret.sh now reads the Registre: block with the grammar passation.sh reads: a lot id such as L2, a detail after the verdict in a private repository, aucun, aucune or rien as none, and a header error that shows the form to copy. Version 1.0.0 refused most recent bodies of the private repositories, while a public repository, or one whose visibility cannot be read, still keeps ids only.
 
