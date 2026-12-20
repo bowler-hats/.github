@@ -15,7 +15,10 @@ stdin (JSON):
    moves the repository (`--git-dir`, `--work-tree`, `GIT_DIR=`, `submodule foreach`, `send-pack`), or that follows,
    on the same line, a change of the remotes or of git's configuration, nested commands, aliases and edits of a git
    config file included; `gh repo create --push`. A command the hook
-   cannot read but that names a push (an unbalanced quote, an interpreter) has the current branch analysed. The
+   cannot read but that names a push (an unbalanced quote, an interpreter) has the current branch analysed: on the
+   line typed, any word of the line; inside a script (the text of `bash -c`, `eval` and the like included), the
+   words of that command and the lines of the script that bind the variables it names, not a word elsewhere in the
+   script. A shell given -n (noexec) reads its script and runs nothing. The
    repository is the one the push goes to: every push URL of the remote it names (or of every remote when that
    cannot be told), with the configuration given on the line. No tools: gitleaks, actionlint, zizmor and G10 run in
    the required guard on the pull request.
@@ -425,17 +428,33 @@ def unwrap(words):
     while words:
         name, args = os.path.basename(words[0]), words[1:]
         if name in SHELLS:
-            i, has_c = 0, False
+            i, has_c, has_s, noexec = 0, False, False, False
             while i < len(args) and args[i][:1] in "-+" and args[i] not in ("-", "--"):
-                if args[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                a = args[i]
+                if a in ("--rcfile", "--init-file"):
                     i += 2
                     continue
-                if not args[i].startswith("--") and "c" in args[i][1:]:
+                if a.startswith("--"):
+                    i += 1
+                    continue
+                on, letters = a[0] == "-", a[1:]
+                if "c" in letters:
                     has_c = True
-                i += 1
+                if "s" in letters:
+                    has_s = True        # -s: the script comes on standard input, the words after are its arguments
+                if "n" in letters:
+                    noexec = on         # -n (noexec): the shell reads its script and runs nothing; +n turns it off
+                takes = letters.count("o") + letters.count("O")     # -o NAME, -euo NAME, -oe NAME: one word each
+                if "o" in letters and "noexec" in args[i + 1:i + 1 + takes]:
+                    noexec = on
+                i += 1 + takes
             i += 1 if i < len(args) and args[i] == "--" else 0
+            if noexec:
+                return "cmd", [], flags
             if has_c:
                 return "script", (args[i] if i < len(args) else ""), flags
+            if has_s:
+                return "stdin", None, flags
             return ("file", args[i], flags) if i < len(args) else ("stdin", None, flags)
         if name in ("source", "."):
             return ("file", args[0], flags) if args else ("cmd", [], flags)
@@ -866,7 +885,8 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             if name in ("source", ".", "eval") and not seg.apart and (text is None or MOVES_AFTER.search(text)):
                 sourced = True
             if text is None or depth >= 4:
-                if kind == "stdin" or names_push(line if text is None else text):
+                said = text if text is not None else line if depth == 0 else own_words(seg, line)
+                if kind == "stdin" or names_push(said):
                     found.append(Push(here, None, kind="unread"))       # a shell fed by a pipe: its push unseen
                 if pubs is not None and GH_PUBLISH.search(line if text is None else text):
                     pubs.append(Publish(here, None, seg, line, flags, unread=True))
@@ -948,6 +968,24 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             continue
         if names_push(seg.text()):
             found.append(Push(d, None, kind="unread"))
+
+
+def own_words(seg, script):
+    """An unread command inside a script, as the hook judges it: its words, and every line of the script that binds a
+    variable they name (`P=…`, `P+=…`, `P[i]=…`, `for P in …`, `read … P`), followed through the variables those
+    lines name in turn; not a word elsewhere in the script. A value read from a file or a sourced script is not
+    followed."""
+    text = seg.text()
+    names, seen, out = set(re.findall(r"\$\{?([A-Za-z_]\w*)", text)), set(), [text]
+    while names - seen:
+        n = re.escape(sorted(names - seen)[0])
+        seen.add(sorted(names - seen)[0])
+        binds = re.compile(r"(?m)^.*(?:(?<![\w$])%s(?:\[[^]]*\])?\+?=|\bfor\s+%s\s+in\b|\bread\b[^\n;|&]*\s%s\b).*$"
+                           % (n, n, n))
+        for m in binds.finditer(script):
+            out.append(m.group(0))
+            names |= set(re.findall(r"\$\{?([A-Za-z_]\w*)", m.group(0)))
+    return "\n".join(out)
 
 
 def track_gh_repo(env, words):
