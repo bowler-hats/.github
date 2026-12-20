@@ -1,3 +1,0 @@
-kind: Feature
-body: The approval page, opened without a fragment, now lists the organization's pull requests that wait for the owner's signature at their current head, read from GitHub without a token (public repositories only), with a Sign button for each. When it stops on a sensitive pull request, pret.sh posts the approval link of its head on it once, so the owner no longer depends on links pasted in a conversation.
-time: 2026-12-19T11:00:53.406609356Z
