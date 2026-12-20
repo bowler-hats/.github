@@ -1,5 +1,5 @@
 {
-  "_comment": "Who approves a sensitive pull request (garde/approval.py). `passkeys`: the owner's passkeys, whose signature on the approval page (`page`) releases the lock whoever posts the line. `logins`: the accounts whose own comment, typed on GitHub (not through an app, never edited) and by an organization owner or member, also does. Read from main only; a change of this file is sensitive.",
+  "_comment": "Who approves a sensitive pull request (garde/approval.py). `passkeys`: the owner's passkeys, whose signature on the approval page (`page`) releases the lock whoever posts the line. `logins`: the accounts whose own comment, typed on GitHub (not through an app, never edited) and by an organization owner or member, also does; empty since GH-53, so the signature is the only approval (a session on the owner's computer could post the line with the owner's own sign-in). Read from main only; a change of this file is sensitive.",
   "page": "https://garde-approve.pages.dev/",
   "passkeys": [
     {
@@ -10,7 +10,5 @@
       "rp_id": "garde-approve.pages.dev"
     }
   ],
-  "logins": [
-    "actarus314"
-  ]
+  "logins": []
 }

@@ -11,16 +11,18 @@
 #   4. pushes (only when the head changed) and marks the pull request ready;
 #   5. when this run marked it ready: reruns the guard's judge that did not pass while it was a draft;
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
-#      it through the API at that exact head, the pull request's body as commit message. A failed check, or the
+#      it through the API at that exact head, the pull request's body as commit message. In a public repository, the
+#      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
 #      guard's `verrou` waiting for the owner, turns the pull request back into a draft, so that it does not hold the
 #      queue.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
-# A sensitive pull request stops at step 6 on `verrou` (exit 3): show the owner the guard's summary and the approval
-# link of the pull request at its head; post the signed line the owner sends back, unchanged (or let the owner comment
-# `Owner-approval: <head sha>` on GitHub), rerun `verrou` once the guard's run is finished, and run this script again
-# (the head stays the same).
+# A sensitive pull request stops at step 6 on `verrou` (exit 3), after posting on it, once, a comment with the approval
+# link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
+# approval line in it; not posted again when a comment already holds that exact link): show the owner the guard's
+# summary and that link; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun
+# `verrou` once the guard's run is finished, and run this script again (the head stays the same).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -28,14 +30,23 @@
 #   PRET_REQUIRED  check runs that must be present and passed ("check garde juge verrou")
 #   PRET_WAIT      seconds between two polls (30)      PRET_TIMEOUT  seconds before giving up on a wait (3600)
 #   PRET_REPO      owner/name, when the remote URL does not tell it
+#   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
-# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
+# Private names: in a public repository, the title and the body are read just before the merge and compared with
+# private-names.txt, read from the default branch of every clone of the owner's repository that tracks it, next to
+# this one: the clones whose last fetch has the file are fetched first; when none has it, every other clone of the
+# owner is fetched, then looked at again. Entries are numbered from 1 across the lists, folders in name order (byte
+# order), as the garde plugin's hook numbers them. A plain entry ignores case (Unicode folding: `ß` matches `ss`), an
+# entry starting with `=` keeps it (spaces after `=` dropped), always as a whole word; `#` starts a comment. A match,
+# or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
+# PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
+# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE CHANGIE"
+settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE PRET_GARDE CHANGIE"
 for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"; fi; done
 # shellcheck source=/dev/null
 if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
@@ -45,6 +56,7 @@ PRET_REQUIRED=${PRET_REQUIRED-check garde juge verrou}
 PRET_WAIT=${PRET_WAIT:-30}
 PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
 PRET_SETTLE=${PRET_SETTLE:-5}
+PRET_GARDE=${PRET_GARDE:-bowler-hats/.github}
 if [ -z "${CHANGIE:-}" ]; then
   if [ -x "$here/changie.sh" ]; then CHANGIE=$here/changie.sh; else CHANGIE=changie; fi
 fi
@@ -146,6 +158,62 @@ to_draft() {
 }
 stop() { to_draft; die "$1" "$2"; }
 
+# Private names (public repositories only): the entries of private-names.txt, one per line, from every clone next to
+# this one whose origin is a repository of the owner and whose default branch tracks the file, fetched first.
+names_fetch() {
+  local t
+  if command -v timeout >/dev/null; then t=(timeout 20); else t=(); fi
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes} ${t[@]+"${t[@]}"} \
+    git -C "$1" fetch --quiet origin 2>/dev/null
+}
+names_ref() { git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main; }
+names_list() {
+  if [ -n "${PRET_NAMES:-}" ] && [ "${PRET_TEST:-}" = 1 ]; then cat "$PRET_NAMES"; return; fi
+  local top d url clones=() holders=() LC_ALL=C
+  top=$(git rev-parse --show-toplevel)
+  for d in "$top"/../*/; do
+    d=${d%/}
+    [ "$(cd "$d" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$d" && pwd -P)" ] || continue
+    url=$(git -C "$d" config --get remote.origin.url 2>/dev/null) || continue
+    [[ $url =~ [/:]$owner/[^/]+$ ]] || continue
+    clones+=("$d")
+    git -C "$d" cat-file -e "$(names_ref "$d"):private-names.txt" 2>/dev/null && holders+=("$d")
+  done
+  if [ ${#holders[@]} -gt 0 ]; then
+    for d in "${holders[@]}"; do names_fetch "$d" || say "could not fetch $d: reading what was last fetched"; done
+  else
+    for d in ${clones[@]+"${clones[@]}"}; do
+      names_fetch "$d" || true
+      git -C "$d" cat-file -e "$(names_ref "$d"):private-names.txt" 2>/dev/null && holders+=("$d")
+    done
+  fi
+  [ ${#holders[@]} -gt 0 ] || return 1
+  for d in "${holders[@]}"; do git -C "$d" cat-file blob "$(names_ref "$d"):private-names.txt" 2>/dev/null; echo; done
+}
+
+# Entry numbers found in a text (stdin) for the list given as $1: jq/Oniguruma, the same rules as the other readers
+# (no look-behind: Oniguruma refuses one that ignores case).
+names_found() {
+  jq -Rrs --arg list "$1" '. as $t
+    | [$list | split("\n")[] | gsub("^\\s+|\\s+$"; "") | select(. != "" and (startswith("#") | not))
+       | if startswith("=") then {t: (.[1:] | gsub("^\\s+"; "")), f: ""} else {t: ., f: "i"} end | select(.t != "")]
+    | to_entries
+    | map(select(.value as $e | ($e.t | gsub("(?<c>[.*+?^${}()|\\[\\]\\\\/-])"; "\\\(.c)")) as $x
+        | $t | test("(?:^|[^\\p{L}\\p{N}_])" + $x + "(?:$|[^\\p{L}\\p{N}_])"; $e.f)) | .key + 1)
+    | map(tostring) | join(" ")'
+}
+
+check_names() {
+  local vis list found
+  vis=$(api "repos/$repo" --jq .visibility) || stop "cannot read the visibility of $repo: not merged" 1
+  [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
+  list=$(names_list) || stop "public repository and no private-names list found next to this clone: clone the owner's repository that holds private-names.txt next to it, then run this script again" 1
+  found=$(printf '%s' "$1" | names_found "$list") || stop "cannot compare the title with the private-names list: not merged" 1
+  [ -z "$found" ] || stop "the title of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+  found=$(printf '%s' "$2" | names_found "$list") || stop "cannot compare the body with the private-names list: not merged" 1
+  [ -z "$found" ] || stop "the body of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+}
+
 # 1. One ready pull request written by a person at a time.
 wait_turn() {
   local until list others
@@ -224,6 +292,33 @@ push_ready() {
 }
 
 runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
+
+# The approval link of the pull request at its head, from the `page` the guard reads (garde/approvers.json on the
+# default branch of PRET_GARDE), posted once on the pull request so that the owner finds it there; the comment holds
+# no approval line. Sets `link` (empty when the page or the repository id cannot be read); never stops the script.
+link="" posted=""
+approval_link() {
+  local page rid seen full
+  posted=""
+  page=$(api "repos/$PRET_GARDE/contents/garde/approvers.json" |
+         jq -r '.content | gsub("\\s"; "") | @base64d | fromjson | .page // ""' 2>/dev/null) || page=""
+  [[ $page =~ ^https://[a-z0-9.-]+/[A-Za-z0-9._~/-]*$ ]] || { say "no approval page readable in $PRET_GARDE"; return 0; }
+  # the canonical name and id, as the lock reads them from the event (a renamed repository keeps its old remote URL)
+  read -r full rid < <(api "repos/$repo" | jq -r '"\(.full_name // "") \(.id // "")"' 2>/dev/null) || { full=""; rid=""; }
+  [[ $rid =~ ^[1-9][0-9]*$ ]] && [[ $full =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { say "cannot read the name and id of $repo"; return 0; }
+  link="$page#v=1&repo=$full&rid=$rid&pr=$n&sha=$head"
+  seen=$(api "repos/$repo/issues/$n/comments?per_page=100" --paginate |
+         jq -s --arg l "$link" '[.[][] | select((.body // "") | contains($l))] | length' 2>/dev/null) || seen=""
+  if [ "$seen" = 0 ]; then
+    if api -X POST "repos/$repo/issues/$n/comments" -f body="The guard's lock waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null; then
+      posted=1
+    else say "could not post the approval link on pull request #$n"; fi
+  elif [ "${seen:-0}" -gt 0 ] 2>/dev/null; then
+    posted=1
+  elif [ -z "$seen" ]; then
+    say "cannot read the comments of pull request #$n: approval link not posted"
+  fi
+}
 
 # 5. The judge waits for a ready pull request and does not start again by itself: a judge of this head that started
 # before this run marked it ready, and did not pass, runs again once its workflow run is over.
@@ -306,7 +401,8 @@ wait_checks() {
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       if [ "$failed" = verrou ]; then
-        stop "pull request #$n is sensitive: show the owner the guard's summary and, once the organization's approval page is set, the approval link for head $head; post the signed line the owner sends back, unchanged (or let the owner comment 'Owner-approval: $head' on GitHub), rerun the job verrou once the guard's run is finished, and run this script again" 3
+        approval_link
+        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi
@@ -327,6 +423,8 @@ for round in 1 2 3; do
   info=$(pr) || die "cannot read pull request #$n"
   body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
   closes=$(registre_ids "$body" "$need") || stop "pull request #$n: its body changed and its 'Registre:' block no longer reads" 1
+  title=$(jq -r .title <<<"$info")
+  check_names "$title" "$body"
   message=()
   if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi
   if out=$(api -X PUT "repos/$repo/pulls/$n/merge" -f merge_method=squash -f sha="$head" \

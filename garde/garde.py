@@ -9,7 +9,8 @@ Modes (first argument):
           federation); a draft waits (exit 1); an outage (network, 5xx, 429) fails only a sensitive change or a job
           that holds rights, any other failure fails.
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
-          by a passkey of garde/approvers.json, or a line the owner typed himself (garde/approval.py).
+          by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
+          account, empty since GH-53).
   analyse the level and its reasons as JSON, without network (tests, plugin before a push); with --tools, the tools too.
 
 The script reads the pull request as data (git objects of the target checkout) and never runs its code. Its own files
@@ -1990,7 +1991,8 @@ def judge(a, ev, target):
 
 def approvers(garde_dir):
     """Who may approve, read from `main` of this repository (anyone can comment a public one): the owner's passkeys
-    (`passkeys`) and the accounts whose own comment is the fallback (`logins`)."""
+    (`passkeys`), the approval page (`page`) and the accounts whose own comment is the fallback (`logins`, empty since
+    GH-53: the fallback is off)."""
     with open(os.path.join(garde_dir, APPROVERS), encoding="utf-8") as f:
         return json.load(f)
 
@@ -2010,15 +2012,22 @@ def lock(a, ev, garde_dir):
         if len(batch) < 100:
             break
         page += 1
-    found, how = approval.find(comments, approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    who = approvers(garde_dir)
+    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
         summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
-    lines = ["verrou: sensitive pull request without the owner's approval of head %s." % ev["head_sha"][:12],
-             "", "- signed: the session posts the line the approval page gives once the owner has signed it, "
-             "`Owner-approval: %s gA1...`;" % ev["head_sha"],
-             "- or the owner comments himself, on GitHub: `Owner-approval: %s`;" % ev["head_sha"],
-             "", "then rerun this job."]
+    url = approval.link(who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    lines = ["verrou: sensitive pull request without the owner's approval of head %s." % ev["head_sha"][:12], ""]
+    if url:
+        lines += ["- the owner signs it on the approval page, at this head: <%s>;" % url]
+    else:
+        lines += ["- the approval page is not set (`page` of %s): no signed approval can be made yet;" % APPROVERS]
+    lines += ["- the session posts the line the page gives, unchanged, alone in a comment: "
+              "`Owner-approval: %s gA1...`;" % ev["head_sha"]]
+    if approval.typed_fallback(who):
+        lines += ["- or an approver of `logins` comments himself, on GitHub: `Owner-approval: %s`;" % ev["head_sha"]]
+    lines += ["", "then rerun this job."]
     lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
     summary("\n".join(lines))
     print("::error title=garde verrou::sensitive pull request without the owner's approval of its head commit")

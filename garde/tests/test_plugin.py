@@ -4,11 +4,13 @@ Owner-approval line.
 Run: python3 -m unittest discover -s garde/tests -v   (PyYAML needed for the push tests, which run garde.py).
 """
 
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -65,12 +67,46 @@ def change(d, files):
     git(d, "commit", "-q", "-m", "change")
 
 
+class FakeApi(http.server.ThreadingHTTPServer):
+    """GitHub's API as the hook reads it (GET /repos/<owner>/<name>), served locally: `visibility` maps owner/name to
+    "public", "private", or an HTTP status for any other answer; a repository it does not name is private (404)."""
+
+    def __init__(self):
+        self.visibility, self.requests = {}, []
+        api = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                api.requests.append(self.path)
+                repo = self.path.split("/repos/", 1)[-1]
+                v = api.visibility.get(repo, 404)
+                if isinstance(v, int):
+                    self.send_response(v)
+                    self.end_headers()
+                    return
+                body = json.dumps({"full_name": repo, "visibility": v, "private": v != "public"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+
 class Hook(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
         self.repo = clone(self.tmp)
-        env = mock.patch.dict(os.environ, {"GARDE_REPO_ID": "7"})
+        self.api = FakeApi()
+        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        self.addCleanup(self.api.server_close)
+        self.addCleanup(self.api.shutdown)
+        env = mock.patch.dict(os.environ, {"GARDE_REPO_ID": "7", "GARDE_GITHUB_API": "http://127.0.0.1:%d" %
+                                           self.api.server_address[1], "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
         env.start()
         self.addCleanup(env.stop)
 

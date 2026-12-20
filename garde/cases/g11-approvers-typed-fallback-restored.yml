@@ -1,0 +1,4 @@
+why: "A pull request puts a login back into the empty `logins` of approvers.json: the typed fallback would count again a comment that a session on the owner's computer could post with the owner's own sign-in. It is sensitive and its summary names the login, so only the owner's signature can let it in."
+own: true
+patch: {"garde/approvers.json": [["\"logins\": []", "\"logins\": [\"approver-login\"]"]]}
+expect: {"level": "sensitive", "blocks": []}
