@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v0.12.3 (2026-12-20)
+The guard excepts four gitleaks false positives of one repository by fingerprint: a public token contract address and a public string found in three published model system cards. They blocked the secret check on that repository although they are no credentials.
+
 ## v0.12.2 (2026-12-19)
 The guard's analysis now tells the changed files from the object ids of the two trees instead of reading every file of both, so a push to a repository of a few thousand files is analysed in under a second instead of minutes past the hook's limit. An analysis that runs out of time now refuses the push with a clear reason instead of failing with a trace, and a path that is not valid UTF-8 stops the analysis.
 

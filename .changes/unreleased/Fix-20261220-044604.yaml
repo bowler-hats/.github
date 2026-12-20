@@ -1,3 +1,0 @@
-kind: Fix
-body: 'The guard excepts four gitleaks false positives of one repository by fingerprint: a public token contract address and a public string found in three published model system cards. They blocked the secret check on that repository although they are no credentials.'
-time: 2026-12-20T04:46:04.693551342Z
