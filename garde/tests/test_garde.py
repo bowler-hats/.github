@@ -438,6 +438,49 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+class ChangedPaths(unittest.TestCase):
+    """GH-57: the paths a change touches come from the trees' object ids, without reading every file (one `git show`
+    per file and per side took minutes on a repository of a few thousand files); content and mode both count."""
+
+    def test_changed_paths_from_object_ids(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = new_repo(tmp)
+        files = {"f%04d.txt" % i: "%d\n" % i for i in range(300)}
+        files.update({"same.sh": "echo\n", "gone.txt": "x\n", "edit.md": "a\n"})
+        write_tree(repo, files)
+        base = commit(repo, "base")
+        write_tree(repo, {"gone.txt": None, "edit.md": "b\n", "new.md": "n\n"})
+        os.chmod(os.path.join(repo, "same.sh"), 0o755)
+        head = commit(repo, "head")
+        real = garde.git
+        calls = []
+
+        def counting(r, *args):
+            calls.append(args[0])
+            return real(r, *args)
+
+        with mock.patch.object(garde, "git", counting):
+            b, h = garde.Tree(repo, base), garde.Tree(repo, head)
+            changed = garde.changed_paths(b, h)
+        self.assertEqual(changed, ["edit.md", "gone.txt", "new.md", "same.sh"])
+        self.assertEqual(calls, ["ls-tree", "ls-tree"])
+        self.assertEqual(h.read("edit.md"), "b\n")
+        self.assertIsNone(h.read("gone.txt"))
+
+    def test_path_not_utf8_stops(self):
+        """Two names that decode the same (bytes \\xfe and \\xff) must not become one entry and hide a change."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = new_repo(tmp)
+        for name in (b"h\xfe.sh", b"h\xff.sh"):
+            with open(os.path.join(repo.encode(), name), "w") as f:
+                f.write("echo\n")
+        head = commit(repo, "base")
+        with self.assertRaises(SystemExit):
+            garde.Tree(repo, head)
+
+
 class ConfigLiterals(unittest.TestCase):
     """GitHub's secret scanning reads this public repository: a key of gitleaks' allowlists is written with one letter
     in brackets (the same expression), so that it is not stored as a literal (GH-31)."""
