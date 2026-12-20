@@ -94,33 +94,45 @@ title=$(jq -r .title <<<"$info")
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }
 
-# The `Registre:` block of a body: the line "Registre:" alone, then one line per backlog id, "- <ID> : <verdict>", the
-# verdict close, ouverte or inchangée (in English: closed, opened or open, unchanged or updated), ids only: no detail,
-# since the body of a public pull request must not carry private notes. "Registre: none" says that no line changes, for
-# a pull request that delivers nothing. Prints the ids it closes; fails with the reason on a malformed block, on an id
-# named twice, or on a missing block (or "none") when $2 is "delivers".
+# The `Registre:` block of a body, one grammar with passation.sh: the line "Registre:" alone, then one
+# line per backlog line or lot, "- <ID> : <verdict>[ <detail>]": the id letters, digits, ".", "_" and "-" (a letter or digit first), the verdict close, ouverte
+# or inchangée (in English: closed, opened or open, unchanged or updated), an optional detail after a space ("— "
+# advised). In a public repository, no detail: the block stays public, ids only, without private prose (owner's decision
+# of 18/12/2026, closing lines from another repository). "Registre: none" (or aucun, aucune, rien; a final period
+# allowed) says that no line changes, for a pull request that delivers nothing. Prints the ids it closes; fails with the
+# reason on a malformed block, on an id named twice, or on a missing block (or "none") when $2 is "delivers".
 registre_ids() {
-  local body=$1 need=$2 line in=0 seen=0 ids="" named=""
+  local body=$1 need=$2 line in=0 seen=0 ids="" named="" id verdict detail vis=""
   while IFS= read -r line; do
+    line=${line%"${line##*[![:space:]]}"}
     if [ $in -eq 0 ]; then
       case "$line" in
         Registre:) in=1 ;;
-        "Registre: none")
-          [ "$need" = delivers ] && { say "a pull request that changes a delivered path closes or updates at least one backlog line: 'Registre: none' is for one that delivers nothing"; return 1; }
-          return 0 ;;
-        Registre:*) say "the line 'Registre:' must stand alone, one '- <ID> : <verdict>' line per id below it: '$line'"; return 1 ;;
+        Registre:*)
+          if [[ ${line#Registre:} =~ ^\ +(none|aucun|aucune|rien)\.?$ ]]; then
+            [ "$need" = delivers ] && { say "a pull request that changes a delivered path closes or updates at least one backlog line: '$line' is for one that delivers nothing"; return 1; }
+            return 0
+          fi
+          say "the line 'Registre:' must stand alone, with no text after it: '$line'. Copy this form: 'Registre:' alone on its line, then one line per id below it, such as '- AB-12 : closed' (closed, opened or unchanged); or 'Registre: none' alone when the pull request touches no backlog line"
+          return 1 ;;
       esac
       continue
     fi
-    case "$line" in "- "*) ;; *) break ;; esac
-    if ! [[ $line =~ ^-\ ([A-Z][A-Z0-9]{1,5}-[A-Z0-9-]*[0-9][A-Z0-9-]*)\ :\ (close|closed|ouverte|opened|open|inchangée|unchanged|updated)$ ]]; then
-      say "unreadable line of the 'Registre:' block: '$line' (expected '- <ID> : closed | opened | unchanged', ids only, no detail)"
+    case "$line" in "-" | "- "*) ;; *) break ;; esac
+    if ! [[ $line =~ ^-\ ([A-Za-z0-9][A-Za-z0-9._-]*)\ :\ (close|closed|ouverte|opened|open|inchangée|unchanged|updated)($|[[:space:]]+(.+))$ ]]; then
+      say "unreadable line of the 'Registre:' block: '$line' (expected '- <ID> : closed | opened | unchanged', a detail after a space allowed in a private repository)"
       return 1
     fi
-    case " $named " in *" ${BASH_REMATCH[1]} "*) say "${BASH_REMATCH[1]} is named twice in the 'Registre:' block"; return 1 ;; esac
-    named="$named ${BASH_REMATCH[1]}"
+    id=${BASH_REMATCH[1]} verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
+    [ -z "$detail" ] || [ -n "$vis" ] || vis=$(repo_visibility)
+    if [ -n "$detail" ] && [ "$vis" != private ]; then
+      say "public repository (or visibility unknown): the 'Registre:' block holds ids only, no detail after the verdict: '$line'"
+      return 1
+    fi
+    case " $named " in *" $id "*) say "$id is named twice in the 'Registre:' block"; return 1 ;; esac
+    named="$named $id"
     seen=$((seen + 1))
-    case "${BASH_REMATCH[2]}" in close | closed) ids="$ids ${BASH_REMATCH[1]}" ;; esac
+    case "$verdict" in close | closed) ids="$ids $id" ;; esac
   done <<<"$body"
   if [ $in -eq 1 ] && [ $seen -eq 0 ]; then say "the 'Registre:' block is empty"; return 1; fi
   if [ $in -eq 0 ] && [ "$need" = delivers ]; then
@@ -130,12 +142,20 @@ registre_ids() {
   printf '%s\n' "${ids# }"
 }
 
+# The repository's visibility, for a detail after a verdict; unreadable or empty: "unknown", checked as public (fail
+# closed).
+repo_visibility() {
+  local v
+  v=$(api "repos/$repo" --jq .visibility 2>/dev/null) || v=""
+  printf '%s\n' "${v:-unknown}"
+}
+
 # Ids that the body closes and that this repository's backlog does not hold: their lines live in another repository.
 elsewhere() {
   local id out="" top
   top=$(git rev-parse --show-toplevel)
   for id in $1; do
-    grep -qsE "^\| *$id *\|" "$top/dev/AVANCEMENT.md" "$top/dev/AVANCEMENT-clos.md" || out="$out $id"
+    grep -qsE "^\| *${id//./\\.} *\|" "$top/dev/AVANCEMENT.md" "$top/dev/AVANCEMENT-clos.md" || out="$out $id"
   done
   printf '%s\n' "${out# }"
 }
