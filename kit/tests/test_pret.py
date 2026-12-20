@@ -530,6 +530,8 @@ class Pret(unittest.TestCase):
         r = self.run_pret()
         self.assertEqual(r.returncode, 1)
         self.assertIn("must stand alone", r.stderr)
+        self.assertIn("Copy this form: 'Registre:' alone on its line", r.stderr)
+        self.assertIn("'- AB-12 : closed'", r.stderr)
         self.assertNotIn("merged", self.after)
 
     def test_refuses_an_unreadable_registre_line(self):
@@ -562,12 +564,83 @@ class Pret(unittest.TestCase):
         self.assertIn("kept in another repository's backlog: ZZ-9;", r.stderr)
         self.assertIn("passation.sh --fermer", r.stderr)
 
-    def test_refuses_a_detail_after_the_verdict(self):
+    def test_public_repository_refuses_a_detail_after_the_verdict(self):
         self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
         self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : closed \u2014 a private note\n"
         r = self.run_pret()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("ids only", r.stderr)
+        self.assertIn("public repository (or visibility unknown): the 'Registre:' block holds ids only", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_unknown_visibility_refuses_a_detail_as_public(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "internal"
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : close \u2014 remesur\u00e9 : 3 lignes\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("holds ids only", r.stderr)
+
+    def test_unreadable_visibility_refuses_a_detail_as_public(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility_fails"] = True
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : close (3 lines)\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("(or visibility unknown): the 'Registre:' block holds ids only", r.stderr)
+
+    def test_an_id_outside_letters_digits_dot_dash_stays_unreadable(self):
+        # The ids go into grep -E and an unquoted for loop after the merge: no pattern or glob character gets in.
+        self.commit("dev/notes.md", "notes\n")
+        for body in ("Registre:\n- GH-1* : closed\n", "Registre:\n- ZZ-9|.* : closed\n",
+                     "Registre:\n- GH-1 : closed\n-\n", "Registre:\n- GH-1 : closed\n- \n"):
+            with self.subTest(body=body):
+                self.state["pulls"]["7"]["body"] = body
+                r = self.run_pret()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("unreadable line", r.stderr)
+
+    def test_private_repository_reads_the_forms_found_in_real_bodies(self):
+        # Shapes taken from the squash commits of the organization's repositories (20/12/2026): a detail after an
+        # em dash or in parentheses, lot ids, French and English verdicts, trailing blanks.
+        self.commit("dev/AVANCEMENT.md", "| ID | Ligne | Statut |\n|---|---|---|\n| GH-2 | deux | ouvert |\n"
+                    "| GH-5 | cinq | fait |\n| L12 | lot | fait |\n")
+        self.state["pulls"]["7"]["body"] = (
+            "Constats: aucun\nRegistre:\n"
+            "- GH-2 : ouverte \u2014 reste : la mesure de la semaine\n"
+            "- GH-5 : close \u2014 remesur\u00e9 : 4 lignes, 0 \u00e9cart\n"
+            "- GH-6 : inchang\u00e9e (relue, dit encore vrai)\n"
+            "- L12 : close   \n"
+            "- GH-7 : opened\n- GH-8 : unchanged\n- GH-9 : open\n- GH-10 : updated\n"
+            "Savoir: aucune trouvaille\n")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+        self.assertNotIn("another repository", r.stderr)
+
+    def test_an_unknown_verdict_stays_unreadable(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre:\n- GH-1 : en cours\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unreadable line", r.stderr)
+
+    def test_french_words_for_none(self):
+        for word in ("aucun", "aucune", "rien", "none."):
+            with self.subTest(word=word):
+                self.setUp()
+                self.commit("dev/notes.md", "notes\n")
+                self.state["pulls"]["7"]["body"] = "Registre: %s\nSavoir: none.\n" % word
+                r = self.run_pret()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("merged", self.after)
+
+    def test_none_with_prose_stays_refused(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Registre: aucun changement.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("must stand alone", r.stderr)
 
     def test_refuses_an_id_named_twice(self):
         self.commit("dev/notes.md", "notes\n")
