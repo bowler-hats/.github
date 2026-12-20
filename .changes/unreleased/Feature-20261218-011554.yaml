@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The garde plugin''s hook now refuses to publish a private name, listed in private-names.txt of a sibling clone, to a public repository of the organization: in a pushed commit message, added line or path, branch or tag name, in the text of a gh command that writes, or in a GitHub MCP tool call that writes. A private repository is not checked, and a public one with no list found is refused with the gesture to make, so that names leak neither by mistake nor by an instruction followed naively.'
+time: 2026-12-18T01:15:54.134064405Z
