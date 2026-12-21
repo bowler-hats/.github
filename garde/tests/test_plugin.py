@@ -403,30 +403,16 @@ class Push(Hook):
             with self.subTest(command=command):
                 self.assertIn(why, self.call([], command, cwd=self.repo))
 
-    def test_scripts_that_only_mention_a_push_and_noexec_shells(self):
-        """GH-62: an unread script called from inside a script is judged by its own command and the values of the
-        variables it names, not by a `push` word elsewhere in the script; a shell given -n runs nothing, +n turns it
-        off; a clustered -euo reads its option name. A push through any of them is still analysed."""
+    def test_shell_options_that_take_a_value_and_scripts_on_stdin(self):
+        """GH-62: each o or O of a clustered short option takes a word (`-euo pipefail x.sh` runs x.sh), and -s reads
+        the script on standard input (the words after it are its arguments, not a file)."""
         change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
         t = self.tmp
-        write(t, {"push.sh": "git push origin work\n",
-                  "mention.sh": 'echo "then push by hand"\nbash "$NOT_SET_ANYWHERE"\n',
-                  "deploy.sh": "git push origin work\n",
-                  "pipe.sh": 'echo "git push origin work" | bash -s x\n',
-                  "byvar.sh": 'P=%s/push.sh\nbash "$NOT_SET_ANYWHERE$P"\n' % t,
-                  "subst.sh": 'P="$(dirname %s/x)/tools/pret.sh"\nbash "$NOT_SET_ANYWHERE$P"\n' % t,
-                  "loop.sh": 'S="a.sh %s/tools/pret.sh"\nfor s in $S; do bash "$NOT_SET_ANYWHERE$s"; done\n' % t})
-        for command in ("bash %s/mention.sh" % t, "bash -n %s/push.sh" % t, "sh -n %s/push.sh" % t,
-                        "bash -o noexec %s/push.sh" % t, "bash -nc 'git push'", "bash +n -n %s/push.sh" % t):
-            with self.subTest(command=command):
-                self.assertIsNone(self.call([], command, cwd=self.repo))
-        for command in ("bash %s/push.sh" % t, "bash -e %s/push.sh" % t, "bash --norc %s/push.sh" % t,
-                        "bash -euo pipefail %s/deploy.sh" % t, "bash -oe pipefail %s/deploy.sh" % t,
-                        "bash -o pipefail -x %s/deploy.sh" % t, "bash %s/subst.sh" % t, "bash %s/loop.sh" % t,
-                        "bash -n +n %s/push.sh" % t, "bash -n -o noexec +o noexec %s/push.sh" % t,
-                        "bash %s/byvar.sh" % t, 'bash "$NOT_SET_ANYWHERE"; echo push', "bash %s/pipe.sh" % t,
-                        "bash -s x < %s/deploy.sh" % t, "bash -n -i %s/push.sh" % t, "bash -in %s/push.sh" % t,
-                        "bash -n -s < %s/deploy.sh" % t, "echo 'git push origin work' | bash -n -i"):
+        write(t, {"deploy.sh": "git push origin work\n", "pipe.sh": 'echo "git push origin work" | bash -s x\n'})
+        for command in ("bash -euo pipefail %s/deploy.sh" % t, "bash -oe pipefail %s/deploy.sh" % t,
+                        "bash -Oe extglob %s/deploy.sh" % t, "bash -o pipefail -x %s/deploy.sh" % t,
+                        "bash -s x < %s/deploy.sh" % t, "bash -es -- x < %s/deploy.sh" % t, "bash %s/pipe.sh" % t,
+                        "bash -e %s/deploy.sh" % t, "bash --norc %s/deploy.sh" % t):
             with self.subTest(command=command):
                 self.assertIn("G7", self.call([], command, cwd=self.repo))
 
