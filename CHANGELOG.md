@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.0.2 (2026-12-21)
+The garde plugin's hook now reads the value of a clustered shell option, so bash -euo pipefail script.sh has its script read instead of taking pipefail for it, and treats bash -s as reading its script on standard input. Pushes made through these forms were not seen before.
+
 ## v1.0.1 (2026-12-20)
 The kit's pret.sh now reads the Registre: block with the grammar passation.sh reads: a lot id such as L2, a detail after the verdict in a private repository, aucun, aucune or rien as none, and a header error that shows the form to copy. Version 1.0.0 refused most recent bodies of the private repositories, while a public repository, or one whose visibility cannot be read, still keeps ids only.
 

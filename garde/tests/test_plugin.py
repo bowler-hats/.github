@@ -403,6 +403,19 @@ class Push(Hook):
             with self.subTest(command=command):
                 self.assertIn(why, self.call([], command, cwd=self.repo))
 
+    def test_shell_options_that_take_a_value_and_scripts_on_stdin(self):
+        """GH-62: each o or O of a clustered short option takes a word (`-euo pipefail x.sh` runs x.sh), and -s reads
+        the script on standard input (the words after it are its arguments, not a file)."""
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        t = self.tmp
+        write(t, {"deploy.sh": "git push origin work\n", "pipe.sh": 'echo "git push origin work" | bash -s x\n'})
+        for command in ("bash -euo pipefail %s/deploy.sh" % t, "bash -oe pipefail %s/deploy.sh" % t,
+                        "bash -Oe extglob %s/deploy.sh" % t, "bash -o pipefail -x %s/deploy.sh" % t,
+                        "bash -s x < %s/deploy.sh" % t, "bash -es -- x < %s/deploy.sh" % t, "bash %s/pipe.sh" % t,
+                        "bash -e %s/deploy.sh" % t, "bash --norc %s/deploy.sh" % t):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command, cwd=self.repo))
+
     def test_pushes_the_fifth_review_found(self):
         """A push option glued to -o, a push from a folder inside the clone, a shell fed by a pipe or a file, a script
         with no #! line."""

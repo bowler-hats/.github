@@ -425,17 +425,25 @@ def unwrap(words):
     while words:
         name, args = os.path.basename(words[0]), words[1:]
         if name in SHELLS:
-            i, has_c = 0, False
+            i, has_c, has_s = 0, False, False
             while i < len(args) and args[i][:1] in "-+" and args[i] not in ("-", "--"):
-                if args[i] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                a = args[i]
+                if a in ("--rcfile", "--init-file"):
                     i += 2
                     continue
-                if not args[i].startswith("--") and "c" in args[i][1:]:
-                    has_c = True
-                i += 1
+                if a.startswith("--"):
+                    i += 1
+                    continue
+                letters = a[1:]
+                has_c = has_c or "c" in letters
+                has_s = has_s or "s" in letters     # -s: the script comes on standard input, the words after are its
+                #                                     arguments
+                i += 1 + letters.count("o") + letters.count("O")   # -o NAME, -euo NAME, -oe NAME: one word each
             i += 1 if i < len(args) and args[i] == "--" else 0
             if has_c:
                 return "script", (args[i] if i < len(args) else ""), flags
+            if has_s:
+                return "stdin", None, flags
             return ("file", args[i], flags) if i < len(args) else ("stdin", None, flags)
         if name in ("source", "."):
             return ("file", args[0], flags) if args else ("cmd", [], flags)
