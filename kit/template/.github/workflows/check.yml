@@ -11,9 +11,9 @@ on:
   push:
     branches: [main]
 permissions: {}
-concurrency: # a newer push to a pull request stops the run it replaces; a push to main is never stopped once it runs
-  group: check-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+concurrency: # a newer push to a pull request stops the run it replaces; every other run has a group of its own
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   common:
     uses: bowler-hats/.github/.github/workflows/common-check.yml@<commit of bowler-hats/.github> # <its version tag>

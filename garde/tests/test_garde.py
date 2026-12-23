@@ -4,8 +4,10 @@ Run: python3 -m unittest discover -s garde/tests -v   (PyYAML needed; the tool t
 filled by garde/install-tools.sh, and are skipped without it, except in CI where its absence fails).
 """
 
+import contextlib
 import datetime
 import glob
+import io
 import json
 import os
 import re
@@ -184,6 +186,26 @@ class AttackCases(unittest.TestCase):
                 self.assertEqual(sorted(set(b[0] for b in a.blocks)), sorted(want["blocks"]), a.blocks)
                 if "warnings" in want:
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
+
+
+class Timeouts(unittest.TestCase):
+    """G13 is called by main, apart from analyse(): the command the plugin's hook runs before a push must block too."""
+
+    def test_analyse_mode_blocks(self):
+        for name, code in (("g13-job-without-timeout", 1), ("g13-timeout-already-missing", 0)):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                repo, base, _, _ = build(tmp, load_case(os.path.join(CASES, name + ".yml")), name)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    got = garde.main(["analyse", "--target", repo, "--garde", garde_dir(tmp), "--base", base])
+                self.assertEqual(got, code)
+                self.assertIn("G13", out.getvalue())
+
+    def test_what_limits(self):
+        for value, want in ((5, True), (359, True), ("${{ inputs.t }}", True), (360, False), (0, False), (-1, False),
+                            ("", False), (None, False), (True, False)):
+            with self.subTest(value=value):
+                self.assertEqual(garde.limited({"timeout-minutes": value}), want)
 
 
 class RunnerChoice(unittest.TestCase):
@@ -618,7 +640,8 @@ class Tools(unittest.TestCase):
 
     def test_garde_mode_end_to_end(self):
         """Mode garde as the workflow starts it: relative paths, event file, exit code."""
-        for name, code in (("ordinary", 0), ("g6-if-false", 1), ("write-permission", 0)):
+        for name, code in (("ordinary", 0), ("g6-if-false", 1), ("write-permission", 0),
+                           ("g13-job-without-timeout", 1)):
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
                 repo, base, head, _ = build(tmp, load_case(os.path.join(CASES, name + ".yml")), name)
                 evp = os.path.join(tmp, "event.json")

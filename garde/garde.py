@@ -527,22 +527,34 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     return a
 
 
+GITHUB_JOB_MINUTES = 360   # what GitHub gives a job that sets no timeout-minutes
+
+
+def limited(job):
+    """Whether timeout-minutes really limits the job: a number of minutes under GitHub's own default, or an
+    expression, whose value is not known here."""
+    value = job.get("timeout-minutes")
+    if isinstance(value, str):
+        return "${{" in value
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < GITHUB_JOB_MINUTES
+
+
 def timeouts(a, base, head):
-    """G13. A job without timeout-minutes runs up to GitHub's six hours when it hangs, and holds its runner meanwhile.
-    Blocked when the change adds the job or removes its limit; a job that already had none in the base is a warning,
-    so that a repository is never stuck on what it had. A job that calls a reusable workflow takes no such key."""
+    """G13. A job without a time limit runs up to GitHub's six hours when it hangs, and holds its runner meanwhile.
+    Blocked when the change adds the job (a renamed job or workflow file counts as added) or takes its limit away; a
+    job that already had none in the base only warns. A job that calls a reusable workflow takes no such key."""
     for path in workflow_files(head):
-        hw, bw = load_yaml(head.read(path)), load_yaml(base.read(path))
-        before = jobs_of(bw)
-        for name, job in sorted(jobs_of(hw).items(), key=lambda x: str(x[0])):
-            if not isinstance(job, dict) or "uses" in job or job.get("timeout-minutes") is not None:
+        before = jobs_of(load_yaml(base.read(path)))
+        for name, job in sorted(jobs_of(load_yaml(head.read(path))).items(), key=lambda x: str(x[0])):
+            if not isinstance(job, dict) or "uses" in job or limited(job):
                 continue
             old = before.get(name)
-            if isinstance(old, dict) and "uses" not in old and old.get("timeout-minutes") is None:
-                a.warnings.append("G13 %s job %s: no timeout-minutes (already in the base)" % (path, name))
+            if isinstance(old, dict) and "uses" not in old and not limited(old):
+                a.warnings.append("G13 %s job %s: no timeout-minutes under %d (already in the base)" %
+                                  (path, name, GITHUB_JOB_MINUTES))
             else:
-                a.block("G13", "%s job %s: no timeout-minutes; give it one, a little over its usual run time" %
-                        (path, name))
+                a.block("G13", "%s job %s: no timeout-minutes under %d; give it one, a little over its usual run time" %
+                        (path, name, GITHUB_JOB_MINUTES))
 
 
 def lock_structure(a, base, head):
