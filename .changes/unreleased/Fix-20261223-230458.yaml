@@ -1,0 +1,3 @@
+kind: Fix
+body: The shared Renovate preset now also updates the dependencies kept in test folders, which the preset it builds on skips. Each repository had to undo that by itself, and one that forgot let its test tools age without a word.
+time: 2026-12-23T23:04:58.034172911Z
