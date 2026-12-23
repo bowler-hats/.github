@@ -89,6 +89,9 @@ class Pret(unittest.TestCase):
     # Private names (public repositories): the list is PRET_NAMES here, or a sibling clone of the owner.
     NAMES = "# test list\nZorblax\n=QUUX\nacme-secret-repo\nbowler-hats/common\n"
 
+    FORM = ("What: x\nWhy: y\nUnchanged: permissions, secrets, triggers and workflows\nRisk: low\n\n"
+            "## D\u00e9tail (fran\u00e7ais)\n\n")
+
     def names_file(self):
         path = os.path.join(self.tmp, "names.txt")
         with open(path, "w") as f:
@@ -104,7 +107,7 @@ class Pret(unittest.TestCase):
     def test_public_repository_with_a_clean_text_merges(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = "Zorblaxes and quux, the common case"
+        self.state["pulls"]["7"]["body"] = self.FORM + "Zorblaxes and quux, the common case"
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("merged", self.after)
@@ -112,7 +115,7 @@ class Pret(unittest.TestCase):
     def test_public_repository_stops_on_a_name_in_the_body_without_naming_it(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = "What: x\n\nsee https://github.com/bowler-hats/common/pull/1 and QUUX."
+        self.state["pulls"]["7"]["body"] = self.FORM + "see https://github.com/bowler-hats/common/pull/1 and QUUX."
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("body of pull request #7 holds private-names entry 2 4", r.stderr)
@@ -124,6 +127,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
         self.state["pulls"]["7"]["title"] = "Fix for ZORBLAX"
+        self.state["pulls"]["7"]["body"] = self.FORM
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("title of pull request #7 holds private-names entry 1", r.stderr)
@@ -132,6 +136,7 @@ class Pret(unittest.TestCase):
     def test_public_repository_without_a_list_does_not_merge(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = self.FORM
         r = self.run_pret()
         self.assertEqual(r.returncode, 1)
         self.assertIn("no private-names list found", r.stderr)
@@ -140,6 +145,7 @@ class Pret(unittest.TestCase):
     def test_unreadable_visibility_does_not_merge(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility_fails"] = True
+        self.state["pulls"]["7"]["body"] = self.FORM
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("cannot read the visibility", r.stderr)
@@ -148,7 +154,7 @@ class Pret(unittest.TestCase):
     def test_unknown_visibility_is_checked_as_public(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "internal"
-        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        self.state["pulls"]["7"]["body"] = self.FORM + "hello acme-secret-repo"
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("holds private-names entry 3", r.stderr)
@@ -157,7 +163,7 @@ class Pret(unittest.TestCase):
     def test_reads_the_list_from_the_default_branch_of_a_sibling_clone(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        self.state["pulls"]["7"]["body"] = self.FORM + "hello acme-secret-repo"
         # a sibling clone of the owner (org/…), list committed on its origin; its working tree says otherwise
         lists = os.path.join(self.tmp, "lists.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", lists], check=True)
@@ -184,6 +190,7 @@ class Pret(unittest.TestCase):
     def test_names_file_ignored_outside_the_tests(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
+        self.state["pulls"]["7"]["body"] = self.FORM
         r = self.run_pret(PRET_NAMES=self.names_file())                  # no PRET_TEST: the lookup runs
         self.assertEqual(r.returncode, 1)
         self.assertIn("no private-names list found", r.stderr)
@@ -208,7 +215,7 @@ class Pret(unittest.TestCase):
     def test_fetches_the_owner_clones_when_none_has_the_list_yet(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = "hello acme-secret-repo"
+        self.state["pulls"]["7"]["body"] = self.FORM + "hello acme-secret-repo"
         lists = os.path.join(self.tmp, "lists.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", lists], check=True)
         sib = os.path.join(self.tmp, "sibling")                       # cloned before the list existed
@@ -599,6 +606,76 @@ class Pret(unittest.TestCase):
                 r = self.run_pret()
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("unreadable line", r.stderr)
+
+    def public(self, body, claude=None, **kw):
+        self.setUp()
+        self.commit("dev/notes.md", "notes\n")
+        if claude is not None:
+            self.commit("CLAUDE.md", claude)
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"].update({"body": body, "title": "A change"}, **kw)
+        return self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+
+    def test_public_repository_refuses_a_body_without_its_form(self):
+        whole = self.FORM + "Le d\u00e9tail.\n"
+        cases = {"'What:'": whole.replace("What: x", "What:"), "'Why:'": whole.replace("Why: y\n", ""),
+                 "'Unchanged:'": whole.replace("Unchanged:", "Kept:"), "'Risk:'": whole.replace("Risk: low", "Risk:  "),
+                 "'## D\u00e9tail (fran\u00e7ais)'": whole.replace("## D\u00e9tail", "## Detail"),
+                 "'What:' 'Why:' 'Unchanged:' 'Risk:'": "## D\u00e9tail (fran\u00e7ais)\n\n" + self.FORM}
+        for missing, body in cases.items():
+            for claude in (None, "# x\n\nLanguage case: international\n"):
+                with self.subTest(missing=missing, claude=claude):
+                    r = self.public(body, claude)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn("the body lacks %s. It opens" % missing, r.stderr)
+                    self.assertNotIn("merged", self.after)
+                    self.assertFalse([c for c in self.calls() if "ready" in c or "ready_for_review" in c[-1]],
+                                     "refused before the pull request is marked ready")
+
+    def test_a_body_that_loses_its_form_during_the_checks_does_not_merge(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility"] = "public"
+        self.state["pulls"]["7"].update(body=self.FORM, title="A change")
+        self.state["body_when_ready"] = "Edited.\n"
+        r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("its body changed and lost its form", r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_public_repository_merges_a_body_with_its_form(self):
+        r = self.public((self.FORM + "Registre: aucun\n").replace("\n", "\r\n"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_french_speaking_public_repository_needs_no_form(self):
+        r = self.public("Tout en fran\u00e7ais.\n", "# x\n\nLanguage case: francophone\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_unknown_language_case_does_not_merge(self):
+        for claude in ("Language case: french\n", "Language case: francophone\nLanguage case: international\n",
+                       "Language case:\n", "Language case:", "Language case: \r\n"):
+            with self.subTest(claude=claude):
+                r = self.public(self.FORM, claude)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("CLAUDE.md: 'Language case:'", r.stderr)
+
+    def test_a_pull_request_of_a_bot_needs_no_form(self):
+        r = self.public("Bumps x.\n", author="renovate[bot]")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_unreadable_visibility_checks_the_form_as_public(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["visibility_fails"] = True
+        self.state["pulls"]["7"]["body"] = "Notes.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the body lacks", r.stderr)
+
+    def test_a_private_repository_needs_no_form(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["body"] = "Tout en fran\u00e7ais.\n"
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_private_repository_reads_the_forms_found_in_real_bodies(self):
         # Shapes taken from the squash commits of the organization's repositories (20/12/2026): a detail after an

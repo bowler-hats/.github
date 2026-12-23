@@ -32,6 +32,11 @@
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
+# Language: in a public repository, a pull request a person opened must carry the form of its body, checked before
+# step 1 and again before the merge: four English lines that are not empty, `What:`, `Why:`, `Unchanged:` and `Risk:`,
+# then a section `## Détail (français)` that holds the detail and the handover blocks. The line
+# `Language case: francophone` alone in CLAUDE.md (a public product for a French-speaking public, all in French) turns
+# this off; `Language case: international`, or no such line, keeps it.
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
 # Private names: in a public repository, the title and the body are read just before the merge and compared with
 # private-names.txt, read from the default branch of every clone of the owner's repository that tracks it, next to
@@ -41,7 +46,7 @@
 # entry starting with `=` keeps it (spaces after `=` dropped), always as a whole word; `#` starts a comment. A match,
 # or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
 # PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
-# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
+# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, a body without its form, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
 set -euo pipefail
 
@@ -150,6 +155,30 @@ repo_visibility() {
   printf '%s\n' "${v:-unknown}"
 }
 
+# The form of a public pull request's body (the header, "Language"). $1: the body, $2: the author's type on GitHub.
+# Prints what is missing and fails.
+body_form() {
+  local vis lang top key english missing=""
+  [ "$2" = Bot ] && return 0
+  vis=$(repo_visibility)
+  [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
+  top=$(git rev-parse --show-toplevel)
+  lang=$(sed -nE '/^Language case:/{s/^Language case:[[:space:]]*//; s/[[:space:]]+$//; s/^$/(empty)/; p;}' "$top/CLAUDE.md" 2>/dev/null) || lang=""
+  case "$lang" in
+    francophone) return 0 ;;
+    international | "") ;;   # no declaration: international
+    *) say "CLAUDE.md: 'Language case:' must be 'international' or 'francophone', once, got: $lang"; return 1 ;;
+  esac
+  english=$(awk '/^## Détail \(français\)[[:space:]]*$/ {exit} {print}' <<<"$1")
+  for key in What Why Unchanged Risk; do
+    grep -qE "^$key:[[:space:]]*[^[:space:]]" <<<"$english" || missing="$missing '$key:'"
+  done
+  grep -qE '^## Détail \(français\)[[:space:]]*$' <<<"$1" || missing="$missing '## Détail (français)'"
+  [ -z "$missing" ] && return 0
+  say "public repository (or visibility unknown): the body lacks$missing. It opens on four English lines that are not empty, 'What: ...', 'Why: ...', 'Unchanged: ...' (permissions, secrets, triggers and workflows left alone, or what is added) and 'Risk: ...', then a section '## Détail (français)' with the detail and the handover blocks"
+  return 1
+}
+
 # Ids that the body closes and that this repository's backlog does not hold: their lines live in another repository.
 elsewhere() {
   local id out="" top
@@ -166,6 +195,8 @@ need=""
 [ -n "$(git diff --no-renames --name-only FETCH_HEAD...HEAD | delivered)" ] && need=delivers
 closes=$(registre_ids "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$need") ||
   die "pull request #$n: fix the 'Registre:' block of its body, then run again"
+body_form "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$(jq -r '.user.type // ""' <<<"$info")" ||
+  die "pull request #$n: fix its body, then run again"
 deadline() { echo $(( $(date +%s) + PRET_TIMEOUT )); }
 over() { [ "$(date +%s)" -ge "$1" ]; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -443,6 +474,7 @@ for round in 1 2 3; do
   info=$(pr) || die "cannot read pull request #$n"
   body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
   closes=$(registre_ids "$body" "$need") || stop "pull request #$n: its body changed and its 'Registre:' block no longer reads" 1
+  body_form "$body" "$(jq -r '.user.type // ""' <<<"$info")" || stop "pull request #$n: its body changed and lost its form" 1
   title=$(jq -r .title <<<"$info")
   check_names "$title" "$body"
   message=()

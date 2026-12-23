@@ -1,0 +1,3 @@
+kind: Feature
+body: The guard now rates every file of a plugin kept in a repository as sensitive, so it needs the owner's signed approval, except its skills, commands, output styles and themes, which stay judged, and its README, CHANGELOG, licence and pictures. A link inside a plugin, what it points to, and a file a hook, server or monitor starts are sensitive wherever they live.
+time: 2026-12-23T21:44:52.041338854Z

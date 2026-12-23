@@ -3,7 +3,8 @@
   "description": [
     "Shared Renovate preset of the organization. A repository extends it with \"github>bowler-hats/.github:renovate-config\" and keeps in its own renovate.json what is its own: merge hours, exceptions, extra managers.",
     "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
-    "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with its weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay."
+    "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with its weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay.",
+    "ignorePaths replaces the list of config:recommended, which also skips every test, tests and __tests__ folder: the tools a repository's tests install are dependencies like the others, and nobody would see them age."
   ],
   "extends": [
     "config:recommended",
@@ -11,6 +12,15 @@
     "helpers:pinGitHubActionDigests",
     ":configMigration",
     "abandonments:recommended"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
   ],
   "timezone": "UTC",
   "minimumReleaseAge": "3 days",
