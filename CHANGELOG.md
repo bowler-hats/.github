@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.3.0 (2026-12-23)
+The guard now rates every file of a plugin kept in a repository as sensitive, so it needs the owner's signed approval, except its skills, commands, output styles and themes, which stay judged, and its README, CHANGELOG, licence and pictures. A link inside a plugin, what it points to, and a file a hook, server or monitor starts are sensitive wherever they live.
+
 ## v1.2.0 (2026-12-23)
 The starter kit gains a private companion for public products: kit/companion/ holds the notes repository's instructions and handover settings, and the template's CLAUDE.md has a public variant without dev/. A public repository no longer starts with notes that could leak private names.
 
