@@ -1,3 +1,0 @@
-kind: Feature
-body: Renovate now opens a pull request when a repository's own Renovate file uses a deprecated option, and the shared preset marks a package without a release for a year as abandoned. It takes these two pieces of config:best-practices and leaves out the others, which are already here or would weaken the delay.
-time: 2026-12-23T21:52:01.703596743Z
