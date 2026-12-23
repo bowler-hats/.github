@@ -177,6 +177,8 @@ class AttackCases(unittest.TestCase):
                             f.write(block)
                     a = garde.analyse(repo, base, head, repo_name, REPO_ID, gd, TODAY, author,
                                       private=case.get("private") is True)
+                if name.startswith("g13-"):      # a control of the command line, apart from the level (main)
+                    garde.timeouts(a, garde.Tree(repo, base), garde.Tree(repo, head))
                 want = case["expect"]
                 self.assertEqual(a.level, want["level"], a.reasons)
                 self.assertEqual(sorted(set(b[0] for b in a.blocks)), sorted(want["blocks"]), a.blocks)

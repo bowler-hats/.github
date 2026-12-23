@@ -527,6 +527,24 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     return a
 
 
+def timeouts(a, base, head):
+    """G13. A job without timeout-minutes runs up to GitHub's six hours when it hangs, and holds its runner meanwhile.
+    Blocked when the change adds the job or removes its limit; a job that already had none in the base is a warning,
+    so that a repository is never stuck on what it had. A job that calls a reusable workflow takes no such key."""
+    for path in workflow_files(head):
+        hw, bw = load_yaml(head.read(path)), load_yaml(base.read(path))
+        before = jobs_of(bw)
+        for name, job in sorted(jobs_of(hw).items(), key=lambda x: str(x[0])):
+            if not isinstance(job, dict) or "uses" in job or job.get("timeout-minutes") is not None:
+                continue
+            old = before.get(name)
+            if isinstance(old, dict) and "uses" not in old and old.get("timeout-minutes") is None:
+                a.warnings.append("G13 %s job %s: no timeout-minutes (already in the base)" % (path, name))
+            else:
+                a.block("G13", "%s job %s: no timeout-minutes; give it one, a little over its usual run time" %
+                        (path, name))
+
+
 def lock_structure(a, base, head):
     """Lockfiles G10 cannot check: one it reads removed, one of another format added, a Cargo source outside the
     registry added. Judged here, without network, so that every job of the guard sees the same level."""
@@ -2054,6 +2072,7 @@ def main(argv=None):
     if args.mode == "analyse":
         a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author,
                     args.private)
+        timeouts(a, Tree(args.target, args.base), Tree(args.target, args.head))
         if args.tools:
             run_tools(a, args.target, args.garde, args.tools, a.exceptions)
             dependencies(a, args.target, args.base, args.head, a.exceptions)
@@ -2069,6 +2088,7 @@ def main(argv=None):
     a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"],
                 ev["private"])
     if args.mode == "garde":
+        timeouts(a, Tree(args.target, ev["base"]), Tree(args.target, ev["head"]))
         run_tools(a, os.path.abspath(args.target), args.garde, args.tools, a.exceptions)
         dependencies(a, args.target, ev["base"], ev["head"], a.exceptions)
         report(a, "garde")

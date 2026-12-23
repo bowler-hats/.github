@@ -1,0 +1,4 @@
+why: "G13, false positive to avoid. A job that had no limit in the base and changes otherwise is a warning, and a job that calls a reusable workflow, which takes no timeout-minutes, passes."
+base: {".github/workflows/new.yml": "on: push\npermissions: {}\njobs:\n  slow:\n    runs-on: ubuntu-24.04\n    steps: [{run: make}]\n"}
+head: {".github/workflows/new.yml": "on: push\npermissions: {}\njobs:\n  slow:\n    runs-on: ubuntu-24.04\n    steps: [{run: make all}]\n  call:\n    permissions: {contents: read}\n    uses: example/other/.github/workflows/x.yml@0123456789abcdef0123456789abcdef01234567\n"}
+expect: {level: ordinary, blocks: []}
