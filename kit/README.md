@@ -1,6 +1,6 @@
 # Starter kit
 
-What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), then fills the `<...>` placeholders. The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
+What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), then fills the `<...>` placeholders. A public product leaves out `dev/` and `passation.conf` ("Public product" below). The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
 
 Right after the repository is created, from a session that holds the owner's `gh` (cloud sessions lack the admin right): `kit/repo-settings.sh <repository>`, or `kit/repo-settings.sh --create public|private <repository>` to create it as well. It sets what GitHub keeps per repository and the organization cannot default (head branches deleted after merge, squash only, squash commit titled by the pull request and carrying its body) and reads it back; exit 0 only when every repository matches. The organization's control reports a repository whose merge settings differ; the same command fixes them.
 
@@ -16,8 +16,17 @@ Right after the repository is created, from a session that holds the owner's `gh
 | `.npmrc` | npm waits 3 days for a new version, runs no install script, takes nothing from git or a URL; kept even without npm today |
 | `.claude/settings.json` | the agent may not read `.env` files nor force-push (a convenience: the rulesets are what forbid force pushes to the default branch); applies to local sessions only (cloud project threads do not apply a repository's settings: the cloud environment and the `garde` plugin hold that role there) |
 | `renovate.json` | extends the organization's preset (`renovate-config.json` of this repository); a repository adds only what is its own (merge hours, exceptions) |
-| `passation.conf`, `dev/` | handover notes (in French, one English line on top) and their checks |
+| `passation.conf`, `dev/` | handover notes (in French, one English line on top) and their checks; private repository only (a public product keeps them in its companion, below) |
 | `.gitignore` | `.env` files and the handover tools installed per session |
+
+## Public product
+
+A public repository keeps no notes: the maintainers' context and backlog would leak private names and the owner's ways of working. Each public product has a private companion, `<product>-dev`, that holds them (maintainer's decision of 2026-12-18); the product never names it.
+
+- The product: copy `template/` without `dev/` and `passation.conf`, keep the public paragraph and the public Handover bullet of `CLAUDE.md`. Its pull requests still carry the `Registre:` block, ids only; `tools/pret.sh` checks it and names, after the merge, the lines that live in another repository's backlog.
+- The companion: `kit/repo-settings.sh --create private <product>-dev` from the owner's session, then copy `companion/` (hidden files included) and `template/dev/` into it, fill the `<...>` placeholders (the context and the backlog open on `À jour de l'étiquette **vX.Y.Z** (JJ/MM/AAAA).`, the version the product's `CHANGELOG.md` opens: `passation.sh` fails on any other or none, so a brand-new product gets its companion once it has published a first version), and set `PREUVE_DEPUIS` and `FERMER_DEPUIS` when its notes arrive from an existing product in one commit. Its `passation.conf` names the product in `COMPAGNON_DE` (the version its context and backlog announce, the file map that covers both repositories) and in `PRODUITS` (`passation.sh --fermer` closes there the lines a product pull request closed). It has no CI and no version: the session merges its pull requests by squash.
+- The organization's control still counts a tracked repository without `passation.conf` as a gap: until it learns to read the companion, a migrated product shows there.
+- Moving an existing product: fill the companion with the product's `dev/` files first (diff them byte for byte), merge it, then remove `dev/` and `passation.conf` from the product in one pull request that names the migration line, and run `passation.sh --fermer` in the companion.
 
 No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
 
