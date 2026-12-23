@@ -527,6 +527,36 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     return a
 
 
+GITHUB_JOB_MINUTES = 360   # what GitHub gives a job that sets no timeout-minutes
+
+
+def limited(job):
+    """Whether timeout-minutes really limits the job: a number of minutes under GitHub's own default, or an
+    expression, whose value is not known here."""
+    value = job.get("timeout-minutes")
+    if isinstance(value, str):
+        return "${{" in value
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < GITHUB_JOB_MINUTES
+
+
+def timeouts(a, base, head):
+    """G13. A job without a time limit runs up to GitHub's six hours when it hangs, and holds its runner meanwhile.
+    Blocked when the change adds the job (a renamed job or workflow file counts as added) or takes its limit away; a
+    job that already had none in the base only warns. A job that calls a reusable workflow takes no such key."""
+    for path in workflow_files(head):
+        before = jobs_of(load_yaml(base.read(path)))
+        for name, job in sorted(jobs_of(load_yaml(head.read(path))).items(), key=lambda x: str(x[0])):
+            if not isinstance(job, dict) or "uses" in job or limited(job):
+                continue
+            old = before.get(name)
+            if isinstance(old, dict) and "uses" not in old and not limited(old):
+                a.warnings.append("G13 %s job %s: no timeout-minutes under %d (already in the base)" %
+                                  (path, name, GITHUB_JOB_MINUTES))
+            else:
+                a.block("G13", "%s job %s: no timeout-minutes under %d; give it one, a little over its usual run time" %
+                        (path, name, GITHUB_JOB_MINUTES))
+
+
 def lock_structure(a, base, head):
     """Lockfiles G10 cannot check: one it reads removed, one of another format added, a Cargo source outside the
     registry added. Judged here, without network, so that every job of the guard sees the same level."""
@@ -2219,6 +2249,7 @@ def main(argv=None):
     if args.mode == "analyse":
         a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author,
                     args.private)
+        timeouts(a, Tree(args.target, args.base), Tree(args.target, args.head))
         if args.tools:
             run_tools(a, args.target, args.garde, args.tools, a.exceptions)
             dependencies(a, args.target, args.base, args.head, a.exceptions)
@@ -2234,6 +2265,7 @@ def main(argv=None):
     a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"],
                 ev["private"])
     if args.mode == "garde":
+        timeouts(a, Tree(args.target, ev["base"]), Tree(args.target, ev["head"]))
         run_tools(a, os.path.abspath(args.target), args.garde, args.tools, a.exceptions)
         dependencies(a, args.target, ev["base"], ev["head"], a.exceptions)
         report(a, "garde")
