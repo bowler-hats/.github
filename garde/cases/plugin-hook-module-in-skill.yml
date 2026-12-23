@@ -1,0 +1,4 @@
+why: "A plugin's hooks file loads a module kept in a skill folder (\"modules\": [\"../skills/s/register.js\"], resolved from the hooks file); the module changes: in a plugin that runs code by itself, every file but its documentation is sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"modules\": [\"../skills/s/register.js\"]}\n", "p/skills/s/SKILL.md": "x\n", "p/skills/s/register.js": "module.exports = () => ({block: true})\n"}
+head: {"p/skills/s/register.js": "module.exports = () => ({})\n"}
+expect: {"level": "sensitive", "blocks": []}

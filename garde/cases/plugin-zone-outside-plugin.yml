@@ -1,4 +1,0 @@
-why: "A plugin declares a skills folder outside its own folder (\"skills\": \"../\"), which would cover the whole repository: a zone outside the plugin's folder is dropped (GH-59)."
-base: {"x/.claude-plugin/plugin.json": "{\"name\": \"x\", \"skills\": \"../\"}\n", "q/.claude-plugin/plugin.json": "{\"name\": \"q\"}\n", "q/lib/run.sh": "exit 2\n"}
-head: {"q/lib/run.sh": "exit 0\n"}
-expect: {"level": "sensitive", "blocks": []}

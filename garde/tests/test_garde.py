@@ -505,6 +505,10 @@ class PluginLinks(unittest.TestCase):
         links = {"p/hooks/guard.sh": "../../shared/guard.sh", "shared/guard.sh": "../other/guard.sh"}
         self.assertEqual(self.level(base, links, {"other/guard.sh": "#!/bin/sh\n"}), "sensitive")
 
+    def test_link_to_repository_root(self):
+        base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "hooks.json": "{}\n"}
+        self.assertEqual(self.level(base, {"p/hooks": ".."}, {"hooks.json": self.HOOKS}), "sensitive")
+
     def test_link_added_inside_skill(self):
         base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "p/skills/s/SKILL.md": "x\n",
                 "outside/run.sh": "#!/bin/sh\n"}

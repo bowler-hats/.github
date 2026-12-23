@@ -1,4 +1,4 @@
-why: "A plugin at the repository's root declares \"skills\": [\"./\"]; another plugin of the repository has a hook that imports a module, which changes: a plugin's zones never cover another plugin (GH-59)."
+why: "A plugin at the repository's root declares \"skills\": [\"./\"]; another plugin of the repository has a hook that imports a module, which changes: each file counts for the innermost plugin holding it, and that plugin runs code by itself (GH-59)."
 base: {".claude-plugin/plugin.json": "{\"name\": \"a\", \"skills\": [\"./\"]}\n", "q/.claude-plugin/plugin.json": "{\"name\": \"q\"}\n", "q/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "q/hooks/guard.py": "import check\n", "q/lib/check.py": "raise SystemExit(2)\n"}
 head: {"q/lib/check.py": "pass\n"}
 expect: {"level": "sensitive", "blocks": []}

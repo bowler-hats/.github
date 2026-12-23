@@ -1,4 +1,4 @@
-why: "A SKILL.md is added to lib/, next to a module the plugin's hook loads, which changes in the same pull request: only a skill folder already in the base is judged (GH-59)."
+why: "A SKILL.md is added to lib/, next to a module the plugin's hook loads, which changes in the same pull request: in a plugin that runs code by itself, a SKILL.md lowers nothing (GH-59)."
 base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "p/hooks/guard.py": "import check\n", "p/lib/check.py": "raise SystemExit(2)\n"}
 head: {"p/lib/SKILL.md": "---\nname: lib\n---\nx\n", "p/lib/check.py": "pass\n"}
 expect: {"level": "sensitive", "blocks": []}

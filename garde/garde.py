@@ -1217,37 +1217,39 @@ def relaxations(a, base, head, exceptions):
     for p in sorted(named_paths(texts, set(a.changed), tree=head, folders=cited)):
         a.raise_to("judged", "%s: a file run by the agent's settings or servers changes" % p, p)
         a.rights_changed = True
-    # Plugins kept in the repository (a local marketplace or a plugin folder): Claude Code copies a plugin's whole
-    # folder, so every file of it is sensitive except its skills, commands, output styles and themes (judged) and its
-    # documentation (ordinary); a file that a hook, server or monitor starts, or that a link points to, is sensitive
-    # wherever it lives (owner's decision, GH-59).
+    # Plugins kept in the repository (a local marketplace or a plugin folder). Claude Code copies a plugin's whole
+    # folder. A plugin that runs or acts by itself (hooks, agents, MCP or LSP servers, monitors, executables put on
+    # the PATH, workflows, default settings, a hook in a skill's frontmatter, a link, or a manifest field the guard
+    # does not know) has every file but its documentation sensitive: its own code can load any of them. A plugin that
+    # does none of this (skills, commands, output styles, themes) has its files judged. Owner's decision (GH-59):
+    # "signature passkey seulement si un jour le plugin lance du code tout seul".
     parts = [plugin_parts(base), plugin_parts(head)]
-    roots, markets, declared, zones, hooked, texts = (set().union(*(x[i] for x in parts)) if i < 5 else
-                                                      [t for x in parts for t in x[i]] for i in range(6))
+    roots, markets, declared, active, texts = (set().union(*(x[i] for x in parts)) if i < 4 else
+                                               [t for x in parts for t in x[i]] for i in range(5))
     cited = {os.path.normpath(m.group(1)) for t in texts for m in PATH_TOKEN.finditer(t) if "/" in m.group(1)}
     started = named_paths(texts, set(a.changed), tree=head, folders=cited - roots)
-    under = lambda p, prefixes: any(p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/")  # noqa: E731
-                                    for x in prefixes if x not in ("", "."))
+    under = lambda p, prefixes: "." in prefixes or any(  # noqa: E731
+        p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/") for x in prefixes if x != "")
     for p in sorted(a.changed):
-        rels = [p if r == "" else p[len(r) + 1:] for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
-        if not rels and p not in roots | markets and p not in started and not under(p, declared):
-            continue
+        owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        owner = max(owners, key=len) if owners else None
+        rel = None if owner is None else (p if owner == "" else p[len(owner) + 1:])
         link = any(t.objects.get(p, "").startswith("120000 ") for t in (base, head))
-        if (p in roots | markets or p in started or p in hooked or link or under(p, declared)
-                or any(rel.split("/")[0].lower() in PLUGIN_SENSITIVE for rel in rels)):
+        if (p in markets or p in started or link or under(p, declared)
+                or (rel is not None and rel.split("/")[0].lower() in PLUGIN_SENSITIVE)):
             a.raise_to("sensitive", "%s: a part of a plugin kept in the repository that runs or acts by itself "
-                       "changes (manifest, hook, agent, server, monitor, executable, settings, a link, or a file "
-                       "outside its skills, commands, output styles and themes)" % p, p)
+                       "changes (manifest, hook, agent, server, monitor, executable, workflow, settings, a link, or "
+                       "a file they start)" % p, p)
             a.rights_changed = True
-        elif plugin_doc(p, head):
+        elif owner is None or plugin_doc(p, head):
             continue
-        elif plugin_zone(p, roots, zones):
-            a.raise_to("judged", "%s: a skill, command, output style or theme of a plugin kept in the repository "
-                       "changes" % p, p)
+        elif owner in active:
+            a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
+                       "changes (its hooks, agents, servers or settings could load it)" % p, p)
             a.rights_changed = True
         else:
-            a.raise_to("sensitive", "%s: a file of a plugin kept in the repository changes outside its skills, "
-                       "commands, output styles and themes (Claude Code copies the whole plugin folder)" % p, p)
+            a.raise_to("judged", "%s: a file of a plugin kept in the repository changes (skills, commands, output "
+                       "styles, themes: the plugin runs nothing by itself)" % p, p)
             a.rights_changed = True
     for path in AGENT_CONFIG:
         if path != ".claude/settings.json" and base.read(path) != head.read(path):
@@ -1260,28 +1262,19 @@ def relaxations(a, base, head, exceptions):
 # on the PATH, workflows, agents, the plugin's default settings) and the manifest.
 PLUGIN_SENSITIVE = (".claude-plugin", "hooks", "agents", ".mcp.json", ".lsp.json", "settings.json", "bin", "monitors",
                     "workflows")
-# Folders whose files are judged (skills and their scripts, commands, output styles, themes), and the manifest fields
-# that point them elsewhere.
-PLUGIN_ZONES = ("skills", "commands", "output-styles", "themes")
-PLUGIN_ZONE_FIELDS = ("skills", "commands", "outputStyles", "themes")
+# Manifest (or marketplace entry) fields of a plugin that runs nothing by itself: metadata, and where its skills,
+# commands, output styles and themes are. Any other field (hooks, agents, servers, monitors, settings, a field the
+# guard does not know) makes the plugin one that runs or acts by itself.
+PLUGIN_PASSIVE_FIELDS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords",
+                         "category", "tags", "displayName", "$schema", "engines", "source", "strict", "skills",
+                         "commands", "outputStyles", "themes", "owner", "metadata")
 # Manifest (or marketplace entry) fields that point a sensitive component elsewhere or define it inline.
 PLUGIN_DECLARED = ("hooks", "agents", "mcpServers", "lspServers", "workflows", "monitors")
 PLUGIN_CONFIGS = ("hooks/hooks.json", ".mcp.json", ".lsp.json", "monitors/monitors.json")
-PLUGIN_ROOT_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b)[\"']?")
-SKILL_DIR_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR\b)[\"']?")
+PLUGIN_ROOT_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_PLUGIN_ROOT(?:[:%#/^,@][^}]*)?\}|\$CLAUDE_PLUGIN_ROOT\b)[\"']?")
 FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
 PLUGIN_DOC_STEMS = ("readme", "changelog", "license", "licence", "copying", "notice")
 PLUGIN_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
-
-
-def plugin_zone(path, roots, zones):
-    """Whether a file lies in a skill, command, output style or theme folder of the innermost plugin holding it (a
-    zone of another plugin never counts)."""
-    owners = [r for r in roots if r == "" or path.lower().startswith(r.lower() + "/")]
-    if not owners:
-        return False
-    owner = max(owners, key=len)
-    return any(r == owner and (z == "" or path.lower().startswith(z.lower() + "/")) for r, z in zones)
 
 
 def plugin_doc(path, tree):
@@ -1333,36 +1326,34 @@ def plugin_entries(tree):
 
 
 def plugin_parts(tree):
-    """For the plugins kept in a tree: their roots, marketplace files, the paths their manifests point sensitive
-    components to (and the targets of their links), the folders of their skills, commands, output styles and themes,
-    the skill, command or agent files whose frontmatter declares hooks, the strings of their hooks, servers and
-    monitors (inline, in their files or in frontmatter) with the plugin's root and skill variables replaced by their
-    folders, to find the files they start."""
+    """For the plugins kept in a tree: their roots, marketplace files, the paths their manifests point components to
+    (and the targets of their links), the roots of the plugins that run or act by themselves, and the strings of
+    their hooks, servers and monitors (inline or in their files) with the plugin's root variable replaced by its
+    folder, to find the files they start."""
     entries, markets = plugin_entries(tree)
     roots = {r for r, _ in entries}
-    declared, zones, hooked, texts, commands = set(), set(), set(), [], set()
+    declared, active, texts = set(), set(), []
     norm = lambda root, v: os.path.normpath(os.path.join(root, v))  # noqa: E731
     lower = {p.lower(): p for p in tree.paths}
     for root, entry in entries:
         found = []
         fields = dict(entry)
-        if isinstance(entry.get("experimental"), dict):
-            fields.update(entry["experimental"])
+        experimental = entry.get("experimental")
+        if isinstance(experimental, dict):
+            fields.update(experimental)
+        elif experimental is not None:
+            active.add(root)
+        if any(k not in PLUGIN_PASSIVE_FIELDS for k in fields if k != "experimental"):
+            active.add(root)                        # a component, or a field the guard does not know
         files = [norm(root, c) for c in PLUGIN_CONFIGS]
-        for key in PLUGIN_DECLARED + PLUGIN_ZONE_FIELDS:
+        for key in PLUGIN_DECLARED:
             value = fields.get(key)
             for v in value if isinstance(value, list) else [value]:
-                if isinstance(v, str) and key in PLUGIN_ZONE_FIELDS:
-                    zones.add((root, norm(root, v)))
-                    if key == "commands":
-                        commands.add((root, norm(root, v)))
-                elif isinstance(v, str):
+                if isinstance(v, str):
                     declared.add(norm(root, v))
                     files.append(norm(root, v))
-                elif isinstance(v, (dict, list)) and key in PLUGIN_DECLARED:
+                elif isinstance(v, (dict, list)):
                     found += list(strings(v))
-        zones |= {(root, norm(root, z)) for z in PLUGIN_ZONES}
-        commands.add((root, norm(root, "commands")))
         for f in files:
             if f.lower() in lower and f.lower().endswith(".json"):
                 try:
@@ -1371,54 +1362,40 @@ def plugin_parts(tree):
                     continue
         prefix = "./" + root if root else "."
         texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
-    # A zone belongs to the plugin that declares it and must lie inside that plugin's folder ("" stands for the
-    # repository's root). A zone that is the plugin's root itself (`"skills": "./"`) stands for the folders holding a
-    # SKILL.md there, the skills Claude Code then loads, not for the whole plugin.
-    inside_root = lambda r, z: r == "" or z.lower() == r.lower() or z.lower().startswith(r.lower() + "/")  # noqa: E731
-    kept = set()
-    for root, z in zones:
-        z = "" if z == "." else z
-        if z == ".." or z.startswith("../") or not inside_root(root, z):
-            continue
-        if z.lower() != root.lower():
-            kept.add((root, z))
-            continue
-        for q in tree.paths:
-            if os.path.basename(q).lower() == "skill.md" and inside_root(root, q):
-                kept.add((root, os.path.dirname(q)))
-    zones = kept
     for p in tree.paths:
-        inside = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
-        if not inside:
+        owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        if not owners:
             continue
+        owner = max(owners, key=len)
+        rel = p if owner == "" else p[len(owner) + 1:]
+        first = rel.split("/")[0].lower()
+        if first in PLUGIN_SENSITIVE and first != ".claude-plugin":
+            active.add(owner)
         link, seen = p, set()
         while tree.objects.get(link, "").startswith("120000 ") and link not in seen and len(seen) < 40:
             # A link (or a chain of links) inside a plugin: Claude Code copies the content it ends on.
+            active.add(owner)
             seen.add(link)
             link = os.path.normpath(os.path.join(os.path.dirname(link), tree.read(link) or ""))
             if link == ".." or link.startswith("../"):
                 break
+            if link == "." or any(r == link or r.startswith(link + "/") for r in owners):
+                link = "."                          # a link to the plugin's own folder or above: the whole repository
             declared.add(link)
-        # Only a skill's SKILL.md and a command's file can declare hooks (an agent is sensitive anyway); other files
-        # of a skill are not read, which keeps a plugin of many skills fast.
-        within = lambda folders: any(z == "" or p.lower().startswith(z.lower() + "/") for _, z in folders)  # noqa: E731
-        if (os.path.basename(p).lower() == "skill.md" and within(zones)) or (p.lower().endswith(".md")
-                                                                            and within(commands)):
+        # A skill, a command or an output style can declare hooks in its frontmatter.
+        if owner not in active and p.lower().endswith(".md") and (os.path.basename(p).lower() == "skill.md" or
+                                                                  first in ("commands", "output-styles")):
             text = tree.read(p) or ""
             m = FRONTMATTER.match(text)
             if not m:
                 if text.lstrip("\ufeff").startswith("---"):
-                    hooked.add(p)                   # a frontmatter that does not close: Claude Code may still read it
+                    active.add(owner)               # a frontmatter that does not close: Claude Code may still read it
                 continue
             front = load_yaml(m.group(1))
-            if front == "unreadable" or (isinstance(front, dict) and "hooks" in front) or (
-                    front is not None and not isinstance(front, dict)):
-                hooked.add(p)
-                prefix = "./" + inside[0] if inside[0] else "."
-                here = "./" + os.path.dirname(p) if os.path.dirname(p) else "."
-                body = PLUGIN_ROOT_VAR.sub(lambda _: prefix, m.group(1))
-                texts.append(SKILL_DIR_VAR.sub(lambda _: here, body))
-    return roots, markets, declared, zones, hooked, texts
+            if front == "unreadable" or (front is not None and not isinstance(front, dict)) or (
+                    isinstance(front, dict) and "hooks" in front):
+                active.add(owner)
+    return roots, markets, declared, active, texts
 
 
 GARDE_BLOCK = re.compile(r"<!-- garde -->.*?<!-- /garde -->", re.S)
