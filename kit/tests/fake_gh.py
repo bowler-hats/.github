@@ -40,6 +40,8 @@ def pull(n):
     p["user"] = {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}
     p.setdefault("title", "A change")
     p["number"] = int(n)
+    if "body_when_ready" in state and not p.get("draft"):  # edited while the checks ran
+        p["body"] = state["body_when_ready"]
     return p
 
 
