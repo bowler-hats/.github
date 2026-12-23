@@ -1211,7 +1211,7 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
         elif plugin_doc(p, head):
             continue
-        elif "" in zones or under(p, zones):
+        elif plugin_zone(p, roots, zones):
             a.raise_to("judged", "%s: a skill, command, output style or theme of a plugin kept in the repository "
                        "changes" % p, p)
             a.rights_changed = True
@@ -1242,6 +1242,16 @@ SKILL_DIR_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR\
 FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
 PLUGIN_DOC_STEMS = ("readme", "changelog", "license", "licence", "copying", "notice")
 PLUGIN_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+
+
+def plugin_zone(path, roots, zones):
+    """Whether a file lies in a skill, command, output style or theme folder of the innermost plugin holding it (a
+    zone of another plugin never counts)."""
+    owners = [r for r in roots if r == "" or path.lower().startswith(r.lower() + "/")]
+    if not owners:
+        return False
+    owner = max(owners, key=len)
+    return any(r == owner and (z == "" or path.lower().startswith(z.lower() + "/")) for r, z in zones)
 
 
 def plugin_doc(path, tree):
@@ -1313,15 +1323,16 @@ def plugin_parts(tree):
             value = fields.get(key)
             for v in value if isinstance(value, list) else [value]:
                 if isinstance(v, str) and key in PLUGIN_ZONE_FIELDS:
-                    zones.add(norm(root, v))
+                    zones.add((root, norm(root, v)))
                     if key == "commands":
-                        commands.add(norm(root, v))
+                        commands.add((root, norm(root, v)))
                 elif isinstance(v, str):
                     declared.add(norm(root, v))
                     files.append(norm(root, v))
                 elif isinstance(v, (dict, list)) and key in PLUGIN_DECLARED:
                     found += list(strings(v))
-        zones |= {norm(root, z) for z in PLUGIN_ZONES}
+        zones |= {(root, norm(root, z)) for z in PLUGIN_ZONES}
+        commands.add((root, norm(root, "commands")))
         for f in files:
             if f.lower() in lower and f.lower().endswith(".json"):
                 try:
@@ -1330,9 +1341,22 @@ def plugin_parts(tree):
                     continue
         prefix = "./" + root if root else "."
         texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
-    # A zone may be the plugin's root itself (`"skills": "./"`: every folder holding a SKILL.md is a skill); a zone
-    # outside the repository is dropped. "" stands for the repository's root.
-    zones = {"" if z == "." else z for z in zones if z != ".." and not z.startswith("../")}
+    # A zone belongs to the plugin that declares it and must lie inside that plugin's folder ("" stands for the
+    # repository's root). A zone that is the plugin's root itself (`"skills": "./"`) stands for the folders holding a
+    # SKILL.md there, the skills Claude Code then loads, not for the whole plugin.
+    inside_root = lambda r, z: r == "" or z.lower() == r.lower() or z.lower().startswith(r.lower() + "/")  # noqa: E731
+    kept = set()
+    for root, z in zones:
+        z = "" if z == "." else z
+        if z == ".." or z.startswith("../") or not inside_root(root, z):
+            continue
+        if z.lower() != root.lower():
+            kept.add((root, z))
+            continue
+        for q in tree.paths:
+            if os.path.basename(q).lower() == "skill.md" and inside_root(root, q):
+                kept.add((root, os.path.dirname(q)))
+    zones = kept
     for p in tree.paths:
         inside = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
         if not inside:
@@ -1347,7 +1371,7 @@ def plugin_parts(tree):
             declared.add(link)
         # Only a skill's SKILL.md and a command's file can declare hooks (an agent is sensitive anyway); other files
         # of a skill are not read, which keeps a plugin of many skills fast.
-        within = lambda folders: any(z == "" or p.lower().startswith(z.lower() + "/") for z in folders)  # noqa: E731
+        within = lambda folders: any(z == "" or p.lower().startswith(z.lower() + "/") for _, z in folders)  # noqa: E731
         if (os.path.basename(p).lower() == "skill.md" and within(zones)) or (p.lower().endswith(".md")
                                                                             and within(commands)):
             text = tree.read(p) or ""
