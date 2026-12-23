@@ -1209,11 +1209,13 @@ def relaxations(a, base, head, exceptions):
                        "changes (manifest, hook, agent, server, monitor, executable, settings, a link, or a file "
                        "outside its skills, commands, output styles and themes)" % p, p)
             a.rights_changed = True
-        elif under(p, zones):
+        elif plugin_doc(p, head):
+            continue
+        elif "" in zones or under(p, zones):
             a.raise_to("judged", "%s: a skill, command, output style or theme of a plugin kept in the repository "
                        "changes" % p, p)
             a.rights_changed = True
-        elif not plugin_doc(p, head):
+        else:
             a.raise_to("sensitive", "%s: a file of a plugin kept in the repository changes outside its skills, "
                        "commands, output styles and themes (Claude Code copies the whole plugin folder)" % p, p)
             a.rights_changed = True
@@ -1328,7 +1330,9 @@ def plugin_parts(tree):
                     continue
         prefix = "./" + root if root else "."
         texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
-    zones = {z for z in zones if z not in roots and z not in ("", ".") and z != ".." and not z.startswith("../")}
+    # A zone may be the plugin's root itself (`"skills": "./"`: every folder holding a SKILL.md is a skill); a zone
+    # outside the repository is dropped. "" stands for the repository's root.
+    zones = {"" if z == "." else z for z in zones if z != ".." and not z.startswith("../")}
     for p in tree.paths:
         inside = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
         if not inside:
@@ -1343,7 +1347,7 @@ def plugin_parts(tree):
             declared.add(link)
         # Only a skill's SKILL.md and a command's file can declare hooks (an agent is sensitive anyway); other files
         # of a skill are not read, which keeps a plugin of many skills fast.
-        within = lambda folders: any(p.lower().startswith(z.lower() + "/") for z in folders)  # noqa: E731
+        within = lambda folders: any(z == "" or p.lower().startswith(z.lower() + "/") for z in folders)  # noqa: E731
         if (os.path.basename(p).lower() == "skill.md" and within(zones)) or (p.lower().endswith(".md")
                                                                             and within(commands)):
             text = tree.read(p) or ""
