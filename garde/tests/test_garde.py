@@ -82,6 +82,11 @@ def own_files():
     return out
 
 
+def base_files():
+    with open(os.path.join(CASES, "_base.yml"), encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
 def apply_patches(files, patches, case):
     for path, pairs in (patches or {}).items():
         text = files[path]
@@ -436,6 +441,59 @@ def fake_token():
     """A GitHub token generated at run time: never stored in this repository."""
     rnd = random.SystemRandom()
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
+
+
+class PluginLinks(unittest.TestCase):
+    """GH-59: Claude Code copies a plugin with the content its links point to (a link to a file elsewhere in the
+    marketplace is replaced by that file), so a link inside a plugin and the file it points to are sensitive."""
+
+    HOOKS = json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"}]}]}}) + "\n"
+
+    def level(self, base, links, head):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = new_repo(tmp)
+        write_tree(repo, base_files())
+        write_tree(repo, base)
+        for path, target in links.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+            os.symlink(target, os.path.join(repo, path))
+        b = commit(repo, "base")
+        write_tree(repo, head)
+        h = commit(repo, "head")
+        return garde.analyse(repo, b, h, "example/example", REPO_ID, garde_dir(tmp), TODAY, None).level
+
+    def test_linked_hook_script_target(self):
+        base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "p/hooks/hooks.json": self.HOOKS,
+                "shared/guard.sh": "#!/bin/sh\nexit 2\n"}
+        level = self.level(base, {"p/hooks/guard.sh": "../../shared/guard.sh"}, {"shared/guard.sh": "#!/bin/sh\n"})
+        self.assertEqual(level, "sensitive")
+
+    def test_linked_hooks_folder_target(self):
+        base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "shared/hooks.json": "{}\n"}
+        level = self.level(base, {"p/hooks": "../shared"}, {"shared/hooks.json": self.HOOKS})
+        self.assertEqual(level, "sensitive")
+
+    def test_link_chain_target(self):
+        base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "p/hooks/hooks.json": self.HOOKS,
+                "other/guard.sh": "#!/bin/sh\nexit 2\n"}
+        links = {"p/hooks/guard.sh": "../../shared/guard.sh", "shared/guard.sh": "../other/guard.sh"}
+        self.assertEqual(self.level(base, links, {"other/guard.sh": "#!/bin/sh\n"}), "sensitive")
+
+    def test_link_added_inside_skill(self):
+        base = {"p/.claude-plugin/plugin.json": '{"name": "p"}\n', "p/skills/s/SKILL.md": "x\n",
+                "outside/run.sh": "#!/bin/sh\n"}
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = new_repo(tmp)
+        write_tree(repo, base_files())
+        write_tree(repo, base)
+        b = commit(repo, "base")
+        os.symlink("../../../outside/run.sh", os.path.join(repo, "p/skills/s/run.sh"))
+        h = commit(repo, "head")
+        a = garde.analyse(repo, b, h, "example/example", REPO_ID, garde_dir(tmp), TODAY, None)
+        self.assertEqual(a.level, "sensitive")
 
 
 class ChangedPaths(unittest.TestCase):

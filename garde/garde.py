@@ -1187,15 +1187,35 @@ def relaxations(a, base, head, exceptions):
     for p in sorted(named_paths(texts, set(a.changed), tree=head, folders=cited)):
         a.raise_to("judged", "%s: a file run by the agent's settings or servers changes" % p, p)
         a.rights_changed = True
-    # Plugins kept in the repository (a local marketplace or a plugin folder): their hooks and servers run like
-    # the settings' own.
-    roots = plugin_roots(base) | plugin_roots(head)
-    parts = (".claude-plugin", "hooks", "agents", "commands", "skills", "output-styles", ".mcp.json", ".lsp.json",
-             "settings.json", "bin")
+    # Plugins kept in the repository (a local marketplace or a plugin folder): Claude Code copies a plugin's whole
+    # folder, so every file of it is sensitive except its skills, commands, output styles and themes (judged) and its
+    # documentation (ordinary); a file that a hook, server or monitor starts, or that a link points to, is sensitive
+    # wherever it lives (owner's decision, GH-59).
+    parts = [plugin_parts(base), plugin_parts(head)]
+    roots, markets, declared, zones, hooked, texts = (set().union(*(x[i] for x in parts)) if i < 5 else
+                                                      [t for x in parts for t in x[i]] for i in range(6))
+    cited = {os.path.normpath(m.group(1)) for t in texts for m in PATH_TOKEN.finditer(t) if "/" in m.group(1)}
+    started = named_paths(texts, set(a.changed), tree=head, folders=cited - roots)
+    under = lambda p, prefixes: any(p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/")  # noqa: E731
+                                    for x in prefixes if x not in ("", "."))
     for p in sorted(a.changed):
-        rels = [p if r == "" else p[len(r) + 1:] for r in roots if r == "" or p.startswith(r + "/")]
-        if p in roots or any(rel.split("/")[0] in parts or code_file(p, head) for rel in rels):
-            a.raise_to("judged", "%s: a file of a plugin kept in the repository changes" % p, p)
+        rels = [p if r == "" else p[len(r) + 1:] for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        if not rels and p not in roots | markets and p not in started and not under(p, declared):
+            continue
+        link = any(t.objects.get(p, "").startswith("120000 ") for t in (base, head))
+        if (p in roots | markets or p in started or p in hooked or link or under(p, declared)
+                or any(rel.split("/")[0].lower() in PLUGIN_SENSITIVE for rel in rels)):
+            a.raise_to("sensitive", "%s: a part of a plugin kept in the repository that runs or acts by itself "
+                       "changes (manifest, hook, agent, server, monitor, executable, settings, a link, or a file "
+                       "outside its skills, commands, output styles and themes)" % p, p)
+            a.rights_changed = True
+        elif under(p, zones):
+            a.raise_to("judged", "%s: a skill, command, output style or theme of a plugin kept in the repository "
+                       "changes" % p, p)
+            a.rights_changed = True
+        elif not plugin_doc(p, head):
+            a.raise_to("sensitive", "%s: a file of a plugin kept in the repository changes outside its skills, "
+                       "commands, output styles and themes (Claude Code copies the whole plugin folder)" % p, p)
             a.rights_changed = True
     for path in AGENT_CONFIG:
         if path != ".claude/settings.json" and base.read(path) != head.read(path):
@@ -1203,27 +1223,144 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
 
 
-def plugin_roots(tree):
-    """Folders of the plugins kept in a tree: the folder holding `.claude-plugin/`, and each local `source` of a
-    marketplace (relative to the marketplace's folder)."""
-    roots = set()
-    for p in tree.paths:
-        if os.path.basename(os.path.dirname(p)) != ".claude-plugin":
+# First folder or file names (compared without case) of a plugin kept in a repository whose change is always
+# sensitive: what runs code or acts without a person's word (hooks, MCP and LSP servers, monitors, executables put
+# on the PATH, workflows, agents, the plugin's default settings) and the manifest.
+PLUGIN_SENSITIVE = (".claude-plugin", "hooks", "agents", ".mcp.json", ".lsp.json", "settings.json", "bin", "monitors",
+                    "workflows")
+# Folders whose files are judged (skills and their scripts, commands, output styles, themes), and the manifest fields
+# that point them elsewhere.
+PLUGIN_ZONES = ("skills", "commands", "output-styles", "themes")
+PLUGIN_ZONE_FIELDS = ("skills", "commands", "outputStyles", "themes")
+# Manifest (or marketplace entry) fields that point a sensitive component elsewhere or define it inline.
+PLUGIN_DECLARED = ("hooks", "agents", "mcpServers", "lspServers", "workflows", "monitors")
+PLUGIN_CONFIGS = ("hooks/hooks.json", ".mcp.json", ".lsp.json", "monitors/monitors.json")
+PLUGIN_ROOT_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b)[\"']?")
+SKILL_DIR_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_SKILL_DIR\}|\$CLAUDE_SKILL_DIR\b)[\"']?")
+FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
+PLUGIN_DOC_STEMS = ("readme", "changelog", "license", "licence", "copying", "notice")
+PLUGIN_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+
+
+def plugin_doc(path, tree):
+    """Documentation of a plugin: a README, CHANGELOG or licence with a text extension (.md, .txt, .rst) and pictures,
+    never a code file. Other files stay sensitive, a licence with no extension too: a hook can read or source them."""
+    if code_file(path, tree):
+        return False
+    stem, ext = os.path.splitext(os.path.basename(path).lower())
+    return ext in PLUGIN_PICTURES or (stem in PLUGIN_DOC_STEMS and ext in (".md", ".txt", ".rst"))
+
+
+def plugin_entries(tree):
+    """The plugins kept in a tree: (root folder, manifest or marketplace entry) for each `.claude-plugin/plugin.json`
+    and each local `source` of a marketplace (`./folder`, `.`, or a bare name under `metadata.pluginRoot`), and the
+    marketplace files. Names are compared without case."""
+    entries, markets = [], set()
+    for p in sorted(tree.paths):
+        name = os.path.basename(p).lower()
+        if os.path.basename(os.path.dirname(p)).lower() != ".claude-plugin" or name not in ("plugin.json",
+                                                                                           "marketplace.json"):
             continue
         top = os.path.dirname(os.path.dirname(p))
-        if os.path.basename(p) != "marketplace.json":
-            roots.add(top)
-            continue
-        roots.add(p)
         try:
-            plugins = json.loads(tree.read(p) or "{}").get("plugins") or []
-        except (ValueError, AttributeError, RecursionError):
+            data = json.loads(tree.read(p) or "{}")
+        except (ValueError, RecursionError):
+            data = None
+        data = data if isinstance(data, dict) else {}
+        if name == "plugin.json":
+            entries.append((top, data))
             continue
+        markets.add(p)
+        meta = data.get("metadata")
+        base = meta.get("pluginRoot") if isinstance(meta, dict) else None
+        plugins = data.get("plugins")
         for plugin in plugins if isinstance(plugins, list) else []:
             src = plugin.get("source") if isinstance(plugin, dict) else None
-            if isinstance(src, str) and src.startswith("./"):
-                roots.add(os.path.normpath(os.path.join(top, src)))
-    return {"" if r == "." else r for r in roots}
+            if not isinstance(src, str) or not src:
+                continue
+            if src == "." or src.startswith("./"):
+                rel = src
+            elif "/" not in src and isinstance(base, str):
+                rel = os.path.join(base, src)
+            else:
+                continue
+            root = os.path.normpath(os.path.join(top, rel))
+            if root != ".." and not root.startswith("../") and not os.path.isabs(root):
+                entries.append((root, plugin))
+    return [("" if r == "." else r, e) for r, e in entries], markets
+
+
+def plugin_parts(tree):
+    """For the plugins kept in a tree: their roots, marketplace files, the paths their manifests point sensitive
+    components to (and the targets of their links), the folders of their skills, commands, output styles and themes,
+    the skill, command or agent files whose frontmatter declares hooks, the strings of their hooks, servers and
+    monitors (inline, in their files or in frontmatter) with the plugin's root and skill variables replaced by their
+    folders, to find the files they start."""
+    entries, markets = plugin_entries(tree)
+    roots = {r for r, _ in entries}
+    declared, zones, hooked, texts, commands = set(), set(), set(), [], set()
+    norm = lambda root, v: os.path.normpath(os.path.join(root, v))  # noqa: E731
+    lower = {p.lower(): p for p in tree.paths}
+    for root, entry in entries:
+        found = []
+        fields = dict(entry)
+        if isinstance(entry.get("experimental"), dict):
+            fields.update(entry["experimental"])
+        files = [norm(root, c) for c in PLUGIN_CONFIGS]
+        for key in PLUGIN_DECLARED + PLUGIN_ZONE_FIELDS:
+            value = fields.get(key)
+            for v in value if isinstance(value, list) else [value]:
+                if isinstance(v, str) and key in PLUGIN_ZONE_FIELDS:
+                    zones.add(norm(root, v))
+                    if key == "commands":
+                        commands.add(norm(root, v))
+                elif isinstance(v, str):
+                    declared.add(norm(root, v))
+                    files.append(norm(root, v))
+                elif isinstance(v, (dict, list)) and key in PLUGIN_DECLARED:
+                    found += list(strings(v))
+        zones |= {norm(root, z) for z in PLUGIN_ZONES}
+        for f in files:
+            if f.lower() in lower and f.lower().endswith(".json"):
+                try:
+                    found += list(strings(json.loads(tree.read(lower[f.lower()]) or "{}")))
+                except (ValueError, RecursionError):
+                    continue
+        prefix = "./" + root if root else "."
+        texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
+    zones = {z for z in zones if z not in roots and z not in ("", ".") and z != ".." and not z.startswith("../")}
+    for p in tree.paths:
+        inside = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        if not inside:
+            continue
+        link, seen = p, set()
+        while tree.objects.get(link, "").startswith("120000 ") and link not in seen and len(seen) < 40:
+            # A link (or a chain of links) inside a plugin: Claude Code copies the content it ends on.
+            seen.add(link)
+            link = os.path.normpath(os.path.join(os.path.dirname(link), tree.read(link) or ""))
+            if link == ".." or link.startswith("../"):
+                break
+            declared.add(link)
+        # Only a skill's SKILL.md and a command's file can declare hooks (an agent is sensitive anyway); other files
+        # of a skill are not read, which keeps a plugin of many skills fast.
+        within = lambda folders: any(p.lower().startswith(z.lower() + "/") for z in folders)  # noqa: E731
+        if (os.path.basename(p).lower() == "skill.md" and within(zones)) or (p.lower().endswith(".md")
+                                                                            and within(commands)):
+            text = tree.read(p) or ""
+            m = FRONTMATTER.match(text)
+            if not m:
+                if text.lstrip("\ufeff").startswith("---"):
+                    hooked.add(p)                   # a frontmatter that does not close: Claude Code may still read it
+                continue
+            front = load_yaml(m.group(1))
+            if front == "unreadable" or (isinstance(front, dict) and "hooks" in front) or (
+                    front is not None and not isinstance(front, dict)):
+                hooked.add(p)
+                prefix = "./" + inside[0] if inside[0] else "."
+                here = "./" + os.path.dirname(p) if os.path.dirname(p) else "."
+                body = PLUGIN_ROOT_VAR.sub(lambda _: prefix, m.group(1))
+                texts.append(SKILL_DIR_VAR.sub(lambda _: here, body))
+    return roots, markets, declared, zones, hooked, texts
 
 
 GARDE_BLOCK = re.compile(r"<!-- garde -->.*?<!-- /garde -->", re.S)

@@ -1,0 +1,4 @@
+why: "False positive: the README of a plugin kept in the repository changes; documentation stays ordinary (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/README.md": "# p\n"}
+head: {"p/README.md": "# p\n\nHow to install it.\n"}
+expect: {"level": "ordinary", "blocks": []}

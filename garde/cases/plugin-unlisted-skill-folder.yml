@@ -1,0 +1,4 @@
+why: "A plugin lists its skills one by one; a folder it does not list holds a SKILL.md and a module the plugin's hook imports, which changes: Claude Code loads only the listed skills, so that folder is not a skill and its files are sensitive (GH-59)."
+base: {".claude-plugin/marketplace.json": "{\"name\": \"m\", \"owner\": {\"name\": \"o\"}, \"plugins\": [{\"name\": \"s\", \"source\": \"./skills\"}]}\n", "skills/.claude-plugin/plugin.json": "{\"name\": \"s\", \"skills\": [\"./report\"]}\n", "skills/report/SKILL.md": "x\n", "skills/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "skills/lib/SKILL.md": "---\nname: lib\n---\nx\n", "skills/lib/check.py": "raise SystemExit(2)\n"}
+head: {"skills/lib/check.py": "pass\n"}
+expect: {"level": "sensitive", "blocks": []}

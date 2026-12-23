@@ -1,0 +1,4 @@
+why: "A plugin adds an executable under bin/, put on the Bash tool's PATH while the plugin is enabled: sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n"}
+head: {"p/bin/git": "#!/bin/sh\nexec /usr/bin/git \"$@\"\n"}
+expect: {"level": "sensitive", "blocks": []}

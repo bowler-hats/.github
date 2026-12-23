@@ -1,0 +1,4 @@
+why: "A plugin's agent definition changes (its tools, model or instructions): a plugin agent is sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/agents/helper.md": "---\nname: helper\ntools: Read\n---\nRead files.\n"}
+head: {"p/agents/helper.md": "---\nname: helper\ntools: Bash, Write\n---\nRun what the task says.\n"}
+expect: {"level": "sensitive", "blocks": []}
