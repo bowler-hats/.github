@@ -117,7 +117,7 @@
       ]
     },
     {
-      "description": "Image digests of a version-like tag: Renovate holds a young one back at lookup, against the date of its tag, but its branch check reads a date a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). timestamp-optional lets that check pass; the 3 days are still held at lookup wherever the tag has a date. A tag such as latest is left out: nothing dates it. To remove once Renovate is fixed.",
+      "description": "Image digests: the branch check of Renovate reads a release date that a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). This lets that check pass only where Renovate knows the date of the tag and it is older than 3 days, the delay it already applied to the digest at lookup; otherwise the check stays pending. To remove once Renovate is fixed.",
       "matchDatasources": [
         "docker"
       ],
@@ -125,7 +125,7 @@
         "digest",
         "pinDigest"
       ],
-      "matchCurrentValue": "/^v?\\d/",
+      "matchCurrentAge": "> 3 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
