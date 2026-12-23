@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.2.0 (2026-12-23)
+The starter kit gains a private companion for public products: kit/companion/ holds the notes repository's instructions and handover settings, and the template's CLAUDE.md has a public variant without dev/. A public repository no longer starts with notes that could leak private names.
+
 ## v1.1.0 (2026-12-23)
 Renovate now opens a pull request when a repository's own Renovate file uses a deprecated option, and the shared preset marks a package without a release for a year as abandoned. It takes these two pieces of config:best-practices and leaves out the others, which are already here or would weaken the delay.
 

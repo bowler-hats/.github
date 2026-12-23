@@ -4,7 +4,8 @@
 # whenever the organization's control reports a FUSION gap. Idempotent.
 #
 # Usage: kit/repo-settings.sh [--create public|private] <repo> [<repo>...]
-#   --create  creates the repository in the organization first (skipped when it already exists)
+#   --create  creates the repository in the organization first (skipped when it already exists), with a first commit
+#             (README) so that its default branch exists and its first content arrives by pull request, as the rulesets require
 # Environment: ORG (default bowler-hats), GH (default gh). Needs an organization owner's gh: GitHub sets
 # delete_branch_on_merge to true only for an owner (the read-back catches a call accepted without effect).
 # Exit codes: 0 every repository applied and read back; 1 at least one failed (named on stderr); 2 usage.
@@ -40,7 +41,7 @@ for repo in "$@"; do
     if err=$("$GH" api "repos/$ORG/$repo" --jq .id 2>&1 >/dev/null); then
       :  # already there: only the settings are applied
     elif [[ "$err" == *"HTTP 404"* ]]; then
-      if ! "$GH" api -X POST "orgs/$ORG/repos" -f name="$repo" -f visibility="$visibility" "${SETTINGS[@]}" --jq .id >/dev/null; then
+      if ! "$GH" api -X POST "orgs/$ORG/repos" -f name="$repo" -f visibility="$visibility" -F auto_init=true "${SETTINGS[@]}" --jq .id >/dev/null; then
         echo "$repo: creation failed" >&2; status=1; continue
       fi
     else

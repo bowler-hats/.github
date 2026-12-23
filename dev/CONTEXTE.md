@@ -16,7 +16,7 @@ Place dans l'ensemble (décisions du mainteneur du 18/12/2026) : ce dépôt **ap
 - Dépendances (G10) et correcteur : `/mnt/project-files/github/remise-a-plat/cartes/carte-5-finale.md` (08/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-9-declencheur-design.md` (09/12) ; vérifié 09/12/2026
 - Lot 0.4b, découpage en PR et critères d'acceptation : `/mnt/project-files/github/remise-a-plat/lot-0.4b/criteres.md` (09/12) ; vérifié 09/12/2026
 - Préréglage Renovate, délais, images sans date, actions : `renovate-config.json` (09/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-1-delai-adoption.md` (08/12) ; vérifié 09/12/2026
-- Kit de départ, voie D (`pret.sh`), changie, réglages posés à la création : `kit/README.md` (20/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-3bis-ecriture-numero.md` (08/12, « D, forme finale » et note de 23h35) ; vérifié 23/12/2026
+- Kit de départ, voie D (`pret.sh`), changie, réglages posés à la création : `kit/README.md` (20/12 ; section « Public product » et `kit/companion/` le 23/12, GH-56), `/mnt/project-files/github/remise-a-plat/cartes/carte-3bis-ecriture-numero.md` (08/12, « D, forme finale » et note de 23h35) ; vérifié 23/12/2026
 - Consignes de session et de fusion : `CLAUDE.md` (23/12) ; vérifié 23/12/2026
 - Réutilisables Version, Image, Livraison (un fichier par job), leurs droits et appels : `release/README.md` (17/12) ; vérifié 23/12/2026
 - Garde v1, contrôles, niveaux, exceptions, lancement local, approbation signée et sa page, plugin `garde` (crochet avant poussée, refus d'une ligne `Owner-approval` non signée, noms privés, gardes de session, sous-agent `mecanique`) : `garde/README.md` (20/12), `garde/approval.py` (20/12), `garde/hooks/garde_hook.py` (21/12) ; vérifié 23/12/2026
