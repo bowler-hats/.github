@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.3.0 (2026-12-23)
+In a public repository, pret.sh now refuses a pull request whose body lacks four English lines (What, Why, Unchanged, Risk) followed by a French detail section, so that anyone can read the change at a glance and the detail stays in the maintainer's language. A repository for a French-speaking public opts out with the line Language case: francophone in its CLAUDE.md, and private repositories and bots are not concerned.
+
 ## v1.2.0 (2026-12-23)
 The starter kit gains a private companion for public products: kit/companion/ holds the notes repository's instructions and handover settings, and the template's CLAUDE.md has a public variant without dev/. A public repository no longer starts with notes that could leak private names.
 

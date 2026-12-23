@@ -1,3 +1,0 @@
-kind: Feature
-body: 'In a public repository, pret.sh now refuses a pull request whose body lacks four English lines (What, Why, Unchanged, Risk) followed by a French detail section, so that anyone can read the change at a glance and the detail stays in the maintainer''s language. A repository for a French-speaking public opts out with the line Language case: francophone in its CLAUDE.md, and private repositories and bots are not concerned.'
-time: 2026-12-23T22:39:18.646489809Z
