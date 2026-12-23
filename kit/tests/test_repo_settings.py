@@ -86,7 +86,7 @@ class RepoSettings(unittest.TestCase):
     def test_create_then_set(self):
         p = self.run_script("--create", "private", "fresh")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue(any("POST" in c and "visibility=private" in c for c in self.calls()))
+        self.assertTrue(any("POST" in c and "visibility=private" in c and "auto_init=true" in c for c in self.calls()))
         self.assertIn("fresh: true true false false PR_TITLE PR_BODY", p.stdout)
 
     def test_create_skips_an_existing_repository(self):

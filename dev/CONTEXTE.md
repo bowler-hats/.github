@@ -14,7 +14,7 @@ Dépôt public `.github` de l'org `bowler-hats` : profil de l'org (`profile/`), 
 - Dépendances (G10) et correcteur : `/mnt/project-files/github/remise-a-plat/cartes/carte-5-finale.md` (08/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-9-declencheur-design.md` (09/12) ; vérifié 09/12/2026
 - Lot 0.4b, découpage en PR et critères d'acceptation : `/mnt/project-files/github/remise-a-plat/lot-0.4b/criteres.md` (09/12) ; vérifié 09/12/2026
 - Préréglage Renovate, délais, images sans date, actions : `renovate-config.json` (09/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-1-delai-adoption.md` (08/12) ; vérifié 09/12/2026
-- Kit de départ, voie D (`pret.sh`), changie : `kit/README.md` (10/12), `/mnt/project-files/github/remise-a-plat/cartes/carte-3bis-ecriture-numero.md` (08/12, « D, forme finale » et note de 23h35) ; vérifié 10/12/2026
+- Kit de départ, voie D (`pret.sh`), changie : `kit/README.md` (10/12 ; section « Public product » et `kit/companion/` le 23/12, GH-56), `/mnt/project-files/github/remise-a-plat/cartes/carte-3bis-ecriture-numero.md` (08/12, « D, forme finale » et note de 23h35) ; vérifié 23/12/2026
 - Consignes de session et de fusion : `CLAUDE.md` (10/12) ; vérifié 10/12/2026
 - Réutilisables Version, Image, Livraison (un fichier par job), leurs droits et appels : `release/README.md` (10/12) ; vérifié 10/12/2026
 - Garde v1, contrôles, niveaux, exceptions, lancement local, approbation signée et sa page, plugin `garde` (crochet avant poussée, refus d'une ligne `Owner-approval` non signée) : `garde/README.md` (10/12), `garde/approval.py` (10/12), `garde/hooks/garde_hook.py` (10/12) ; vérifié 10/12/2026

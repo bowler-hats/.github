@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The starter kit gains a private companion for public products: kit/companion/ holds the notes repository''s instructions and handover settings, and the template''s CLAUDE.md has a public variant without dev/. A public repository no longer starts with notes that could leak private names.'
+time: 2026-12-23T21:59:36.85381839Z
