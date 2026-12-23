@@ -2,7 +2,7 @@
 
 # Contexte — .github
 
-À jour du 23/12/2026, étiquette **v1.0.2** (21/12). Première version publiée par la CI : v0.1.0, à la fusion de la PR #16.
+À jour du 23/12/2026, étiquette **v1.1.0** (23/12). Première version publiée par la CI : v0.1.0, à la fusion de la PR #16.
 
 ## Objet
 Dépôt public `.github` de l'org `bowler-hats` : profil de l'org (`profile/`), politique de sécurité par défaut (`SECURITY.md`) et les pièces communes du système de règles des dépôts : la garde, qu'un ruleset d'org exige sur les dépôts où elle est posée (`garde.yml`, son script, ses configurations, ses cas d'attaque publics) et le Check du dépôt (job `check`), le préréglage Renovate (`renovate-config.json`), la source du plugin `garde` et sa place de marché, le texte du bloc `<!-- garde -->` (`garde/claude-block.md`), le kit de départ (`kit/`) et les workflows réutilisables.
