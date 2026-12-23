@@ -117,6 +117,18 @@
       ]
     },
     {
+      "description": "Image digests of a version-like tag: Renovate holds a young one back at lookup, against the date of its tag, but its branch check reads a date a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). timestamp-optional lets that check pass; the 3 days are still held at lookup wherever the tag has a date. A tag such as latest is left out: nothing dates it. To remove once Renovate is fixed.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest"
+      ],
+      "matchCurrentValue": "/^v?\\d/",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "Docker registries other than Docker Hub (ghcr.io, mcr.microsoft.com...) give Renovate no release date, so the default timestamp-required would hold their updates forever: they are raised without an age check and never merge by themselves; merge them no earlier than 3 days after the upstream release.",
       "matchDatasources": [
         "docker"
