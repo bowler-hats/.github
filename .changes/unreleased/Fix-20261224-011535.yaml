@@ -1,3 +1,0 @@
-kind: Fix
-body: The starter kit's pret.sh no longer merges a Renovate pull request before its release age is met once commits were added to its branch. It reads renovate/stability-days on Renovate's own commit, since the new head carries no such status.
-time: 2026-12-24T01:15:35.513784194Z
