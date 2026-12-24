@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.3.2 (2026-12-24)
+Renovate could leave the 3 day age check pending for good on a Docker image digest update, so the pull request never turned green. The shared preset now lets that check pass when Renovate knows the tag itself is more than 3 days old; a shortened node tag still waits.
+
 ## v1.3.1 (2026-12-23)
 The shared Renovate preset now also updates the dependencies kept in test folders, which the preset it builds on skips. Each repository had to undo that by itself, and one that forgot let its test tools age without a word.
 
