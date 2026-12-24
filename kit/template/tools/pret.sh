@@ -118,26 +118,40 @@ jobs_of() {
     END { emit() }'
 }
 required_from_rules() {
-  local rules id path ref w job
+  # Fails closed: a rule it cannot read, a workflow it cannot read or that gives no job, and an empty list stop pret.sh.
+  local rules checks wfs id path ref w jobs job
   rules=$(api "repos/$repo/rules/branches/$base?per_page=100") || die "cannot read the rules of branch $base"
-  jq -r '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' <<<"$rules"
+  jq -e 'type == "array"' >/dev/null 2>&1 <<<"$rules" || die "the rules of branch $base are not a list"
+  checks=$(jq -er '[.[] | select(.type == "required_status_checks")
+                    | (.parameters.required_status_checks // error("no checks"))[] | (.context // error("no context"))] | .[]' \
+           <<<"$rules" 2>/dev/null) || [ -z "$(jq -r '.[] | select(.type == "required_status_checks") | .type' <<<"$rules")" ] ||
+    die "cannot read the required checks in the rules of branch $base"
+  wfs=$(jq -er '[.[] | select(.type == "workflows") | (.parameters.workflows // error("no workflows"))[]
+                 | [(.repository_id // error("no id")), (.path // error("no path")), (.sha // .ref // "")] | @tsv] | .[]' \
+        <<<"$rules" 2>/dev/null) || [ -z "$(jq -r '.[] | select(.type == "workflows") | .type' <<<"$rules")" ] ||
+    die "cannot read the required workflows in the rules of branch $base"
+  [ -z "$checks" ] || printf '%s\n' "$checks"
   while IFS=$'\t' read -r id path ref; do
     [ -n "$id" ] || continue
-    w=$(api "repositories/$id/contents/$path${ref:+?ref=$ref}" --jq .content | base64 -d) ||
+    w=$(api "repositories/$id/contents/$path${ref:+?ref=$ref}" --jq .content) && w=$(base64 -d <<<"$w") ||
       die "cannot read the workflow $path that the rules of branch $base require"
+    jobs=$(jobs_of <<<"$w")
+    [ -n "$jobs" ] || die "no job read in the workflow $path that the rules of branch $base require: set PRET_REQUIRED"
     while IFS= read -r job; do
       case $job in
         '!'*) die "the workflow $path that the rules of branch $base require has a job that calls a reusable workflow (${job#!}): set PRET_REQUIRED";;
-        *'${{'*) die "the workflow $path that the rules of branch $base require names a job with an expression: set PRET_REQUIRED";;
+        *'${{'*|*'#'*) die "the workflow $path that the rules of branch $base require names a job that cannot be told: set PRET_REQUIRED";;
       esac
       printf '%s\n' "$job"
-    done < <(jobs_of <<<"$w")
-  done < <(jq -r '.[] | select(.type == "workflows") | .parameters.workflows[] | [.repository_id, .path, (.ref // "")] | @tsv' <<<"$rules")
+    done <<<"$jobs"
+  done <<<"$wfs"
 }
 if [ -z "${PRET_REQUIRED+x}" ]; then
   required=$(required_from_rules) || exit 1
   PRET_REQUIRED=$(sort -u <<<"$required" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')
-  say "required checks, from the rules of branch $base: ${PRET_REQUIRED:-none}"
+  [ -n "$PRET_REQUIRED" ] ||
+    die "the rules of branch $base require no check (a classic branch protection is not read): set PRET_REQUIRED, '' to wait for none"
+  say "required checks, from the rules of branch $base: $PRET_REQUIRED"
 fi
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }

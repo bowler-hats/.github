@@ -1083,6 +1083,8 @@ class FakeApi:
             return {"access_token": "at"}, {}
         if url == "https://api.anthropic.com/v1/messages":
             v, stop = self.verdicts.pop(0), self.stops.pop(0)
+            if v == "DOWN":
+                raise garde.urllib.error.URLError("down")
             text = v if v not in ("PASS", "BLOCK") else json.dumps({"verdict": v, "reasons": ["r"]})
             content = [{"type": "thinking", "thinking": "", "signature": "s"}]
             if stop == "refusal":
@@ -1208,6 +1210,15 @@ class Judge(unittest.TestCase):
         line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
         self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "BLOCK", "PASS")}, [line]), 1)
         self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "maybe", "PASS")}, [line]), 1)
+
+    def test_a_block_received_before_an_outage_stands(self):
+        """Review B2: the first answer BLOCK, then the two others down: the BLOCK is kept, signed or not, and for a
+        judged change without rights too (an outage alone would only warn)."""
+        self.key = Passkey()
+        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
+        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("BLOCK", "DOWN", "DOWN")}, [line]), 1)
+        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("BLOCK", "DOWN", "DOWN"))), 1)
+        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "DOWN", "DOWN"))), 0)
 
     def test_server_error_and_rate_limit_are_outages(self):
         for status in (500, 503, 429):

@@ -2425,14 +2425,22 @@ def judge(a, ev, target, garde_dir=None):
             return 1
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
+    verdicts = []  # kept outside the try: a verdict already given is never lost to a later outage
     try:
         token = anthropic_token()
-        first = ask_judge(token, payload, model)
+        verdicts.append(ask_judge(token, payload, model))
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            rest = list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
+            verdicts += list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
     except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
         outage = network_error(e)
         hard = not outage or a.level == "sensitive" or a.rights_changed
+        blocked = [v for v in verdicts if v["verdict"] == "BLOCK"]
+        if blocked:
+            # A BLOCK received before the outage stands: neither the outage nor the owner's signature lifts it.
+            summary("juge: %s after a BLOCK (%s); fails\n- BLOCK: %s" % (
+                "outage" if outage else "failure", str(e)[:300], "; ".join(map(str, blocked[0].get("reasons", [])))))
+            print("::error title=garde juge::blocked by the judge")
+            return 1
         # A sensitive pull request whose head the owner approved (the lock's own test) does not wait for the judge
         # through an outage: the owner's signature is the stronger gate, and the judge must not hold a signed change.
         signed = False
@@ -2449,7 +2457,6 @@ def judge(a, ev, target, garde_dir=None):
         if hard:
             print("::error title=garde juge::judge unavailable for a %s change" % a.level)
         return 1 if hard else 0
-    verdicts = [first] + rest
     lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts))]
     for v in verdicts:
         lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, v.get("reasons", []))))]
