@@ -10,6 +10,8 @@ import datetime
 import glob
 import io
 import json
+import hashlib
+import struct
 import os
 import re
 import random
@@ -18,6 +20,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -766,6 +769,93 @@ class Tools(unittest.TestCase):
             for repo, run in runs:
                 self.assertEqual(run.result(), ["G1"] if repo == dirty else [], repo)
         self.assertLessEqual(set(glob.glob(os.path.join(TOOLS, "scan-*"))), before, "each run removes its own folder")
+
+    def test_a_cache_written_in_the_clone_does_not_hide_a_commit(self):
+        """A commit-graph written in the clone can give a commit another tree than its own: the scan reads the
+        objects themselves, so the secret of that commit is still found (GH-81)."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        repo = new_repo(tmp)
+        write_tree(repo, {"config.py": "TOKEN = 'none'\n"})
+        commit(repo, "one")
+        write_tree(repo, {"config.py": "TOKEN = '%s'\n" % fake_token()})
+        commit(repo, "two")
+        git = lambda *a: subprocess.run(["git", "-C", repo] + list(a), check=True, capture_output=True,  # noqa: E731
+                                        text=True).stdout.strip()
+        git("commit-graph", "write", "--reachable")
+        path = os.path.join(repo, ".git", "objects", "info", "commit-graph")
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        chunks = {}
+        for i in range(data[6] + 1):
+            cid, off = struct.unpack(">4sQ", data[8 + 12 * i:20 + 12 * i])
+            chunks[cid] = off
+        oidl, cdat = chunks[b"OIDL"], chunks[b"CDAT"]
+        oids = [bytes(data[oidl + 20 * i:oidl + 20 * i + 20]).hex() for i in range((cdat - oidl) // 20)]
+        at = cdat + 36 * oids.index(git("rev-parse", "HEAD"))
+        data[at:at + 20] = bytes.fromhex(git("rev-parse", "HEAD~1^{tree}"))  # commit two now shows one's tree
+        data[-20:] = hashlib.sha1(bytes(data[:-20])).digest()
+        os.chmod(path, 0o644)
+        with open(path, "wb") as f:
+            f.write(data)
+        self.assertEqual(git("log", "-1", "--format=%T"), git("rev-parse", "HEAD~1^{tree}"), "git log reads the cache")
+        self.assertScanStops(repo)
+
+    def assertScanStops(self, repo):
+        """The scan finds the secret, or fails (which blocks the push and the check): never a clean pass."""
+        a = garde.Analysis()
+        try:
+            garde.run_tools(a, repo, ROOT, TOOLS, [], secrets_only=True)
+        except SystemExit:
+            return
+        self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
+    def test_a_forged_pack_index_does_not_hide_a_blob(self):
+        """A newer pack whose index gives the secret blob's id to a clean blob: git log in the clone reads the clean
+        one, a transfer sends the real one. The scan fetches the objects (hashed on receipt), so it reads the real one
+        (GH-81)."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        repo = new_repo(tmp)
+        write_tree(repo, {"a.txt": "base\n"})
+        commit(repo, "one")
+        write_tree(repo, {"s.txt": "token=%s\n" % fake_token()})
+        commit(repo, "two")
+        sh = lambda cwd, *a, **k: subprocess.run(list(a), cwd=cwd, check=True, capture_output=True,  # noqa: E731
+                                                 text=True, **k).stdout.strip()
+        secret = sh(repo, "git", "rev-parse", "HEAD:s.txt")
+        sh(repo, "git", "repack", "-adbq")
+        side = os.path.join(tmp, "side.git")
+        sh(tmp, "git", "init", "-q", "--bare", side)
+        with open(os.path.join(side, "objects", "info", "alternates"), "w") as f:
+            f.write(os.path.join(repo, ".git", "objects") + "\n")
+        clean = sh(side, "git", "hash-object", "-w", "--stdin", input="token=clean\n")
+        ids = [x.split()[0] for x in sh(repo, "git", "rev-list", "--objects", "--all").splitlines()]
+        name = sh(side, "git", "pack-objects", "-q", os.path.join(tmp, "p"),
+                  input="\n".join([x for x in ids if x != secret] + [clean]) + "\n")
+        idx = os.path.join(tmp, "p-%s.idx" % name)
+        with open(idx, "rb") as f:
+            d = f.read()
+        n = struct.unpack(">I", d[8 + 255 * 4:8 + 256 * 4])[0]
+        o = 1032
+        oids = [d[o + 20 * i:o + 20 * i + 20] for i in range(n)]
+        crc = [d[o + 20 * n + 4 * i:o + 20 * n + 4 * i + 4] for i in range(n)]
+        off = [d[o + 24 * n + 4 * i:o + 24 * n + 4 * i + 4] for i in range(n)]
+        oids = [bytes.fromhex(secret) if x == bytes.fromhex(clean) else x for x in oids]
+        order = sorted(range(n), key=lambda i: oids[i])
+        out = d[:8] + b"".join(struct.pack(">I", sum(1 for x in oids if x[0] <= b)) for b in range(256)) + \
+            b"".join(oids[i] for i in order) + b"".join(crc[i] for i in order) + b"".join(off[i] for i in order) + \
+            d[o + 28 * n:-20]
+        out += hashlib.sha1(out).digest()
+        pack = os.path.join(repo, ".git", "objects", "pack", "pack-%s" % name)
+        shutil.copy(os.path.join(tmp, "p-%s.pack" % name), pack + ".pack")
+        with open(pack + ".idx", "wb") as f:
+            f.write(out)
+        later = time.time() + 3600
+        for ext in (".pack", ".idx"):
+            os.utime(pack + ext, (later, later))
+        self.assertIn("token=clean", sh(repo, "git", "log", "-p", "-1", "--format="), "git log reads the forged index")
+        self.assertScanStops(repo)
 
     def test_gitleaksignore_of_the_pull_request_is_ignored(self):
         tmp = tempfile.mkdtemp()

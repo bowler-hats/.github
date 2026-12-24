@@ -1464,8 +1464,9 @@ def plugin_entries(tree):
         if os.path.basename(os.path.dirname(p)).lower() != ".claude-plugin":
             continue
         top = os.path.dirname(os.path.dirname(p))
-        if name not in ("plugin.json", "marketplace.json"):
+        if os.path.basename(p) not in ("plugin.json", "marketplace.json"):
             bare.add(top)                           # a plugin folder whose manifest may be absent (it is optional)
+        if name not in ("plugin.json", "marketplace.json"):
             continue
         try:
             data = json.loads(tree.read(p) or "{}")
@@ -1922,23 +1923,27 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
     work = tempfile.mkdtemp(prefix="scan-", dir=tools_dir)
     try:
         # gitleaks reads a .gitleaksignore at the root of what it scans, and in a git directory: it scans a bare
-        # repository of its own, which borrows the target's objects (nothing copied) and holds only the refs it scans.
+        # repository of its own, which holds only the refs it scans.
         # git runs without the machine's or the clone's configuration (a colour, a signature check or a text conversion
         # would change the output gitleaks parses, which it then reads as empty), and with --remerge-diff, so that what
         # a merge commit adds while resolving it is read too (GH-69).
         scan, rep = os.path.join(work, "scan.git"), os.path.join(work, "gitleaks.json")
         git(work, "init", "-q", "--bare", scan)
-        objects = git(target, "rev-parse", "--path-format=absolute", "--git-path", "objects").strip()
-        with open(os.path.join(scan, "objects", "info", "alternates"), "w", encoding="utf-8") as f:
-            f.write(objects + "\n")
-        git(scan, "update-ref", "refs/heads/scan", git(target, "rev-parse", "--verify", head + "^{commit}").strip())
+        # The objects are fetched, never borrowed: a fetch hashes every object it receives, so nothing the clone keeps
+        # beside them (an index, a cache, a replacement) can make the scan read another content than a commit's own;
+        # a clone whose objects do not match fails the fetch, which blocks (GH-81).
+        wants = ["+%s:refs/heads/scan" % git(target, "rev-parse", "--verify", head + "^{commit}").strip()]
         revs = "refs/heads/scan"
         if since:
             # Only the commits after `since` (the plugin before a push).
-            git(scan, "update-ref", "refs/heads/since",
-                git(target, "rev-parse", "--verify", since + "^{commit}").strip())
+            wants.append("+%s:refs/heads/since" % git(target, "rev-parse", "--verify", since + "^{commit}").strip())
             revs = "refs/heads/since..refs/heads/scan"
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0",
+        git(scan, "-c", "protocol.version=2", "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags",
+            "--no-write-fetch-head", target, *wants)
+        # git reads the objects themselves, without a commit-graph, a multi-pack index or replacements (GH-81).
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
+                   GIT_CONFIG_KEY_0="core.commitGraph", GIT_CONFIG_VALUE_0="false",
+                   GIT_CONFIG_KEY_1="core.multiPackIndex", GIT_CONFIG_VALUE_1="false", GIT_NO_REPLACE_OBJECTS="1",
                    GIT_ATTR_NOSYSTEM="1", HOME=tools_dir, XDG_CONFIG_HOME=os.path.join(tools_dir, "no-ignore"))
         env.pop("GIT_CONFIG_PARAMETERS", None)
         env.pop("GIT_DIR", None)
