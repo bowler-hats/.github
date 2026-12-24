@@ -1,0 +1,3 @@
+kind: Feature
+body: The kit's merge script now reads the checks it waits for from the rules active on the base branch (required status checks and the jobs of required workflows) instead of a fixed list, so a repository the guard does not cover no longer waits for it. The judge no longer fails a sensitive pull request whose head the owner already signed when the Claude API is out, and the guard's README gives the judge's budget and what to do in each outage.
+time: 2026-12-24T14:00:00.000000000Z
