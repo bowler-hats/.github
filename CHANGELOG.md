@@ -2,6 +2,14 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.4.0 (2026-12-24)
+The guard now rates a plugin kept in a repository by what it does. A plugin that runs or acts by itself (hooks, agents, servers, monitors, executables, settings, a hook in a frontmatter, a link) has every file sensitive, while every file of a plugin of skills, commands, output styles and themes is judged; its manifest, those parts and what they start are always sensitive.
+The guard blocks a job added without timeout-minutes or whose limit is removed (G13), and the starter kit's check stops a run replaced by a newer push to the same pull request. A hung or outdated job held its runner until GitHub's six-hour default or the end of a useless run.
+The plugin hook now runs gitleaks on the commits each push sends, merge resolutions included and without the local git configuration, installed once for Linux or macOS, so a secret is stopped before it reaches GitHub. A pushed tag that names a file rather than a commit is refused, since gitleaks reads commits only.
+Check G6 now requires ready_for_review when any job of the check chain, or any of their steps, skips drafts, not only the check job. A draft skip elsewhere on the chain would otherwise let the required check pass untested once the pull request is ready.
+What a repository declares that runs or acts by itself, outside a plugin, is now sensitive like an active plugin's parts: agent settings beyond permissions (hooks, status line, helpers, plugins, environment), MCP servers, subagents, hooks in a Markdown frontmatter, and the files they start. A change of the permissions or of plain instructions stays judged.
+The guard's secret scan reads each commit from its own objects only, ignoring caches kept in the clone. A cache written in a clone could otherwise change what the scan reads before a push.
+
 ## v1.3.3 (2026-12-24)
 The starter kit's pret.sh no longer merges a Renovate pull request before its release age is met once commits were added to its branch. It reads renovate/stability-days on Renovate's own commit, since the new head carries no such status.
 

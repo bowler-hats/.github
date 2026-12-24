@@ -1,3 +1,0 @@
-kind: Feature
-body: "What a repository declares that runs or acts by itself, outside a plugin, is now sensitive like an active plugin's parts: agent settings beyond permissions (hooks, status line, helpers, plugins, environment), MCP servers, subagents, hooks in a Markdown frontmatter, and the files they start. A change of the permissions or of plain instructions stays judged."
-time: 2026-12-24T01:30:00.000000000Z
