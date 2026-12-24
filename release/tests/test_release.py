@@ -268,6 +268,105 @@ class VersionCheck(unittest.TestCase):
         self.assertFails(self.check(), "is not what changie writes")
 
 
+class VersionCheckByHand(unittest.TestCase):
+    """version-check.yml started by hand or on a schedule: checked against the default branch as it is now
+    (GH-82)."""
+    setUp, changie, feature, release = VersionCheck.setUp, VersionCheck.changie, VersionCheck.feature, \
+        VersionCheck.release
+
+    @staticmethod
+    def workflow():
+        with open(os.path.join(ROOT, ".github", "workflows", "version-check.yml"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_events_the_workflow_accepts(self):
+        run = re.search(r"- name: Source of this workflow\n.*?run: \|\n(.*?)(?=\n      - )", self.workflow(),
+                        re.S).group(1)
+        script = "\n".join(line[10:] for line in run.splitlines())
+        job = json.dumps({"workflow_repository": "bowler-hats/.github", "workflow_sha": "a" * 40})
+        for event, ok in (("pull_request", True), ("merge_group", True), ("push", True), ("workflow_dispatch", True),
+                          ("schedule", True), ("pull_request_target", False), ("", False)):
+            r = sh(self.d, "bash", "-ec", script, env={"JOB": job, "EVENT": event, "GITHUB_OUTPUT": os.devnull},
+                   check=False)
+            self.assertEqual(r.returncode == 0, ok, (event, r.stdout))
+
+    def test_inputs_of_the_step(self):
+        text = self.workflow()
+        self.assertIn("\n          EVENT: ${{ github.event_name }}\n          BASE: ", text)
+        self.assertIn("\n          DEFAULT: ${{ github.event.repository.default_branch }}\n", text)
+        # Never --squashed from outside for a run by hand: a typed number would pass without its release commit.
+        self.assertIn("\n          SQUASHED: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') "
+                      "&& '--squashed' || '' }}\n", text)
+
+    def test_by_hand_no_default_branch_fails(self):
+        for default in ("", "gone", "main;true"):
+            r, _ = self.step("workflow_dispatch", default)
+            self.assertNotEqual(r.returncode, 0, default)
+            self.assertIn("::error::", r.stdout, default)
+
+    def test_by_hand_a_typed_version_on_an_up_to_date_branch_fails(self):
+        self.feature()
+        v = self.release()
+        git(self.d, "reset", "-q", "--soft", "main")
+        commit(self.d, "typed")
+        r, _ = self.step("workflow_dispatch")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('no "Release vX.Y.Z" commit', r.stdout + r.stderr, v)
+
+    def step(self, event, default="main"):
+        text = self.workflow()
+        run = re.search(r"- name: Version computed by changie on the base\n.*?run: \|\n(.*?)(?=\n  [a-z]|\Z)", text,
+                        re.S).group(1)
+        script = "\n".join(line[10:] for line in run.splitlines())
+        ws = os.path.join(self.tmp, "ws")
+        os.makedirs(ws, exist_ok=True)
+        if not os.path.exists(os.path.join(ws, ".common")):
+            os.symlink(ROOT, os.path.join(ws, ".common"))
+        out = os.path.join(self.tmp, "output")
+        open(out, "w").close()
+        git(self.d, "update-ref", "refs/remotes/origin/main", git(self.d, "rev-parse", "main"))
+        env = {"EVENT": event, "BASE": "", "DEFAULT": default, "SQUASHED": "", "GITHUB_WORKSPACE": ws,
+               "GITHUB_OUTPUT": out}
+        r = sh(self.d, "bash", "-c", script, env=env, check=False)
+        with open(out, encoding="utf-8") as f:
+            return r, f.read().strip()
+
+    def test_by_hand_a_branch_is_checked_against_the_default_branch(self):
+        self.feature()
+        r, _ = self.step("workflow_dispatch")
+        self.assertNotEqual(r.returncode, 0, "a fragment without its release commit fails by hand too")
+        v = self.release()
+        r, out = self.step("schedule")
+        self.assertEqual((r.returncode, out), (0, "version=" + v), r.stderr)
+
+    def test_by_hand_on_the_default_branch_against_its_parent(self):
+        self.feature()
+        v = self.release()
+        git(self.d, "checkout", "-q", "main")
+        git(self.d, "merge", "-q", "--squash", "work")
+        commit(self.d, "squashed")
+        r, out = self.step("workflow_dispatch")
+        self.assertEqual((r.returncode, out), (0, "version=" + v), r.stderr)
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## v9.0.0 (2026-12-09)\nTyped.\n"})
+        r, _ = self.step("workflow_dispatch")
+        self.assertNotEqual(r.returncode, 0, "a version typed on the default branch fails by hand")
+
+    def test_by_hand_the_default_branch_moved_on_since(self):
+        started = git(self.d, "rev-parse", "main")
+        self.feature()
+        v = self.release()
+        git(self.d, "checkout", "-q", "main")
+        git(self.d, "merge", "-q", "--squash", "work")
+        commit(self.d, "squashed")
+        git(self.d, "checkout", "-q", "--detach", started)
+        r, _ = self.step("workflow_dispatch")
+        self.assertEqual(r.returncode, 0, "a commit the default branch holds is not compared with a later version")
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## " + v + " (2026-12-09)\nTyped.\n"})
+        commit(self.d, "delivered", {"src.txt": "late"})
+        r, _ = self.step("workflow_dispatch")
+        self.assertNotEqual(r.returncode, 0, "a version typed on a branch behind fails by hand")
+
+
 class FakeGh(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
