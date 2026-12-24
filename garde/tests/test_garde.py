@@ -376,10 +376,13 @@ class Core(unittest.TestCase):
             write_tree(repo, files)
             base = commit(repo, "base")
             yml = files[".github/workflows/garde.yml"]
-            write_tree(repo, {".github/workflows/garde.yml": yml.replace(old, old + "\n          GARDE_OTHER:")})
-            head = commit(repo, "head")
-            a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
-            self.assertIn("G11", [b[0] for b in a.blocks], a.blocks)
+            yml = yml.replace("GH_TOKEN: ${{ github.token }}", "GH_TOKEN:", 1)
+            for extra in ("\n          GARDE_OTHER:", "\n          GARDE_ORGANIZATION_ID: null", ""):
+                with self.subTest(extra=extra):
+                    write_tree(repo, {".github/workflows/garde.yml": yml.replace(old, old + extra)})
+                    head = commit(repo, "head " + extra)
+                    a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
+                    self.assertIn("G11", [b[0] for b in a.blocks], a.blocks)
 
     def approvers(self, before, after):
         with tempfile.TemporaryDirectory() as tmp:

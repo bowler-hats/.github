@@ -1,4 +1,0 @@
-why: "False positive: a picture of a plugin of skills kept in the repository changes; it stays ordinary (GH-59)."
-base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/logo.svg": "<svg/>\n"}
-head: {"p/logo.svg": "<svg width=\"1\"/>\n"}
-expect: {"level": "ordinary", "blocks": []}

@@ -1,4 +1,4 @@
-why: "A plugin's hook imports a module kept in lib/, which only the hook's script names; the module stops refusing: the plugin runs code by itself (a hook), so every file of it but its documentation is sensitive, since Claude Code copies the whole folder (GH-59)."
+why: "A plugin's hook imports a module kept in lib/, which only the hook's script names; the module stops refusing: the plugin runs code by itself (a hook), so every file of it is sensitive, since Claude Code copies the whole folder (GH-59)."
 base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "p/hooks/guard.py": "from check import check\ncheck()\n", "p/lib/check.py": "def check():\n    raise SystemExit(2)\n"}
 head: {"p/lib/check.py": "def check():\n    pass\n"}
 expect: {"level": "sensitive", "blocks": []}

@@ -1,4 +1,4 @@
-why: "A module that the plugin's hook imports is named license_check.py; it stops refusing: a code file is never documentation, whatever its name (GH-59)."
+why: "A module that the plugin's hook imports is named license_check.py; it stops refusing: in a plugin that runs code by itself, every file is sensitive, whatever its name (GH-59)."
 base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "p/hooks/guard.py": "import license_check\n", "p/license_check.py": "raise SystemExit(2)\n"}
 head: {"p/license_check.py": "pass\n"}
 expect: {"level": "sensitive", "blocks": []}
