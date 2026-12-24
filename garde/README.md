@@ -112,7 +112,7 @@ The plugin also ships one subagent, `garde:mecanique` (`agents/mecanique.md`): a
 
 ## Exceptions
 
-`exceptions.json`, read from `main`, by repository id. G10 exceptions name a `package` as `name@version` and only dated ones count. `structural`: no end (a gitleaks false positive by fingerprint, a job whose purpose needs it). `dated`: `since` and `until`, 30 days at most, ignored outside that window. A change of this file is sensitive and merges before the pull request that needs it.
+`exceptions.json`, read from `main`, by repository id. G10 exceptions name a `package` as `name@version` and only dated ones count. G3 exceptions name a zizmor audit (`rule`) and a workflow file (`path`): the finding is then a warning, in that file of that repository only. `structural`: no end (a gitleaks false positive by fingerprint, a job whose purpose needs it). `dated`: `since` and `until`, 30 days at most, ignored outside that window. A change of this file is sensitive and merges before the pull request that needs it.
 
 ## Organization variables (owner)
 

@@ -2071,8 +2071,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             key = (loc.get("symbolic") or {}).get("key") or {}
             where = (key.get("Local") or {}).get("verbatim_path", "?") if isinstance(key, dict) else "?"
             row = (((loc.get("concrete") or {}).get("location") or {}).get("start_point") or {}).get("row")
-            a.block("G3", "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
-                "severity"), where.replace(target + "/", ""), row + 1 if isinstance(row, int) else "?"))
+            rel = where.replace(target + "/", "")
+            text = "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
+                "severity"), rel, row + 1 if isinstance(row, int) else "?")
+            # A structural exception names the audit and the workflow file, never a whole repository.
+            if excepted(exceptions, "G3", rule=f.get("ident"), path=rel):
+                a.warnings.append("G3 %s (structural exception)" % text)
+            else:
+                a.block("G3", text)
 
 
 # ---------------------------------------------------------------- G10 dependencies (mode garde, network)

@@ -490,6 +490,21 @@ class Core(unittest.TestCase):
         other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
         self.assertFalse(any(e.get("fingerprint") for e in other))
 
+    def test_zizmor_exception_names_the_audit_and_the_file(self):
+        """The comparison's app token (zizmor github-app): one structural G3 exception for that repository id, that
+        audit and that workflow file only, never another audit, file or repository."""
+        rid = 1491437120
+        valid, notes = garde.load_exceptions(ROOT, rid, TODAY)
+        self.assertEqual(notes, [])
+        g3 = [e for e in valid if e["control"] == "G3"]
+        self.assertEqual(len(g3), 1)
+        wf = ".github/workflows/controle.yml"
+        self.assertTrue(garde.excepted(valid, "G3", rule="github-app", path=wf))
+        self.assertFalse(garde.excepted(valid, "G3", rule="excessive-permissions", path=wf))
+        self.assertFalse(garde.excepted(valid, "G3", rule="github-app", path=".github/workflows/other.yml"))
+        other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
+        self.assertFalse(garde.excepted(other, "G3", rule="github-app", path=wf))
+
 
 TOOLS = os.environ.get("GARDE_TOOLS")
 
