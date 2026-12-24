@@ -1,4 +1,0 @@
-why: "False positive: a repository that is itself a plugin changes its README; only plugin parts and code are judged."
-base: {".claude-plugin/plugin.json": "{\"name\": \"p\"}\n"}
-head: {"README.md": "# changed\n"}
-expect: {"blocks": [], "level": "ordinary"}

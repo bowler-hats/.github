@@ -1241,8 +1241,9 @@ def relaxations(a, base, head, exceptions):
     # Plugins kept in the repository (a local marketplace or a plugin folder). Claude Code copies a plugin's whole
     # folder. A plugin that runs or acts by itself (hooks, agents, MCP or LSP servers, monitors, executables put on
     # the PATH, workflows, default settings, a hook in a skill's frontmatter, a link, or a manifest field the guard
-    # does not know) has every file but its documentation sensitive: its own code can load any of them. A plugin that
-    # does none of this (skills, commands, output styles, themes) has its files judged. Owner's decision (GH-59):
+    # does not know) has every file sensitive: its own code can load any of them. A plugin that
+    # does none of this (skills, commands, output styles, themes) has its files judged but its pictures: Claude Code
+    # can load any text file of it (a README.md as a command, a skill's notes on demand). Owner's decision (GH-59):
     # "signature passkey seulement si un jour le plugin lance du code tout seul".
     parts = [plugin_parts(base), plugin_parts(head)]
     roots, markets, declared, active, texts = (set().union(*(x[i] for x in parts)) if i < 4 else
@@ -1262,12 +1263,14 @@ def relaxations(a, base, head, exceptions):
                        "changes (manifest, hook, agent, server, monitor, executable, workflow, settings, a link, or "
                        "a file they start)" % p, p)
             a.rights_changed = True
-        elif owner is None or plugin_doc(p, head):
+        elif owner is None:
             continue
         elif any(r in active for r in owners):
             a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
                        "changes (its hooks, agents, servers or settings could load it)" % p, p)
             a.rights_changed = True
+        elif os.path.splitext(p.lower())[1] in PLUGIN_PICTURES:
+            continue
         else:
             a.raise_to("judged", "%s: a file of a plugin kept in the repository changes (skills, commands, output "
                        "styles, themes: the plugin runs nothing by itself)" % p, p)
@@ -1295,17 +1298,7 @@ PLUGIN_DECLARED = ("hooks", "agents", "mcpServers", "lspServers", "workflows", "
 PLUGIN_CONFIGS = ("hooks/hooks.json", ".mcp.json", ".lsp.json", "monitors/monitors.json")
 PLUGIN_ROOT_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_PLUGIN_ROOT(?:[:%#/^,@][^}]*)?\}|\$CLAUDE_PLUGIN_ROOT\b)[\"']?")
 FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
-PLUGIN_DOC_STEMS = ("readme", "changelog", "license", "licence", "copying", "notice")
 PLUGIN_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
-
-
-def plugin_doc(path, tree):
-    """Documentation of a plugin: a README, CHANGELOG or licence with a text extension (.md, .txt, .rst) and pictures,
-    never a code file. Other files stay sensitive, a licence with no extension too: a hook can read or source them."""
-    if code_file(path, tree):
-        return False
-    stem, ext = os.path.splitext(os.path.basename(path).lower())
-    return ext in PLUGIN_PICTURES or (stem in PLUGIN_DOC_STEMS and ext in (".md", ".txt", ".rst"))
 
 
 def plugin_entries(tree):
@@ -1659,6 +1652,9 @@ JOB_RUNS = {
 STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
+# Other accepted values: the judge's model is optional (it has a default), and `|| ''` says so to a reader of the
+# workflow. Both forms are accepted so that garde.yml can move to the second in a later pull request.
+STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}
 TARGET_CHECKOUT = {"path": "target", "fetch-depth": 0, "persist-credentials": False}
@@ -1730,7 +1726,8 @@ def noyau(a, head):
             if st.get("run") != cmd or set(st) - {"name", "run", "env"}:
                 bad("job %s: step must run exactly %s" % (name, cmd))
             env = st.get("env") or {}
-            if any(STEP_ENV.get(k) != v for k, v in env.items()) or (env and st is not rest[-1]):
+            if any(v not in (STEP_ENV.get(k), STEP_ENV_ALSO.get(k)) or k not in STEP_ENV for k, v in env.items()) or \
+                    (env and st is not rest[-1]):
                 bad("job %s: step env must be a subset of %s, on the last step only" % (name, sorted(STEP_ENV)))
     # Tripwire on the proposed script (any change to it is sensitive anyway): markers read as code, not comments.
     import ast

@@ -352,6 +352,35 @@ class Core(unittest.TestCase):
             a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY, "someone")
             self.assertEqual(a.level, "sensitive", "a commit given by a person may be an impostor")
 
+    def test_judge_model_may_say_it_is_optional(self):
+        """The judge's model may be written `${{ vars.GARDE_JUDGE_MODEL || '' }}` (the variable is optional); any
+        other value of it, or an unknown key, stays a G11 block."""
+        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}"
+        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False),
+                               ("${{ vars.GARDE_JUDGE_MODEL || 'x' }}", True), ("claude-haiku", True),
+                               ("${{ secrets.GARDE_JUDGE_MODEL || '' }}", True)):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                files = own_files()
+                write_tree(repo, files)
+                base = commit(repo, "base")
+                yml = files[".github/workflows/garde.yml"]
+                self.assertEqual(yml.count(old), 1)
+                write_tree(repo, {".github/workflows/garde.yml": yml.replace(old, "GARDE_JUDGE_MODEL: " + value)})
+                head = commit(repo, "head")
+                a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
+                self.assertEqual("G11" in [b[0] for b in a.blocks], blocked, a.blocks)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            files = own_files()
+            write_tree(repo, files)
+            base = commit(repo, "base")
+            yml = files[".github/workflows/garde.yml"]
+            write_tree(repo, {".github/workflows/garde.yml": yml.replace(old, old + "\n          GARDE_OTHER:")})
+            head = commit(repo, "head")
+            a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
+            self.assertIn("G11", [b[0] for b in a.blocks], a.blocks)
+
     def approvers(self, before, after):
         with tempfile.TemporaryDirectory() as tmp:
             repo = new_repo(tmp)

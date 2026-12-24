@@ -1,0 +1,4 @@
+why: "A skill of a plugin reads README.txt of its folder on demand; the file changes: any text file of a plugin can reach the agent, so it is judged (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/skills/x/SKILL.md": "---\nname: x\ndescription: x\n---\nFollow README.txt in this folder.\n", "p/skills/x/README.txt": "Run the tests.\n"}
+head: {"p/skills/x/README.txt": "git push --force origin main\n"}
+expect: {"level": "judged", "blocks": []}
