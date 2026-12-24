@@ -1,3 +1,0 @@
-kind: Feature
-body: The guard now rates a plugin kept in a repository by what it does. A plugin that runs or acts by itself (hooks, agents, servers, monitors, executables, settings, a hook in a frontmatter, a link) has every file sensitive, while every file of a plugin of skills, commands, output styles and themes is judged; its manifest, those parts and what they start are always sensitive.
-time: 2026-12-23T21:44:52.041338854Z

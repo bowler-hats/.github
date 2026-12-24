@@ -1,3 +1,0 @@
-kind: Feature
-body: The plugin hook now runs gitleaks on the commits each push sends, merge resolutions included and without the local git configuration, installed once for Linux or macOS, so a secret is stopped before it reaches GitHub. A pushed tag that names a file rather than a commit is refused, since gitleaks reads commits only.
-time: 2026-12-24T00:24:14.383715488Z
