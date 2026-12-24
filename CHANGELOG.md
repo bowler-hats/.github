@@ -2,6 +2,10 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.4.0 (2026-12-24)
+The guard now rates a plugin kept in a repository by what it does. A plugin that runs or acts by itself (hooks, agents, servers, monitors, executables, settings, a hook in a frontmatter, a link) has every file but its documentation sensitive, while a plugin of skills, commands, output styles and themes only stays judged; its manifest, those parts and what they start are always sensitive.
+The guard blocks a job added without timeout-minutes or whose limit is removed (G13), and the starter kit's check stops a run replaced by a newer push to the same pull request. A hung or outdated job held its runner until GitHub's six-hour default or the end of a useless run.
+
 ## v1.3.2 (2026-12-24)
 Renovate could leave the 3 day age check pending for good on a Docker image digest update, so the pull request never turned green. The shared preset now lets that check pass when Renovate knows the tag itself is more than 3 days old; a shortened node tag still waits.
 

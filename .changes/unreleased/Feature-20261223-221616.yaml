@@ -1,3 +1,0 @@
-kind: Feature
-body: The guard blocks a job added without timeout-minutes or whose limit is removed (G13), and the starter kit's check stops a run replaced by a newer push to the same pull request. A hung or outdated job held its runner until GitHub's six-hour default or the end of a useless run.
-time: 2026-12-23T22:16:16.163139257Z
