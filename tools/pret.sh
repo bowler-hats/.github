@@ -2,6 +2,9 @@
 # Marks the pull request of this branch ready and merges it, one ready pull request at a time in the repository, so
 # that the default branch never holds an intermediate state (the number is written in the pull request, before it
 # merges):
+#   0. on a Renovate pull request, stops (exit 5) before writing or merging anything while `renovate/stability-days` is
+#      not green on Renovate's own commits: a commit added on top moves the head away from that status (waiting alone
+#      does not help then: the message says what to do);
 #   1. waits while another pull request written by a person is ready (bots' pull requests, Renovate's, merge by
 #      themselves or wait for a session, and never hold the queue);
 #   2. brings the branch up to date with its base (a merge commit: no force push); a release commit that an earlier run
@@ -47,7 +50,7 @@
 # or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
 # PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
 # Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, a body without its form, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
-# 5 still waiting (another ready pull request, checks pending; the pull request stays as it is): run it again later.
+# 5 still waiting (another ready pull request, checks pending, release age not met; the pull request stays as it is): run it again later.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -189,8 +192,35 @@ elsewhere() {
   printf '%s\n' "${out# }"
 }
 
-# Before anything else: the body names its backlog lines in a block that reads.
+# Renovate holds the release age in a status of its own commit. A commit added to its branch leaves the new head
+# without that status, and Renovate no longer updates it: it is read on each of its commits, and only there. A commit
+# of Renovate that was rewritten carries no status either: GitHub commits the ones it really made (noreply@github.com).
+release_age() {
+  local sha commits c committer held why=""
+  sha=$(jq -r '.head.sha // ""' <<<"$info")
+  if [ -n "$sha" ] && ! git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+    die "pull request #$n: this branch is behind the pull request: git fetch origin $branch && git reset --keep origin/$branch, add your commits again, then run again"
+  fi
+  commits=$(git log --no-merges --author='renovate\[bot\]@' --format='%H %ce' FETCH_HEAD..HEAD)
+  commits=${commits:-"$(git rev-parse HEAD) noreply@github.com"}   # no commit signed by Renovate: the head
+  while read -r c committer; do
+    case "$committer" in
+      noreply@github.com | *"renovate[bot]@"*)
+        held=$(api "repos/$repo/commits/$c/status" |
+          jq '[.statuses[] | select(.context == "renovate/stability-days" and .state != "success")] | length') ||
+          die "cannot read the statuses of $c"
+        [ "$held" = 0 ] || why="renovate/stability-days is not green on it (release age not met)" ;;
+      *) why="it was rewritten (committer $committer), so it carries no status" ;;
+    esac
+    [ -z "$why" ] || break
+  done <<<"$commits"
+  [ -z "$why" ] ||
+    die "pull request #$n: the release age of Renovate's commit $c cannot be relied on: $why. Nothing written, nothing merged. Waiting is not enough once commits were added: tick the pull request's rebase box (or add the label rebase), Renovate redoes its commit and drops the added ones; then git fetch origin $branch && git reset --keep origin/$branch, wait for renovate/stability-days to turn green and add your commits again. Stuck although every release in it is at least 3 days old: check the dates, then make the change in your own pull request" 5
+}
+
+# Before anything else: the release age of a Renovate pull request, then the backlog lines its body names.
 git fetch --quiet origin "$base"
+if [ "$(jq -r '.user.login // ""' <<<"$info")" = "renovate[bot]" ]; then release_age; fi
 need=""
 [ -n "$(git diff --no-renames --name-only FETCH_HEAD...HEAD | delivered)" ] && need=delivers
 closes=$(registre_ids "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$need") ||

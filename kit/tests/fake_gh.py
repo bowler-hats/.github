@@ -150,7 +150,8 @@ if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
             out(r)
     sys.exit("fake gh: no check run " + route)
 if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/status", route):
-    out(state.get("status", {"total_count": 0, "state": "pending", "statuses": []}))
+    at = state.get("status_at", {}).get(route.split("/")[1])  # the statuses of one commit
+    out(at or state.get("status", {"total_count": 0, "state": "pending", "statuses": []}))
 if method == "POST" and re.fullmatch(r"actions/jobs/\d+/rerun", route):
     if state.get("rerun_busy", 0) > 0:
         state["rerun_busy"] -= 1
