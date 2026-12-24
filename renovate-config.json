@@ -117,7 +117,7 @@
       ]
     },
     {
-      "description": "Image digests: the branch check of Renovate reads a release date that a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). This lets that check pass only where Renovate knows the date of the tag and it is older than 3 days, the delay it already applied to the digest at lookup; otherwise the check stays pending. To remove once Renovate is fixed.",
+      "description": "Image digests: the branch check of Renovate reads a release date that a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). This rule lets that check pass only where the date Renovate holds is the tag's own and older than 3 days, the delay of this preset: Docker and Ubuntu version schemes, and a node tag with a full version (node:26-bookworm-slim is dated by another tag, so it stays pending). To remove once Renovate is fixed.",
       "matchDatasources": [
         "docker"
       ],
@@ -126,6 +126,9 @@
         "pinDigest"
       ],
       "matchCurrentAge": "> 3 days",
+      "matchJsonata": [
+        "versioning in ['docker', 'ubuntu'] or (versioning = 'node' and $contains(currentValue, /^[0-9]+[.][0-9]+[.][0-9]+(-|$)/))"
+      ],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
