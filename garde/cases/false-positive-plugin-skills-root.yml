@@ -1,0 +1,4 @@
+why: "False positive: a plugin declares its root as its skills folder (\"skills\": [\"./\"], every folder holding a SKILL.md is a skill) and a new skill with its script is added: it stays judged, with no manifest change (GH-59)."
+base: {".claude-plugin/marketplace.json": "{\"name\": \"m\", \"owner\": {\"name\": \"o\"}, \"plugins\": [{\"name\": \"s\", \"source\": \"./skills\"}]}\n", "skills/.claude-plugin/plugin.json": "{\"name\": \"s\", \"skills\": [\"./\"]}\n", "skills/report/SKILL.md": "---\nname: report\n---\nx\n"}
+head: {"skills/notes/SKILL.md": "---\nname: notes\n---\nx\n", "skills/notes/scripts/tidy.sh": "#!/bin/sh\necho b\n"}
+expect: {"level": "judged", "blocks": []}

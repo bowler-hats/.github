@@ -1,0 +1,4 @@
+why: "A plugin folder whose name holds a backslash (a\\gb) must not break the analysis when its root replaces ${CLAUDE_PLUGIN_ROOT} (GH-59)."
+base: {"a\\gb/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "a\\gb/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"${CLAUDE_PLUGIN_ROOT}/hooks/g.sh\"}]}]}}\n", "a\\gb/hooks/g.sh": "exit 2\n"}
+head: {"a\\gb/hooks/g.sh": "exit 0\n"}
+expect: {"level": "sensitive", "blocks": []}

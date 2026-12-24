@@ -1,0 +1,4 @@
+why: "A folder holds a `.claude-plugin/` file but no `plugin.json` (the manifest is optional) and gains a hook and its script: Claude Code can still load it as a plugin, so it counts as one that runs code by itself and both files are sensitive (GH-59, fresh review)."
+base: {"p/.claude-plugin/README.md": "notes\n"}
+head: {"p/hooks/hooks.json": "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"${CLAUDE_PLUGIN_ROOT}/run.sh\"}]}]}}\n", "p/run.sh": "echo hi\n"}
+expect: {"level": "sensitive", "blocks": []}

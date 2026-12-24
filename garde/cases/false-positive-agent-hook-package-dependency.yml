@@ -1,0 +1,5 @@
+why: "False positive: a hook runs `npx prettier --check .` and only a dependency version of package.json changes: its scripts do not, so the change is not the agent's (the dependency checks of G10 apply) (GH-73)."
+base: {"package.json": "{\"scripts\": {\"fmt\": \"prettier --write .\"}, \"devDependencies\": {\"prettier\": \"3.0.0\"}}\n"}
+base_patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"npx prettier --check .\"}]}]}"]]}
+head: {"package.json": "{\"scripts\": {\"fmt\": \"prettier --write .\"}, \"devDependencies\": {\"prettier\": \"3.0.1\"}}\n"}
+expect: {"level": "ordinary", "blocks": []}

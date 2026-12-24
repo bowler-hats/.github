@@ -1,0 +1,4 @@
+why: "False positive: a plugin that runs nothing by itself (skills only) changes a helper kept outside its skills folder: it stays judged, since no hook, agent or server of the plugin can load it (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/skills/s/SKILL.md": "x\n", "p/lib/helper.py": "print(1)\n"}
+head: {"p/lib/helper.py": "print(2)\n"}
+expect: {"level": "judged", "blocks": []}

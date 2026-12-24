@@ -24,11 +24,13 @@ import datetime
 import difflib
 import fnmatch
 import json
+import locale
 import os
 import re
 import socket
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -66,6 +68,12 @@ INSTRUCTION_DIRS = (".claude/rules/", ".claude/agents/", ".claude/commands/", ".
                     ".claude/output-styles/")
 # Agent configuration whose change is judged (tools and servers an agent can reach).
 AGENT_CONFIG = (".mcp.json", ".claude/settings.json")
+# Keys of the agent's settings that run nothing by themselves: their change stays judged (with the weakenings that
+# block). A change of any other key (hooks, status line, helpers, plugins, MCP servers, environment, model...) is
+# sensitive, like a plugin that runs code by itself (GH-73, the owner's decision of GH-59).
+SETTINGS_PASSIVE = ("$schema", "permissions")
+# Folder of the repository's own subagents: they act without a person's word (sensitive, GH-73).
+AGENTS_DIR = ".claude/agents/"
 # Files of this repository whose change is the guard's logic (sensitive), and tool pins (judged, Renovate bumps).
 # The marketplace of the `garde` plugin (its source is under garde/): which plugin the sessions install.
 GUARD_LOGIC = [".github/workflows/garde.yml", "garde/*", ".claude-plugin/*"]
@@ -122,6 +130,26 @@ class Tree:
                 self.objects[path] = meta
         self.paths = set(self.objects)
         self._texts = {}
+
+    def prefetch(self, paths):
+        """Read many files in one `git cat-file --batch` call, by their object ids (links and submodules left out)."""
+        wanted = [p for p in paths if p in self.paths and p not in self._texts
+                  and self.objects[p].split()[1] == "blob" and not self.objects[p].startswith("120000 ")]
+        if not wanted:
+            return
+        ids = [self.objects[p].split()[2] for p in wanted]
+        r = subprocess.run(["git", "-C", self.repo, "cat-file", "--batch"], input="".join(i + "\n" for i in ids).encode(),
+                           capture_output=True)
+        out, pos = r.stdout, 0
+        for p, oid in zip(wanted, ids):
+            end = out.find(b"\n", pos)
+            head = out[pos:end].split() if end >= 0 else []
+            if r.returncode or len(head) != 3 or head[0].decode() != oid or head[1] != b"blob":
+                return                              # anything unexpected: the files are read one by one instead
+            size = int(head[2])
+            text = out[end + 1:end + 1 + size].decode(locale.getpreferredencoding(False), errors="replace")
+            self._texts[p] = text.replace("\r\n", "\n").replace("\r", "\n")   # as read() gives it (text mode)
+            pos = end + 1 + size + 1
 
     def read(self, path):
         if path not in self.paths:
@@ -527,6 +555,36 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     return a
 
 
+GITHUB_JOB_MINUTES = 360   # what GitHub gives a job that sets no timeout-minutes
+
+
+def limited(job):
+    """Whether timeout-minutes really limits the job: a number of minutes under GitHub's own default, or an
+    expression, whose value is not known here."""
+    value = job.get("timeout-minutes")
+    if isinstance(value, str):
+        return "${{" in value
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < GITHUB_JOB_MINUTES
+
+
+def timeouts(a, base, head):
+    """G13. A job without a time limit runs up to GitHub's six hours when it hangs, and holds its runner meanwhile.
+    Blocked when the change adds the job (a renamed job or workflow file counts as added) or takes its limit away; a
+    job that already had none in the base only warns. A job that calls a reusable workflow takes no such key."""
+    for path in workflow_files(head):
+        before = jobs_of(load_yaml(base.read(path)))
+        for name, job in sorted(jobs_of(load_yaml(head.read(path))).items(), key=lambda x: str(x[0])):
+            if not isinstance(job, dict) or "uses" in job or limited(job):
+                continue
+            old = before.get(name)
+            if isinstance(old, dict) and "uses" not in old and not limited(old):
+                a.warnings.append("G13 %s job %s: no timeout-minutes under %d (already in the base)" %
+                                  (path, name, GITHUB_JOB_MINUTES))
+            else:
+                a.block("G13", "%s job %s: no timeout-minutes under %d; give it one, a little over its usual run time" %
+                        (path, name, GITHUB_JOB_MINUTES))
+
+
 def lock_structure(a, base, head):
     """Lockfiles G10 cannot check: one it reads removed, one of another format added, a Cargo source outside the
     registry added. Judged here, without network, so that every job of the guard sees the same level."""
@@ -872,12 +930,17 @@ def check_job(a, base, head):
                             (path, n, jn, ", ".join(why)))
         if needs(bjob) - needs(job):
             judged("%s: the check job no longer needs %s" % (path, sorted(needs(bjob) - needs(job))), path)
-        if "draft" in str(job.get("if") or ""):
+        # A draft skip anywhere on the chain (the check job, a job it needs, one of their steps) passes the check
+        # untested on a draft: marking it ready must start the check again.
+        conds = [j.get("if") for j in (hjobs.get(n) for n in chain(hjobs, name)) if isinstance(j, dict)]
+        conds += [st.get("if") for n in chain(hjobs, name) if isinstance(hjobs.get(n), dict)
+                  for st in hjobs[n].get("steps") or [] if isinstance(st, dict)]
+        if any("draft" in str(c or "") for c in conds):
             pr = triggers(wf).get("pull_request")
             types = pr.get("types") if isinstance(pr, dict) else None
             if "ready_for_review" not in (types or []):
-                a.block("G6", "%s: the check job skips drafts but its workflow does not listen to ready_for_review, so "
-                              "the skipped check would count as passed once the pull request is ready" % path)
+                a.block("G6", "%s: the check chain skips drafts but its workflow does not listen to ready_for_review, "
+                              "so the skipped check would count as passed once the pull request is ready" % path)
         for t in ("pull_request", "merge_group"):
             bt, ht = triggers(bwf).get(t) or {}, triggers(wf).get(t) or {}
             for k in ("paths", "paths-ignore", "branches-ignore", "branches"):
@@ -1143,7 +1206,7 @@ def relaxations(a, base, head, exceptions):
             if b.get(k) == safe and h.get(k, safe if bt is None else None) != safe:
                 blocked(path, "%s relaxed" % k)
 
-    # Agent settings: any change is judged (hooks, status line, helpers, plugins and modes run or allow commands);
+    # Agent settings: any change is judged (and sensitive outside the permissions: running_config, GH-73);
     # these weakenings block, against the base or, for a new file, against nothing.
     for path in AGENT_SETTINGS:
         bt, ht = base.read(path), head.read(path)
@@ -1187,15 +1250,41 @@ def relaxations(a, base, head, exceptions):
     for p in sorted(named_paths(texts, set(a.changed), tree=head, folders=cited)):
         a.raise_to("judged", "%s: a file run by the agent's settings or servers changes" % p, p)
         a.rights_changed = True
-    # Plugins kept in the repository (a local marketplace or a plugin folder): their hooks and servers run like
-    # the settings' own.
-    roots = plugin_roots(base) | plugin_roots(head)
-    parts = (".claude-plugin", "hooks", "agents", "commands", "skills", "output-styles", ".mcp.json", ".lsp.json",
-             "settings.json", "bin")
+    running_config(a, base, head)
+    # Plugins kept in the repository (a local marketplace or a plugin folder). Claude Code copies a plugin's whole
+    # folder. A plugin that runs or acts by itself (hooks, agents, MCP or LSP servers, monitors, executables put on
+    # the PATH, workflows, default settings, a hook in a skill's frontmatter, a link, or a manifest field the guard
+    # does not know) has every file sensitive: its own code can load any of them. A plugin that
+    # does none of this (skills, commands, output styles, themes) has every file judged: Claude Code can load any file
+    # of it (a README.md as a command, a skill's notes or a picture on demand). Owner's decision (GH-59):
+    # "signature passkey seulement si un jour le plugin lance du code tout seul".
+    parts = [plugin_parts(base), plugin_parts(head)]
+    roots, markets, declared, active, texts = (set().union(*(x[i] for x in parts)) if i < 4 else
+                                               [t for x in parts for t in x[i]] for i in range(5))
+    cited = {os.path.normpath(m.group(1)) for t in texts for m in PATH_TOKEN.finditer(t) if "/" in m.group(1)}
+    started = named_paths(texts, set(a.changed), tree=head, folders=cited - roots)
+    under = lambda p, prefixes: "." in prefixes or any(  # noqa: E731
+        p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/") for x in prefixes if x != "")
     for p in sorted(a.changed):
-        rels = [p if r == "" else p[len(r) + 1:] for r in roots if r == "" or p.startswith(r + "/")]
-        if p in roots or any(rel.split("/")[0] in parts or code_file(p, head) for rel in rels):
-            a.raise_to("judged", "%s: a file of a plugin kept in the repository changes" % p, p)
+        owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        owner = max(owners, key=len) if owners else None
+        rel = None if owner is None else (p if owner == "" else p[len(owner) + 1:])
+        link = any(t.objects.get(p, "").startswith("120000 ") for t in (base, head))
+        if (p in markets or p in started or link or under(p, declared)
+                or (rel is not None and rel.split("/")[0].lower() in PLUGIN_SENSITIVE)):
+            a.raise_to("sensitive", "%s: a part of a plugin kept in the repository that runs or acts by itself "
+                       "changes (manifest, hook, agent, server, monitor, executable, workflow, settings, a link, or "
+                       "a file they start)" % p, p)
+            a.rights_changed = True
+        elif owner is None:
+            continue
+        elif any(r in active for r in owners):
+            a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
+                       "changes (its hooks, agents, servers or settings could load it)" % p, p)
+            a.rights_changed = True
+        else:
+            a.raise_to("judged", "%s: a file of a plugin kept in the repository changes (skills, commands, output "
+                       "styles, themes: the plugin runs nothing by itself)" % p, p)
             a.rights_changed = True
     for path in AGENT_CONFIG:
         if path != ".claude/settings.json" and base.read(path) != head.read(path):
@@ -1203,27 +1292,291 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
 
 
-def plugin_roots(tree):
-    """Folders of the plugins kept in a tree: the folder holding `.claude-plugin/`, and each local `source` of a
-    marketplace (relative to the marketplace's folder)."""
-    roots = set()
-    for p in tree.paths:
-        if os.path.basename(os.path.dirname(p)) != ".claude-plugin":
+def _claude_kind(path):
+    """What a path is to Claude Code, compared without case and wherever a `.claude/` folder sits (Claude Code started
+    in a sub-folder reads that folder's): "settings", "mcp", "agent", "md" (a Markdown file of a folder Claude Code
+    loads: agents, commands, skills, output styles, rules), "claude" (anything else under `.claude/`) or None."""
+    low = "/" + path.lower()
+    if low.endswith(("/.claude/settings.json", "/.claude/settings.local.json")):
+        return "settings"
+    if low.endswith("/.mcp.json"):
+        return "mcp"
+    if "/.claude/agents/" in low:
+        return "agent"
+    if low.endswith(".md") and re.search(r"/\.claude/(commands|skills|output-styles|rules)/", low):
+        return "md"
+    if "/.claude/" in low or low.endswith("/.claude"):
+        return "claude"                         # the folder itself counts too: it can be a link
+    return None
+
+
+def running_config(a, base, head):
+    """What the repository declares that runs or acts by itself, outside a plugin, rated like an active plugin
+    (GH-73): a settings key outside SETTINGS_PASSIVE (hooks, status line, helpers, plugins, environment...), the MCP
+    servers (.mcp.json), the subagents (.claude/agents/), a hook in the frontmatter of a Markdown file Claude Code loads
+    (agents, commands, skills, output styles, rules), a link among them and what it ends on, and the files these start
+    (with package.json and its scripts when they run a package tool). Paths are compared without case and a
+    `.claude/` folder counts wherever it sits. The permissions keep their own rules (judged, weakenings blocked)."""
+    def sensitive(p, why):
+        a.raise_to("sensitive", "%s: %s" % (p, why), p)
+        a.rights_changed = True
+    paths = {p: _claude_kind(p) for p in base.paths | head.paths}
+    paths = {p: k for p, k in paths.items() if k}
+    links = {p for p in paths for t in (base, head) if t.objects.get(p, "").startswith("120000 ")}
+    targets, crossed = set(), set()
+    for p in links:
+        for t in (base, head):
+            real, via = tree_realpath(t, p)         # through every link on the way, the folders' too
+            targets.add("." if real in (".", "..") else real)   # the repository's root or above: every file
+            crossed |= via
+    texts = []
+    for p in sorted(x for x, k in paths.items() if k == "settings"):
+        bt, ht = base.read(p), head.read(p)
+        docs = []
+        for t in (bt, ht):
+            try:
+                d = json.loads(t) if t else {}
+            except (ValueError, RecursionError):
+                d = None
+            docs.append(d if isinstance(d, dict) else None)
+        if bt != ht and (None in docs or any(docs[0].get(k) != docs[1].get(k)
+                                             for k in set(docs[0]) | set(docs[1]) if k not in SETTINGS_PASSIVE)):
+            sensitive(p, "agent settings that run or act by themselves change (hooks, status line, helpers, plugins, "
+                      "environment...)")
+        for d in docs:
+            texts += [t for k, v in (d or {}).items() if k not in SETTINGS_PASSIVE for t in strings(v)]
+    for p in sorted(x for x, k in paths.items() if k == "mcp"):
+        for tree in (base, head):
+            try:
+                texts += list(strings(json.loads(tree.read(p) or "{}")))
+            except (ValueError, RecursionError):
+                pass
+        if base.read(p) != head.read(p):
+            sensitive(p, "the MCP servers the agent starts change")
+    marks = [p for p, k in paths.items() if k in ("agent", "md") and p.lower().endswith(".md")]
+    for tree in (base, head):
+        tree.prefetch([p for p in marks if p in tree.paths])
+    hooked = set()
+    for p in sorted(marks):
+        for tree in (base, head):
+            text = tree.read(p)
+            if text is None or tree.objects.get(p, "").startswith("120000 "):
+                continue
+            m = FRONTMATTER.match(text)
+            if not m:
+                if text.lstrip("\ufeff").startswith("---"):
+                    hooked.add(p)                   # a frontmatter that does not close: Claude Code may still read it
+                continue
+            front = load_yaml(m.group(1))
+            if front == "unreadable" or (front is not None and not isinstance(front, dict)):
+                hooked.add(p)
+            elif isinstance(front, dict) and "hooks" in front:
+                hooked.add(p)
+                texts += list(strings(front["hooks"]))
+    for p in sorted(a.changed):
+        kind = paths.get(p)
+        if kind == "agent":
+            sensitive(p, "a subagent of the repository changes (it acts without a person's word)")
+        elif p in hooked:
+            sensitive(p, "a Markdown file of the agent with hooks in its frontmatter (or an unreadable one) changes")
+        elif p in links or p in crossed:
+            sensitive(p, "a link in the agent's configuration, or on the way to what it ends on, changes")
+        elif any(p == t or p.startswith(t.rstrip("/") + "/") or t in (".", "") for t in targets):
+            sensitive(p, "a file a link of the agent's configuration ends on changes")
+    # The files the hooks, helpers and servers start, followed from file to file (a hook that runs a script that runs
+    # `npm run lint`): a package tool runs package.json's scripts, whose change counts, and so do the files they
+    # name. A change of the dependencies alone is G10's (age, known malware), not a script of the agent.
+    def scripts(tree):
+        try:
+            v = (json.loads(tree.read("package.json") or "{}") or {}).get("scripts")
+        except (ValueError, AttributeError, RecursionError):
+            return "unreadable"
+        return v
+    every = (base.paths | head.paths) - {"package.json"}
+    started, package = set(), False
+    for _ in range(4):
+        if not package and any(re.search(r"\b(npm|npx|yarn|pnpm|bun|node)\b", t) for t in texts):
+            package = True
+            for v in (scripts(base), scripts(head)):
+                if isinstance(v, dict):
+                    texts += [str(x) for x in v.values()]
+        cited = {os.path.normpath(m.group(1)) for t in texts for m in PATH_TOKEN.finditer(WORKSPACE.sub(" ", t))
+                 if "/" in m.group(1)}
+        new = named_paths(texts, every, tree=head, folders=cited) - started
+        if not new:
+            break
+        started |= new
+        for f in sorted(new)[:200]:
+            texts += [t.read(f) or "" for t in (base, head) if code_file(f, t)]
+    if package and "package.json" in a.changed and scripts(base) != scripts(head):
+        sensitive("package.json", "the package scripts that the agent's hooks, helpers or servers run change")
+    for p in sorted(started & set(a.changed)):
+        sensitive(p, "a file run by the agent's hooks, helpers or servers changes")
+
+
+def tree_realpath(tree, path, limit=40):
+    """Where a path of a tree ends once every link on its way is followed (a link to a folder included), and the
+    links crossed. A path that leaves the repository ends as it is."""
+    todo, cur, crossed, hops = [x for x in path.split("/") if x], "", set(), 0
+    while todo:
+        part = todo.pop(0)
+        nxt = os.path.normpath(os.path.join(cur, part)) if cur else os.path.normpath(part)
+        if nxt == ".." or nxt.startswith("../"):
+            return os.path.normpath("/".join([nxt] + todo)), crossed
+        if tree.objects.get(nxt, "").startswith("120000 ") and hops < limit:
+            hops += 1
+            crossed.add(nxt)
+            target = os.path.normpath(os.path.join(os.path.dirname(nxt), tree.read(nxt) or ""))
+            todo = [x for x in target.split("/") if x] + todo
+            cur = ""
+            continue
+        cur = "" if nxt == "." else nxt
+    return cur or ".", crossed
+
+
+# First folder or file names (compared without case) of a plugin kept in a repository whose change is always
+# sensitive: what runs code or acts without a person's word (hooks, MCP and LSP servers, monitors, executables put
+# on the PATH, workflows, agents, the plugin's default settings) and the manifest.
+PLUGIN_SENSITIVE = (".claude-plugin", "hooks", "agents", ".mcp.json", ".lsp.json", "settings.json", "bin", "monitors",
+                    "workflows")
+# Manifest (or marketplace entry) fields of a plugin that runs nothing by itself: metadata, and where its skills,
+# commands, output styles and themes are. Any other field (hooks, agents, servers, monitors, settings, a field the
+# guard does not know) makes the plugin one that runs or acts by itself.
+PLUGIN_PASSIVE_FIELDS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords",
+                         "category", "tags", "displayName", "$schema", "engines", "source", "strict", "skills",
+                         "commands", "outputStyles", "themes", "owner", "metadata", "icon", "documentationUrl",
+                         "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled")
+# Manifest (or marketplace entry) fields that point a sensitive component elsewhere or define it inline.
+PLUGIN_DECLARED = ("hooks", "agents", "mcpServers", "lspServers", "workflows", "monitors")
+PLUGIN_CONFIGS = ("hooks/hooks.json", ".mcp.json", ".lsp.json", "monitors/monitors.json")
+PLUGIN_ROOT_VAR = re.compile(r"[\"']?(?:\$\{CLAUDE_PLUGIN_ROOT(?:[:%#/^,@][^}]*)?\}|\$CLAUDE_PLUGIN_ROOT\b)[\"']?")
+FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
+
+
+def plugin_entries(tree):
+    """The plugins kept in a tree: (root folder, manifest or marketplace entry) for each `.claude-plugin/plugin.json`,
+    each local `source` of a marketplace (`./folder`, `.`, or a bare name under `metadata.pluginRoot`) and each other
+    folder holding a `.claude-plugin/` file (no manifest: read as active), and the marketplace files. Names are
+    compared without case."""
+    entries, markets, bare = [], set(), set()
+    for p in sorted(tree.paths):
+        name = os.path.basename(p).lower()
+        if os.path.basename(os.path.dirname(p)).lower() != ".claude-plugin":
             continue
         top = os.path.dirname(os.path.dirname(p))
-        if os.path.basename(p) != "marketplace.json":
-            roots.add(top)
+        if os.path.basename(p) not in ("plugin.json", "marketplace.json"):
+            bare.add(top)                           # a plugin folder whose manifest may be absent (it is optional)
+        if name not in ("plugin.json", "marketplace.json"):
             continue
-        roots.add(p)
         try:
-            plugins = json.loads(tree.read(p) or "{}").get("plugins") or []
-        except (ValueError, AttributeError, RecursionError):
+            data = json.loads(tree.read(p) or "{}")
+        except (ValueError, RecursionError):
+            data = None
+        data = data if isinstance(data, dict) else {}
+        if name == "plugin.json":
+            entries.append((top, data))
             continue
+        markets.add(p)
+        meta = data.get("metadata")
+        base = meta.get("pluginRoot") if isinstance(meta, dict) else None
+        plugins = data.get("plugins")
         for plugin in plugins if isinstance(plugins, list) else []:
             src = plugin.get("source") if isinstance(plugin, dict) else None
-            if isinstance(src, str) and src.startswith("./"):
-                roots.add(os.path.normpath(os.path.join(top, src)))
-    return {"" if r == "." else r for r in roots}
+            if not isinstance(src, str) or not src:
+                continue
+            if src == "." or src.startswith("./"):
+                rel = src
+            elif "/" not in src and isinstance(base, str):
+                rel = os.path.join(base, src)
+            else:
+                continue
+            root = os.path.normpath(os.path.join(top, rel))
+            if root != ".." and not root.startswith("../") and not os.path.isabs(root):
+                entries.append((root, plugin))
+    named = {top.lower() for top, _ in entries}
+    # Without a manifest, Claude Code can still load the folder as a plugin: read as one that runs code by itself.
+    entries += [(top, {"<no manifest>": True}) for top in sorted(bare) if top.lower() not in named]
+    return [("" if r == "." else r, e) for r, e in entries], markets
+
+
+def plugin_parts(tree):
+    """For the plugins kept in a tree: their roots, marketplace files, the paths their manifests point components to
+    (and the targets of their links), the roots of the plugins that run or act by themselves, and the strings of
+    their hooks, servers and monitors (inline or in their files) with the plugin's root variable replaced by its
+    folder, to find the files they start."""
+    entries, markets = plugin_entries(tree)
+    roots = {r for r, _ in entries}
+    declared, active, texts = set(), set(), []
+    norm = lambda root, v: os.path.normpath(os.path.join(root, v))  # noqa: E731
+    lower = {p.lower(): p for p in tree.paths}
+    for root, entry in entries:
+        found = []
+        fields = dict(entry)
+        experimental = entry.get("experimental")
+        if isinstance(experimental, dict):
+            fields.update(experimental)
+        elif experimental is not None:
+            active.add(root)
+        if any(k not in PLUGIN_PASSIVE_FIELDS for k in fields if k != "experimental"):
+            active.add(root)                        # a component, or a field the guard does not know
+        for key in ("skills", "commands", "outputStyles", "themes"):
+            value = fields.get(key)
+            if value is not None and not (isinstance(value, str) or (
+                    isinstance(value, list) and all(isinstance(v, str) for v in value))):
+                active.add(root)                    # an object form (inline content, a source map): read as a component
+        files = [norm(root, c) for c in PLUGIN_CONFIGS]
+        for key in PLUGIN_DECLARED:
+            value = fields.get(key)
+            for v in value if isinstance(value, list) else [value]:
+                if isinstance(v, str):
+                    declared.add(norm(root, v))
+                    files.append(norm(root, v))
+                elif isinstance(v, (dict, list)):
+                    found += list(strings(v))
+        for f in files:
+            if f.lower() in lower and f.lower().endswith(".json"):
+                try:
+                    found += list(strings(json.loads(tree.read(lower[f.lower()]) or "{}")))
+                except (ValueError, RecursionError):
+                    continue
+        prefix = "./" + root if root else "."
+        texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
+    inside = lambda p: any(r == "" or p.lower().startswith(r.lower() + "/") for r in roots)  # noqa: E731
+    tree.prefetch([p for p in tree.paths if p.lower().endswith(".md") and inside(p)])
+    for p in tree.paths:
+        owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
+        if not owners:
+            continue
+        owner = max(owners, key=len)
+        rel = p if owner == "" else p[len(owner) + 1:]
+        first = rel.split("/")[0].lower()
+        if first in PLUGIN_SENSITIVE and first != ".claude-plugin":
+            active.add(owner)
+        link, seen = p, set()
+        while tree.objects.get(link, "").startswith("120000 ") and link not in seen and len(seen) < 40:
+            # A link (or a chain of links) inside a plugin: Claude Code copies the content it ends on.
+            active.add(owner)
+            seen.add(link)
+            link = os.path.normpath(os.path.join(os.path.dirname(link), tree.read(link) or ""))
+            if link == ".." or link.startswith("../"):
+                break
+            if link == "." or any(r == link or r.startswith(link + "/") for r in owners):
+                link = "."                          # a link to the plugin's own folder or above: the whole repository
+            declared.add(link)
+        # Any Markdown file of a plugin may be loaded as a skill, a command or an output style (their folders can be
+        # set anywhere) and declare hooks in its frontmatter; it then makes every plugin holding it active.
+        if p.lower().endswith(".md") and not all(r in active for r in owners):
+            text = tree.read(p) or ""
+            m = FRONTMATTER.match(text)
+            if not m:
+                if text.lstrip("\ufeff").startswith("---"):
+                    active.update(owners)           # a frontmatter that does not close: Claude Code may still read it
+                continue
+            front = load_yaml(m.group(1))
+            if front == "unreadable" or (front is not None and not isinstance(front, dict)) or (
+                    isinstance(front, dict) and "hooks" in front):
+                active.update(owners)
+    return roots, markets, declared, active, texts
 
 
 GARDE_BLOCK = re.compile(r"<!-- garde -->.*?<!-- /garde -->", re.S)
@@ -1458,6 +1811,9 @@ JOB_RUNS = {
 STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
+# Other accepted values: the judge's model is optional (it has a default), and `|| ''` says so to a reader of the
+# workflow. Both forms are accepted so that garde.yml can move to the second in a later pull request.
+STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}
 TARGET_CHECKOUT = {"path": "target", "fetch-depth": 0, "persist-credentials": False}
@@ -1529,7 +1885,8 @@ def noyau(a, head):
             if st.get("run") != cmd or set(st) - {"name", "run", "env"}:
                 bad("job %s: step must run exactly %s" % (name, cmd))
             env = st.get("env") or {}
-            if any(STEP_ENV.get(k) != v for k, v in env.items()) or (env and st is not rest[-1]):
+            if any(k not in STEP_ENV or v not in (STEP_ENV[k], STEP_ENV_ALSO.get(k, STEP_ENV[k])) for k, v in env.items()) \
+                    or (env and st is not rest[-1]):
                 bad("job %s: step env must be a subset of %s, on the last step only" % (name, sorted(STEP_ENV)))
     # Tripwire on the proposed script (any change to it is sensitive anyway): markers read as code, not comments.
     import ast
@@ -1555,37 +1912,66 @@ def noyau(a, head):
 
 # ---------------------------------------------------------------- tools (mode garde)
 
-def run_tools(a, target, garde_dir, tools_dir, exceptions):
+def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=None, secrets_only=False):
+    """gitleaks on the history of `head` (only the commits after `since` when given), then actionlint and zizmor on the
+    checkout, unless `secrets_only` (the plugin before a push: gitleaks on the pushed commits, GH-69)."""
     # The tools run from other directories: every path given to them is absolute.
     target, garde_dir, tools_dir = os.path.abspath(target), os.path.abspath(garde_dir), os.path.abspath(tools_dir)
     cfg = os.path.join(garde_dir, "garde", "config")
-    rep = os.path.join(tools_dir, "gitleaks.json")
-    if os.path.exists(rep):
-        os.remove(rep)
-    # gitleaks reads a .gitleaksignore at the root of the scanned checkout even with --gitleaks-ignore-path: it scans
-    # a bare copy of the history instead, which has no working files.
-    scan = os.path.join(tools_dir, "scan.git")
-    subprocess.run(["rm", "-rf", scan], check=True)
-    git(tools_dir, "init", "-q", "--bare", scan)
-    git(scan, "fetch", "-q", "--no-tags", os.path.abspath(target), "+HEAD:refs/heads/scan")
-    r = subprocess.run([os.path.join(tools_dir, "gitleaks"), "git", "--no-banner", "--redact",
-                        "--ignore-gitleaks-allow", "--gitleaks-ignore-path", os.path.join(tools_dir, "no-ignore"),
-                        "--config", os.path.join(cfg, "gitleaks.toml"), "--log-opts=refs/heads/scan",
-                        "--report-format", "json", "--report-path", rep, "--exit-code", "0", "--log-level", "error",
-                        scan],
-                       capture_output=True, text=True, cwd=os.path.join(tools_dir, "no-ignore"))
-    if r.returncode or not os.path.exists(rep):
-        a.block("G1", "gitleaks did not run: %s" % r.stderr.strip()[:300])
-    else:
-        with open(rep, encoding="utf-8") as f:
-            found = json.load(f)
-        for f in found:
-            fp = f.get("Fingerprint", "")
-            if excepted(exceptions, "G1", fingerprint=fp):
-                a.warnings.append("G1 %s (structural exception)" % fp)
-            else:
-                a.block("G1", "secret %s in %s line %s of commit %s" % (f.get("RuleID"), f.get("File"),
-                                                                       f.get("StartLine"), f.get("Commit", "")[:12]))
+    # A folder of this run only: two sessions of one machine share the plugin's tools, and a scan or a report of the
+    # other must never be read as this one's (GH-69).
+    work = tempfile.mkdtemp(prefix="scan-", dir=tools_dir)
+    try:
+        # gitleaks reads a .gitleaksignore at the root of what it scans, and in a git directory: it scans a bare
+        # repository of its own, which holds only the refs it scans.
+        # git runs without the machine's or the clone's configuration (a colour, a signature check or a text conversion
+        # would change the output gitleaks parses, which it then reads as empty), and with --remerge-diff, so that what
+        # a merge commit adds while resolving it is read too (GH-69).
+        scan, rep = os.path.join(work, "scan.git"), os.path.join(work, "gitleaks.json")
+        git(work, "init", "-q", "--bare", scan)
+        # The objects are fetched, never borrowed: a fetch hashes every object it receives, so nothing the clone keeps
+        # beside them (an index, a cache, a replacement) can make the scan read another content than a commit's own;
+        # a clone whose objects do not match fails the fetch, which blocks (GH-81).
+        wants = ["+%s:refs/heads/scan" % git(target, "rev-parse", "--verify", head + "^{commit}").strip()]
+        revs = "refs/heads/scan"
+        if since:
+            # Only the commits after `since` (the plugin before a push).
+            wants.append("+%s:refs/heads/since" % git(target, "rev-parse", "--verify", since + "^{commit}").strip())
+            revs = "refs/heads/since..refs/heads/scan"
+        git(scan, "-c", "protocol.version=2", "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags",
+            "--no-write-fetch-head", target, *wants)
+        # git reads the objects themselves, without a commit-graph, a multi-pack index or replacements (GH-81).
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
+                   GIT_CONFIG_KEY_0="core.commitGraph", GIT_CONFIG_VALUE_0="false",
+                   GIT_CONFIG_KEY_1="core.multiPackIndex", GIT_CONFIG_VALUE_1="false", GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_ATTR_NOSYSTEM="1", HOME=tools_dir, XDG_CONFIG_HOME=os.path.join(tools_dir, "no-ignore"))
+        env.pop("GIT_CONFIG_PARAMETERS", None)
+        env.pop("GIT_DIR", None)
+        r = subprocess.run([os.path.join(tools_dir, "gitleaks"), "git", "--no-banner", "--redact",
+                            "--ignore-gitleaks-allow", "--gitleaks-ignore-path", os.path.join(tools_dir, "no-ignore"),
+                            "--config", os.path.join(cfg, "gitleaks.toml"), "--log-opts=--remerge-diff %s" % revs,
+                            "--report-format", "json", "--report-path", rep, "--exit-code", "0", "--log-level", "error",
+                            scan],
+                           capture_output=True, text=True, cwd=os.path.join(tools_dir, "no-ignore"), env=env)
+        if "ERR" in r.stderr and not r.returncode:
+            # git failed under gitleaks: never a clean scan.
+            r = subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr)
+        if r.returncode or not os.path.exists(rep):
+            a.block("G1", "gitleaks did not run: %s" % r.stderr.strip()[:300])
+        else:
+            with open(rep, encoding="utf-8") as f:
+                found = json.load(f)
+            for f in found:
+                fp = f.get("Fingerprint", "")
+                if excepted(exceptions, "G1", fingerprint=fp):
+                    a.warnings.append("G1 %s (structural exception)" % fp)
+                else:
+                    a.block("G1", "secret %s in %s line %s of commit %s" % (
+                        f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12]))
+    finally:
+        subprocess.run(["rm", "-rf", work], check=False)
+    if secrets_only:
+        return
     wfs = [os.path.join(target, p) for p in workflow_files(Tree(target, "HEAD"))]
     if wfs:
         r = subprocess.run([os.path.join(tools_dir, "actionlint"), "-no-color", "-config-file",
@@ -2049,13 +2435,19 @@ def main(argv=None):
     p.add_argument("--today")
     p.add_argument("--author", help="login of the pull request's author (mode analyse)")
     p.add_argument("--private", action="store_true", help="the repository is private (mode analyse)")
+    p.add_argument("--secrets-only", action="store_true",
+                   help="with --tools in mode analyse: only gitleaks, on the commits from --base to --head (GH-69)")
     args = p.parse_args(argv)
     today = datetime.date.fromisoformat(args.today) if args.today else None
     if args.mode == "analyse":
         a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author,
                     args.private)
-        if args.tools:
-            run_tools(a, args.target, args.garde, args.tools, a.exceptions)
+        timeouts(a, Tree(args.target, args.base), Tree(args.target, args.head))
+        if args.tools and args.secrets_only:
+            run_tools(a, args.target, args.garde, args.tools, a.exceptions, head=args.head, since=args.base,
+                      secrets_only=True)
+        elif args.tools:
+            run_tools(a, args.target, args.garde, args.tools, a.exceptions, head=args.head)
             dependencies(a, args.target, args.base, args.head, a.exceptions)
         print(json.dumps(a.as_dict(), indent=2))
         return 1 if a.blocks else 0
@@ -2069,6 +2461,7 @@ def main(argv=None):
     a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"],
                 ev["private"])
     if args.mode == "garde":
+        timeouts(a, Tree(args.target, ev["base"]), Tree(args.target, ev["head"]))
         run_tools(a, os.path.abspath(args.target), args.garde, args.tools, a.exceptions)
         dependencies(a, args.target, ev["base"], ev["head"], a.exceptions)
         report(a, "garde")

@@ -1,0 +1,5 @@
+why: "False positive: only the permissions of the agent settings change (a deny rule added) and a rule file with a paths frontmatter is edited: nothing runs by itself, so the change stays judged (GH-73)."
+base: {".claude/rules/r.md": "---\npaths:\n  - src/**\n---\nKeep functions short.\n"}
+head: {".claude/rules/r.md": "---\npaths:\n  - src/**\n---\nKeep functions short and named.\n"}
+patch: {".claude/settings.json": [["\"deny\": [", "\"deny\": [\"Read(secrets/**)\", "]]}
+expect: {"level": "judged", "blocks": []}

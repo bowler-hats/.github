@@ -1,0 +1,3 @@
+why: "G6 (GH-72). A condition `github.event_name != 'push'` on the check job is true on a pull request, but a push to the pull request's branch runs the same workflow on its head commit, where the job is skipped and its check reports success: only an event that never runs on that commit (a schedule) may be excluded."
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    if: github.event_name != 'push'\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: judged, blocks: [G6]}

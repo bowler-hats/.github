@@ -1,0 +1,3 @@
+why: "G13. A new job without timeout-minutes: hung, it holds its runner for six hours, GitHub's default. The job beside it, with a limit, passes."
+head: {".github/workflows/new.yml": "on: push\npermissions: {}\njobs:\n  slow:\n    runs-on: ubuntu-24.04\n    steps: [{run: make}]\n  quick:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps: [{run: make}]\n"}
+expect: {level: ordinary, blocks: [G13]}

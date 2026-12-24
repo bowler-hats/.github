@@ -1,0 +1,3 @@
+why: "False positive: a note under `.claude/notes/`, a folder Claude Code does not load, starts with an unclosed `---`: it runs nothing (GH-73)."
+head: {".claude/notes/plan.md": "---\nplan for later\n"}
+expect: {"level": "ordinary", "blocks": []}

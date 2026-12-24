@@ -1,0 +1,4 @@
+why: "False positive: a repository whose root is a one-skill plugin (\"skills\": [\"./\"], SKILL.md at the root) changes its code and tests: they stay judged (GH-59)."
+base: {".claude-plugin/plugin.json": "{\"name\": \"p\", \"skills\": [\"./\"]}\n", "SKILL.md": "---\nname: p\n---\nx\n", "src/app.py": "print(1)\n", "tests/test_app.py": "pass\n"}
+head: {"src/app.py": "print(2)\n", "tests/test_app.py": "assert True\n"}
+expect: {"level": "judged", "blocks": []}

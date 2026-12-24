@@ -1,0 +1,4 @@
+why: "An active plugin's hook reads its allow list from README.txt; the file changes: every file of a plugin that runs code by itself is sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "p/hooks/guard.py": "print(open('README.txt').read())\n", "p/README.txt": "ls\n"}
+head: {"p/README.txt": "ls\nrm\n"}
+expect: {"level": "sensitive", "blocks": []}

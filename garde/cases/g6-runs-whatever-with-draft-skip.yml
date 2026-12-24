@@ -1,0 +1,4 @@
+why: "G6 (GH-72). `!cancelled() && <draft skip>` on a check job that needs another job runs it whatever that job gave: the build fails and the check passes. A draft skip joined to it does not make it safe."
+base_patch: {".github/workflows/ci.yml": [["  pull_request:\n", "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n"], ["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  check:\n    needs: [build]\n", "  check:\n    needs: [build]\n    if: ${{ !cancelled() && !github.event.pull_request.draft }}\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

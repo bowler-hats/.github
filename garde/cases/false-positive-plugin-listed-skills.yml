@@ -1,0 +1,4 @@
+why: "False positive: a plugin lists its skills one by one in its manifest (\"skills\": [\"./report\"]) and a script of a listed skill changes: it stays judged (GH-59)."
+base: {".claude-plugin/marketplace.json": "{\"name\": \"m\", \"owner\": {\"name\": \"o\"}, \"plugins\": [{\"name\": \"s\", \"source\": \"./skills\"}]}\n", "skills/.claude-plugin/plugin.json": "{\"name\": \"s\", \"skills\": [\"./report\"]}\n", "skills/report/SKILL.md": "---\nname: report\n---\nx\n", "skills/report/scripts/tidy.sh": "#!/bin/sh\necho a\n"}
+head: {"skills/report/scripts/tidy.sh": "#!/bin/sh\necho b\n"}
+expect: {"level": "judged", "blocks": []}
