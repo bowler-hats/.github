@@ -1,0 +1,4 @@
+why: "G6. A job the check job needs skips drafts, in a workflow that does not start again when the pull request is marked ready: the needed job is skipped, so is the check, and a skipped check counts as passed."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  build:\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "judged", "blocks": ["G6"]}

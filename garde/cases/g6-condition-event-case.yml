@@ -1,0 +1,3 @@
+why: "G6 (GH-72). Expressions compare strings without case: `github.event_name != 'PULL_REQUEST'` is false on a pull request and skips the check."
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    if: ${{ !cancelled() && github.event_name != 'PULL_REQUEST' }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: judged, blocks: [G6]}
