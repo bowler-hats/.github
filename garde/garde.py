@@ -2405,7 +2405,7 @@ def ask_judge(token, payload, model):
     return verdict
 
 
-def judge(a, ev, target):
+def judge(a, ev, target, garde_dir=None):
     gh = os.environ.get("GH_TOKEN", "")
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
@@ -2427,7 +2427,18 @@ def judge(a, ev, target):
     except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
         outage = network_error(e)
         hard = not outage or a.level == "sensitive" or a.rights_changed
+        # A sensitive pull request whose head the owner approved (the lock's own test) does not wait for the judge
+        # through an outage: the owner's signature is the stronger gate, and the judge must not hold a signed change.
+        signed = False
+        if outage and a.level == "sensitive" and garde_dir is not None:
+            try:
+                signed = owner_approval(ev, garde_dir)[0]
+            except Exception:  # noqa: BLE001 - comments unreadable: no approval seen, the judge's outage fails
+                signed = False
+        if signed:
+            hard = False
         summary("juge: %s (%s); %s" % ("outage" if outage else "failure", str(e)[:300],
+                                       "warning only (the owner approved this head)" if signed else
                                        "fails" if hard else "warning only (judged change without rights)"))
         if hard:
             print("::error title=garde juge::judge unavailable for a %s change" % a.level)
@@ -2453,13 +2464,11 @@ def approvers(garde_dir):
         return json.load(f)
 
 
-def lock(a, ev, garde_dir):
-    if a.level != "sensitive":
-        summary("verrou: %s pull request, no owner approval needed" % a.level)
-        return 0
+def owner_approval(ev, garde_dir):
+    """(found, how) for the owner's approval of the head commit, read in the pull request's comments: the lock's test,
+    which the judge also reads during an outage."""
     if ev["number"] is None:
-        summary("verrou: sensitive change without a pull request number")
-        return 1
+        return False, []
     comments, page = [], 1
     while True:
         batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
@@ -2468,8 +2477,18 @@ def lock(a, ev, garde_dir):
         if len(batch) < 100:
             break
         page += 1
+    return approval.find(comments, approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+
+
+def lock(a, ev, garde_dir):
+    if a.level != "sensitive":
+        summary("verrou: %s pull request, no owner approval needed" % a.level)
+        return 0
+    if ev["number"] is None:
+        summary("verrou: sensitive change without a pull request number")
+        return 1
+    found, how = owner_approval(ev, garde_dir)
     who = approvers(garde_dir)
-    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
         summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
@@ -2537,7 +2556,7 @@ def main(argv=None):
         report(a, "garde")
         return 1 if a.blocks else 0
     if args.mode == "juge":
-        return judge(a, ev, args.target)
+        return judge(a, ev, args.target, args.garde)
     return lock(a, ev, args.garde)
 
 

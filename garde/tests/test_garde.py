@@ -1164,6 +1164,36 @@ class Judge(unittest.TestCase):
     def test_outage_fails_on_rights(self):
         self.assertEqual(self.judge(analysis("judged", rights=True), FakeApi(fail="anthropic")), 1)
 
+    def signed_judge(self, level, fake_kw, comments):
+        """The judge with this repository's approval files, the owner's passkey and these comments."""
+        fake = FakeApi(comments=comments, **fake_kw)
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            shutil.copy(os.path.join(ROOT, "garde", "approval.py"), os.path.join(gd, "garde"))
+            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
+                json.dump({"logins": [], "page": "", "passkeys": [self.key.entry]}, f)
+            with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
+                    mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
+                    mock.patch.object(garde, "summary", lambda t: None):
+                return garde.judge(analysis(level), EV, ".", gd)
+
+    def test_signed_sensitive_pull_request_passes_a_judge_outage(self):
+        """Condition 7 of the thaw: a sensitive pull request whose head the owner signed is not held by an outage of
+        the judge (code 0); unsigned, or signed for another head, it still fails."""
+        self.key = Passkey()
+        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
+        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, [line]), 0)
+        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, []), 1)
+        other = comment("Owner-approval: %s %s" % ("b" * 40, self.key.sign()), app="claude")
+        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, [other]), 1)
+
+    def test_signature_does_not_override_a_verdict(self):
+        """Only an outage gives way to the signature: a BLOCK or an unreadable answer still fails a signed change."""
+        self.key = Passkey()
+        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
+        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "BLOCK", "PASS")}, [line]), 1)
+        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "maybe", "PASS")}, [line]), 1)
+
     def test_server_error_and_rate_limit_are_outages(self):
         for status in (500, 503, 429):
             self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 0, status)

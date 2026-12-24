@@ -73,6 +73,17 @@ while i < len(args):
         rest.append(args[i])
         i += 1
 path = rest[0]
+if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main(\?.*)?", path):
+    if state.get("rules_fail"):
+        sys.exit(1)
+    out(state.get("rules", []))
+m = re.fullmatch(r"repositories/(\d+)/contents/([^?]+)(\?ref=(.*))?", path)
+if method == "GET" and m:
+    text = state.get("workflows", {}).get("%s:%s@%s" % (m.group(1), m.group(2), m.group(4) or ""))
+    if text is None:
+        sys.exit(1)
+    print(base64.b64encode(text.encode()).decode())  # only `--jq .content` is used
+    sys.exit(0)
 if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if state.get("visibility_fails"):
         sys.exit(1)

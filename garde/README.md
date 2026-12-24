@@ -13,7 +13,7 @@ The organization's guard: a required workflow (`.github/workflows/garde.yml`) th
 Each job first checks that it runs from `bowler-hats/.github/.github/workflows/garde.yml@refs/heads/main` (`GITHUB_WORKFLOW_REF`), then checks out this repository at the commit that started it (`GITHUB_WORKFLOW_SHA`), so the script, configurations and exceptions always come from `main`, never from the pull request.
 
 - `garde` (`contents: read`): tools and rules below; exit 1 on any block.
-- `juge` (`contents: read`, `pull-requests: read`, `id-token: write`): judged and sensitive pull requests, once ready for review (a draft fails with "judgment pending"; rerun the job after marking it ready). Token by workload identity federation, no stored key. The pull request's files reach it between delimiters it cannot guess. Three answers, each held to a JSON schema with room for the model's thinking, which counts against `max_tokens` (32000); effort `medium`; an answer cut at that limit, refused or unreadable is a BLOCK that says so, and one that takes more than five minutes fails the job, whatever the change (the pull request's text could make the judge think that long). An outage (no answer, timeout, server error, rate limit) fails a sensitive change and a change to a job that holds rights, to the check chain, to agent settings or to a file they run, otherwise it warns; any other failure (a refused request, missing organization variables) fails.
+- `juge` (`contents: read`, `pull-requests: read`, `id-token: write`): judged and sensitive pull requests, once ready for review (a draft fails with "judgment pending"; rerun the job after marking it ready). Token by workload identity federation, no stored key. The pull request's files reach it between delimiters it cannot guess. Three answers, each held to a JSON schema with room for the model's thinking, which counts against `max_tokens` (32000); effort `medium`; an answer cut at that limit, refused or unreadable is a BLOCK that says so, and one that takes more than five minutes fails the job, whatever the change (the pull request's text could make the judge think that long). An outage (no answer, timeout, server error, rate limit) fails a sensitive change and a change to a job that holds rights, to the check chain, to agent settings or to a file they run, otherwise it warns; a sensitive change whose head the owner has already approved (the test of `verrou`, read in the pull request's comments) only warns on an outage, since the signature is the stronger gate; a verdict (BLOCK, an unreadable, cut or refused answer) still fails it; any other failure (a refused request, missing organization variables) fails.
 - `verrou` (`contents: read`, `pull-requests: read`, `issues: read`): sensitive pull requests only. A comment line `Owner-approval: <head sha>` counts in the cases below (`approval.py`, keys and accounts in `approvers.json`, read from `main`, since anyone can comment a public repository); a new push needs a new approval. Without one, the job's summary gives the approval page's link of the pull request at its head, and the session's `tools/pret.sh` (starter kit) posts that link once on the pull request when it stops on `verrou`.
   - Signed: the line ends with `gA1.<authenticatorData>.<clientDataJSON>.<signature>.<credential id>`, a WebAuthn assertion of one of the owner's passkeys (`passkeys`: credential id, P-256 coordinates, origin and relying party) over SHA-256 of `garde-approval/v1`, the repository id, its name, the pull request number and the head sha; made on the approval page (`page`), with user presence and verification. Whoever posts it: sessions act on GitHub as the owner, so the author proves nothing, the signature does.
   - Typed (off since GH-53, `logins` empty): the line alone, in a comment by an account of `logins` that is an organization owner or member and a user, posted without an app (`performed_via_github_app` empty, which marks the comments of cloud sessions) and never edited. GitHub does not tell the owner's typing from their own command line: a session running on their computer with their `gh` sign-in or a personal token could post it in their name, so the owner removed their account from `logins` (19/12/2026): the passkey's signature is the only approval. The code path stays, driven by the data, for an approver account signed in nowhere a session runs; putting a login back is sensitive, its summary names it (`cases/g11-approvers-typed-fallback-restored.yml`), and the failure message suggests typing the line only while `logins` lists an account.
@@ -117,6 +117,24 @@ The plugin also ships one subagent, `garde:mecanique` (`agents/mecanique.md`): a
 ## Organization variables (owner)
 
 `GARDE_FEDERATION_RULE_ID`, `GARDE_ORGANIZATION_ID`, `GARDE_SERVICE_ACCOUNT_ID`, optional `GARDE_WORKSPACE_ID` and `GARDE_JUDGE_MODEL` (default `claude-opus-5-5`). Without them the judge fails.
+
+## The judge's cost and budget
+
+The judge is billed to its own Console workspace (`GARDE_WORKSPACE_ID`), apart from any other use of the API, with a monthly spend limit of 30 USD set by the owner on that workspace (decided 2026-12-15). Each answer's `usage` field gives its tokens; a month that reaches the limit makes the judge refuse requests: that is a failure, not an outage (see below).
+
+## Outages (written 2026-12-24)
+
+What stops, and what to do; nothing here bypasses a ruleset, and the administrator bypass is never used.
+
+| What fails | Effect | What to do |
+|---|---|---|
+| The Claude API (no answer, timeout, server error, rate limit) | `juge` warns on a judged change without rights and on a sensitive change whose head the owner signed; it fails the others | rerun `juge` once the API answers (`tools/pret.sh` reruns it); a signed sensitive pull request needs nothing more |
+| The judge's workspace limit reached, a refused request, organization variables missing | `juge` fails every judged and sensitive change | the owner raises or waits for the limit, or restores the variables (see below); then rerun `juge` |
+| The approval page | no signature can be made: sensitive pull requests wait, the others flow | wait; no other line counts, a typed line included |
+| The download of the pinned tools (`install-tools.sh`) | `garde` fails | rerun the job; a checksum that no longer matches is a block to read, never to bypass |
+| GitHub Actions | no check runs, nothing merges | wait |
+
+Signal to review this table: a pull request held more than a day by one of these.
 
 ## Run it locally
 
