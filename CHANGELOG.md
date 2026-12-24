@@ -2,6 +2,10 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.4.0 (2026-12-24)
+The guard now rates a plugin kept in a repository by what it does. A plugin that runs or acts by itself (hooks, agents, servers, monitors, executables, settings, a hook in a frontmatter, a link) has every file but its documentation sensitive, while a plugin of skills, commands, output styles and themes only stays judged; its manifest, those parts and what they start are always sensitive.
+The guard blocks a job added without timeout-minutes or whose limit is removed (G13), and the starter kit's check stops a run replaced by a newer push to the same pull request. A hung or outdated job held its runner until GitHub's six-hour default or the end of a useless run.
+
 ## v1.3.3 (2026-12-24)
 The starter kit's pret.sh no longer merges a Renovate pull request before its release age is met once commits were added to its branch. It reads renovate/stability-days on Renovate's own commit, since the new head carries no such status.
 
