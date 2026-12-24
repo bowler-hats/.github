@@ -119,7 +119,7 @@ jobs_of() {
 }
 required_from_rules() {
   # Fails closed: a rule it cannot read, a workflow it cannot read or that gives no job, and an empty list stop pret.sh.
-  local rules checks wfs id path ref w jobs job
+  local rules checks wfs id path ref w jobs job src name
   rules=$(api "repos/$repo/rules/branches/$base?per_page=100") || die "cannot read the rules of branch $base"
   jq -e 'type == "array"' >/dev/null 2>&1 <<<"$rules" || die "the rules of branch $base are not a list"
   checks=$(jq -er '[.[] | select(.type == "required_status_checks")
@@ -133,7 +133,13 @@ required_from_rules() {
   [ -z "$checks" ] || printf '%s\n' "$checks"
   while IFS=$'\t' read -r id path ref; do
     [ -n "$id" ] || continue
-    w=$(api "repositories/$id/contents/$path${ref:+?ref=$ref}" --jq .content) && w=$(base64 -d <<<"$w") ||
+    # By its repository's name when it is this repository or the organization's .github (some sessions may only use
+    # repos/<owner>/<name> paths), else by id.
+    src="repositories/$id"
+    for name in "$repo" "${repo%%/*}/.github"; do
+      if [ "$(api "repos/$name" --jq .id 2>/dev/null)" = "$id" ]; then src="repos/$name"; break; fi
+    done
+    w=$(api "$src/contents/$path${ref:+?ref=$ref}" --jq .content) && w=$(base64 -d <<<"$w") ||
       die "cannot read the workflow $path that the rules of branch $base require"
     jobs=$(jobs_of <<<"$w")
     [ -n "$jobs" ] || die "no job read in the workflow $path that the rules of branch $base require: set PRET_REQUIRED"

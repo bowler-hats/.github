@@ -521,6 +521,21 @@ class Pret(unittest.TestCase):
         self.assertIn("from the rules of branch main: check garde juge verrou", r.stderr)
         self.assertIn("missing garde juge verrou", r.stderr)
 
+    def test_required_workflow_read_by_name(self):
+        """Some sessions may not use the repositories/<id> paths: a required workflow of the organization's .github
+        is read by its name, found by its id; an id that is neither stays read by id, and fails closed."""
+        self.commit("dev/notes.md", "notes\n")
+        self.rules()
+        self.state["by_id_fails"] = True
+        self.state["ids"] = {"org/.github": 42}
+        r = self.run_pret(PRET_REQUIRED=None)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("from the rules of branch main: check garde juge verrou", r.stderr)
+        self.state["ids"] = {"org/.github": 43}
+        r = self.run_pret(PRET_REQUIRED=None)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("cannot read the workflow .github/workflows/garde.yml", r.stderr)
+
     def test_unreadable_rules_stop(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["rules_fail"] = True
