@@ -2430,7 +2430,15 @@ def judge(a, ev, target, garde_dir=None):
         token = anthropic_token()
         verdicts.append(ask_judge(token, payload, model))
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            verdicts += list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
+            futures = [pool.submit(ask_judge, token, payload, model) for _ in range(2)]
+            errors = []
+            for f in futures:  # each answer kept on its own: an outage of one never hides the other's BLOCK
+                try:
+                    verdicts.append(f.result())
+                except Exception as e:  # noqa: BLE001 - raised again below, after the other answer is kept
+                    errors.append(e)
+            if errors:
+                raise errors[0]
     except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
         outage = network_error(e)
         hard = not outage or a.level == "sensitive" or a.rights_changed

@@ -112,7 +112,7 @@ jobs_of() {
     inj && /^[^[:space:]#]/ { inj = 0 }
     !inj { next }
     /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { emit(); k = $0; sub(/^  /, "", k); sub(/:.*/, "", k); nm = ""; u = 0; next }
-    k != "" && /^    name:/ { nm = $0; sub(/^    name:[[:space:]]*/, "", nm); sub(/[[:space:]]+#.*$/, "", nm)
+    k != "" && /^    name:/ { nm = $0; sub(/^    name:[[:space:]]*/, "", nm); if (nm ~ /#/) { print "#"; next }
                               gsub(/^["\047]|["\047][[:space:]]*$/, "", nm) }
     k != "" && /^    uses:/ { u = 1 }
     END { emit() }'

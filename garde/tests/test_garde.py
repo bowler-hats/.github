@@ -1218,6 +1218,8 @@ class Judge(unittest.TestCase):
         line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
         self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("BLOCK", "DOWN", "DOWN")}, [line]), 1)
         self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("BLOCK", "DOWN", "DOWN"))), 1)
+        for order in (("PASS", "BLOCK", "DOWN"), ("PASS", "DOWN", "BLOCK")):
+            self.assertEqual(self.signed_judge("sensitive", {"verdicts": order}, [line]), 1, order)
         self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "DOWN", "DOWN"))), 0)
 
     def test_server_error_and_rate_limit_are_outages(self):

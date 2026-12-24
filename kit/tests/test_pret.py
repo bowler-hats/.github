@@ -537,9 +537,10 @@ class Pret(unittest.TestCase):
 
     def test_job_name_that_cannot_be_told_stops(self):
         for yml, why in (("jobs:\n  a:\n    name: ${{ matrix.x }}\n", "cannot be told"),
+                         ("jobs:\n  a:\n    name: \"x # y\"\n", "cannot be told"),
                          ("jobs:\n  a:\n    uses: o/r/.github/workflows/x.yml@v1\n", "reusable workflow")):
             with self.subTest(why=why):
-                self.commit("dev/notes.md", "notes %s\n" % why)
+                self.commit("dev/notes.md", "notes %s\n" % yml)
                 self.rules()
                 self.state["workflows"]["42:.github/workflows/garde.yml@refs/heads/main"] = yml
                 r = self.run_pret(PRET_REQUIRED=None)
