@@ -1,3 +1,0 @@
-kind: Feature
-body: A structural exception of the guard can now name one zizmor audit in one workflow file of one repository, which then warns instead of blocking. It covers one repository's read-only app token, which the token action cannot narrow without losing reads the job needs. Two gitleaks findings on public on-chain identifiers are excepted by fingerprint.
-time: 2026-12-24T15:00:00.000000000Z
