@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.3.3 (2026-12-24)
+The starter kit's pret.sh no longer merges a Renovate pull request before its release age is met once commits were added to its branch. It reads renovate/stability-days on Renovate's own commit, since the new head carries no such status.
+
 ## v1.3.2 (2026-12-24)
 Renovate could leave the 3 day age check pending for good on a Docker image digest update, so the pull request never turned green. The shared preset now lets that check pass when Renovate knows the tag itself is more than 3 days old; a shortened node tag still waits.
 

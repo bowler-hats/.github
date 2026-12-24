@@ -968,6 +968,75 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("uncommitted", r.stderr)
 
+    def renovate_commit(self, path, age, committer="noreply@github.com"):
+        """A commit of Renovate as GitHub records it, with the release age status `age` (None: no such status)."""
+        self.write(path, "two\n")
+        git(self.work, "add", "-A")
+        subprocess.run(["git", "commit", "-qm", "chore(deps): update", "--author",
+                        "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>"], cwd=self.work, check=True,
+                       env=dict(os.environ, GIT_COMMITTER_NAME="GitHub", GIT_COMMITTER_EMAIL=committer))
+        self.state["pulls"]["7"]["author"] = "renovate[bot]"
+        if age:
+            self.state.setdefault("status_at", {})[git(self.work, "rev-parse", "HEAD")] = {
+                "total_count": 1, "state": age, "statuses": [{"context": "renovate/stability-days", "state": age}]}
+
+    def renovate_then_session(self, age, **kw):
+        self.renovate_commit("src/app.txt", age, **kw)
+        self.commit(".changes/unreleased/Fix-1.yaml", "kind: Fix\nbody: Updates a dependency. No change of our own.\n")
+
+    def held_back(self, why):
+        head = git(self.work, "rev-parse", "HEAD")
+        pushed = git(self.work, "ls-remote", "origin")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn(why, r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.work, "ls-remote", "origin"), pushed)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_keeps_the_release_age_when_a_commit_was_added_to_a_renovate_branch(self):
+        self.renovate_then_session("pending")
+        self.held_back("release age not met")
+
+    def test_keeps_the_release_age_of_every_commit_of_renovate(self):
+        self.renovate_commit("src/other.txt", "pending")
+        self.renovate_then_session("success")
+        self.held_back("release age not met")
+
+    def test_does_not_trust_a_rewritten_commit_of_renovate(self):
+        self.renovate_then_session(None, committer="someone@example.invalid")
+        self.held_back("was rewritten")
+
+    def test_merges_a_renovate_branch_once_its_release_age_is_met(self):
+        self.renovate_then_session("success")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+
+    def test_merges_a_renovate_branch_that_carries_no_release_age(self):
+        self.renovate_then_session(None)
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_says_when_the_clone_is_behind_a_renovate_pull_request(self):
+        self.renovate_then_session("success")
+        git(self.work, "push", "-q", "origin", "feature")
+        git(self.work, "reset", "-q", "--hard", "HEAD~1")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("is behind the pull request", r.stderr)
+        self.assertNotIn("merged", self.after)
+
+    def test_reads_the_head_of_a_renovate_pull_request_without_a_commit_of_renovate(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["author"] = "renovate[bot]"
+        self.state["status_at"] = {git(self.work, "rev-parse", "HEAD"): {"total_count": 1, "state": "pending", "statuses": [
+            {"context": "renovate/stability-days", "state": "pending"}]}}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertNotIn("merged", self.after)
+
 
 if __name__ == "__main__":
     unittest.main()
