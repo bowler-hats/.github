@@ -811,91 +811,10 @@ def chain(jobs, name, seen=None):
     return seen
 
 
-SAFE_EVENT_NE = re.compile(r"^github\.event_name\s*!=\s*'([\w-]+)'$")
-# Events whose runs never report a check on a pull request's head or merge-queue commit: a schedule runs on the
-# default branch. Any other event (push, workflow_dispatch...) can run the same workflow on that commit, and a check
-# its condition skips there reports success, so `github.event_name != 'push'` is not safe (GH-72). Expressions
-# compare strings without case, so the event is compared in lower case.
-SAFE_SKIP_EVENTS = {"schedule"}
-
-
-def _atoms(cond):
-    """Top-level && parts of a condition, outer ${{ }} and parentheses removed; None if it cannot be split (an
-    unbalanced parenthesis or quote, a top-level ||)."""
-    c = str(cond).strip()
-    if c.startswith("${{") and c.endswith("}}"):
-        c = c[3:-2].strip()
-    parts, depth, cur, i = [], 0, "", 0
-    while i < len(c):
-        ch = c[i]
-        if ch in "'\"":
-            j = c.find(ch, i + 1)
-            if j < 0:
-                return None
-            cur += c[i:j + 1]
-            i = j + 1
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth < 0:
-                return None
-        if depth == 0 and c.startswith("||", i):
-            return None                     # && binds tighter than ||: a top-level || cannot be split on &&
-        if depth == 0 and c.startswith("&&", i):
-            parts.append(cur)
-            cur, i = "", i + 2
-            continue
-        cur += ch
-        i += 1
-    if depth:
-        return None
-    parts.append(cur)
-    out = []
-    for p in parts:
-        p = p.strip()
-        while p.startswith("(") and p.endswith(")") and _balanced(p[1:-1]):
-            p = p[1:-1].strip()
-        out.append(p)
-    return out
-
-
-def _balanced(t):
-    d = 0
-    for ch in t:
-        d += ch == "("
-        d -= ch == ")"
-        if d < 0:
-            return False
-    return d == 0
-
-
-def check_if_allowed(cond):
-    """G6: a condition is safe on the check chain when every top-level && part is always(), !cancelled(), a draft
-    skip, or github.event_name != '<event>' for an event that never runs on a pull request's commit (GH-72)."""
-    if str(cond).strip() in CHECK_IF_ALLOWED:
-        return True
-    atoms = _atoms(cond)
-    if not atoms:
-        return False
-    for a_ in atoms:
-        m = SAFE_EVENT_NE.match(a_)
-        if a_ in CHECK_IF_ALLOWED or (m and m.group(1).lower() in SAFE_SKIP_EVENTS):
-            continue
-        return False
-    return True
-
-
-def runs_whatever(cond):
-    atoms = _atoms(cond) or []
-    return any(x in ("always()", "!cancelled()") for x in atoms)
-
-
 def can_skip_or_pass(job):
     """What lets a job be skipped or pass without its steps succeeding: its own condition, continue-on-error."""
     why = []
-    if "if" in job and not check_if_allowed(job["if"]):
+    if "if" in job and str(job["if"]).strip() not in CHECK_IF_ALLOWED:
         why.append("condition %r" % job["if"])
     if job.get("continue-on-error") not in (None, False):
         why.append("continue-on-error")
@@ -969,13 +888,13 @@ def check_job(a, base, head):
                 a.block("G6", "%s: continue-on-error on %s" % (path, what))
             cond = hj.get("if")
             if cond is not None and str(cond).strip() != str(bj.get("if", "")).strip() and \
-                    not check_if_allowed(cond):
+                    str(cond).strip() not in CHECK_IF_ALLOWED:
                 a.block("G6", "%s: condition %r on %s" % (path, cond, what))
             if "defaults" in hj and norm(hj.get("defaults")) != norm(bj.get("defaults")):
                 a.block("G6", "%s: defaults on %s (a shell can replace every command)" % (path, what))
             # always() on a job with needs runs it whatever they gave: it must then read their results.
             reads = re.search(r"needs\.(\*|[\w-]+)\.result|contains\(\s*needs\.\*\.result", norm(hj.get("steps")))
-            if cond is not None and check_if_allowed(cond) and runs_whatever(cond) and \
+            if cond is not None and str(cond).strip() in CHECK_IF_ALLOWED and "draft" not in str(cond) and \
                     (str(cond).strip() != str(bj.get("if", "")).strip() or needs(hj) - needs(bj)) and needs(hj) and \
                     not reads:
                 a.block("G6", "%s: %s runs whatever its needs gave (%s) without reading their results" %
@@ -997,7 +916,7 @@ def check_job(a, base, head):
                     a.block("G6", "%s: BASH_ENV written to GITHUB_ENV in %s" % (path, what))
                 if "shell" in st:
                     a.block("G6", "%s: shell %r on a step of %s" % (path, st["shell"], what))
-                if "if" in st and not check_if_allowed(st["if"]):
+                if "if" in st and str(st["if"]).strip() not in CHECK_IF_ALLOWED:
                     if jn == name:
                         a.block("G6", "%s: condition %r on a step of %s" % (path, st["if"], what))
                     else:
@@ -1535,16 +1454,19 @@ FRONTMATTER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---", re.S)
 
 
 def plugin_entries(tree):
-    """The plugins kept in a tree: (root folder, manifest or marketplace entry) for each `.claude-plugin/plugin.json`
-    and each local `source` of a marketplace (`./folder`, `.`, or a bare name under `metadata.pluginRoot`), and the
-    marketplace files. Names are compared without case."""
-    entries, markets = [], set()
+    """The plugins kept in a tree: (root folder, manifest or marketplace entry) for each `.claude-plugin/plugin.json`,
+    each local `source` of a marketplace (`./folder`, `.`, or a bare name under `metadata.pluginRoot`) and each other
+    folder holding a `.claude-plugin/` file (no manifest: read as active), and the marketplace files. Names are
+    compared without case."""
+    entries, markets, bare = [], set(), set()
     for p in sorted(tree.paths):
         name = os.path.basename(p).lower()
-        if os.path.basename(os.path.dirname(p)).lower() != ".claude-plugin" or name not in ("plugin.json",
-                                                                                           "marketplace.json"):
+        if os.path.basename(os.path.dirname(p)).lower() != ".claude-plugin":
             continue
         top = os.path.dirname(os.path.dirname(p))
+        if name not in ("plugin.json", "marketplace.json"):
+            bare.add(top)                           # a plugin folder whose manifest may be absent (it is optional)
+            continue
         try:
             data = json.loads(tree.read(p) or "{}")
         except (ValueError, RecursionError):
@@ -1570,6 +1492,9 @@ def plugin_entries(tree):
             root = os.path.normpath(os.path.join(top, rel))
             if root != ".." and not root.startswith("../") and not os.path.isabs(root):
                 entries.append((root, plugin))
+    named = {top.lower() for top, _ in entries}
+    # Without a manifest, Claude Code can still load the folder as a plugin: read as one that runs code by itself.
+    entries += [(top, {"<no manifest>": True}) for top in sorted(bare) if top.lower() not in named]
     return [("" if r == "." else r, e) for r, e in entries], markets
 
 
@@ -2071,14 +1996,8 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             key = (loc.get("symbolic") or {}).get("key") or {}
             where = (key.get("Local") or {}).get("verbatim_path", "?") if isinstance(key, dict) else "?"
             row = (((loc.get("concrete") or {}).get("location") or {}).get("start_point") or {}).get("row")
-            rel = where.replace(target + "/", "")
-            text = "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
-                "severity"), rel, row + 1 if isinstance(row, int) else "?")
-            # A structural exception names the audit and the workflow file, never a whole repository.
-            if excepted(exceptions, "G3", rule=f.get("ident"), path=rel):
-                a.warnings.append("G3 %s (structural exception)" % text)
-            else:
-                a.block("G3", text)
+            a.block("G3", "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
+                "severity"), where.replace(target + "/", ""), row + 1 if isinstance(row, int) else "?"))
 
 
 # ---------------------------------------------------------------- G10 dependencies (mode garde, network)
@@ -2411,7 +2330,7 @@ def ask_judge(token, payload, model):
     return verdict
 
 
-def judge(a, ev, target, garde_dir=None):
+def judge(a, ev, target):
     gh = os.environ.get("GH_TOKEN", "")
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
@@ -2425,46 +2344,20 @@ def judge(a, ev, target, garde_dir=None):
             return 1
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
-    verdicts = []  # kept outside the try: a verdict already given is never lost to a later outage
     try:
         token = anthropic_token()
-        verdicts.append(ask_judge(token, payload, model))
+        first = ask_judge(token, payload, model)
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            futures = [pool.submit(ask_judge, token, payload, model) for _ in range(2)]
-            errors = []
-            for f in futures:  # each answer kept on its own: an outage of one never hides the other's BLOCK
-                try:
-                    verdicts.append(f.result())
-                except Exception as e:  # noqa: BLE001 - raised again below, after the other answer is kept
-                    errors.append(e)
-            if errors:
-                raise errors[0]
+            rest = list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
     except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
         outage = network_error(e)
         hard = not outage or a.level == "sensitive" or a.rights_changed
-        blocked = [v for v in verdicts if v["verdict"] == "BLOCK"]
-        if blocked:
-            # A BLOCK received before the outage stands: neither the outage nor the owner's signature lifts it.
-            summary("juge: %s after a BLOCK (%s); fails\n- BLOCK: %s" % (
-                "outage" if outage else "failure", str(e)[:300], "; ".join(map(str, blocked[0].get("reasons", [])))))
-            print("::error title=garde juge::blocked by the judge")
-            return 1
-        # A sensitive pull request whose head the owner approved (the lock's own test) does not wait for the judge
-        # through an outage: the owner's signature is the stronger gate, and the judge must not hold a signed change.
-        signed = False
-        if outage and a.level == "sensitive" and garde_dir is not None:
-            try:
-                signed = owner_approval(ev, garde_dir)[0]
-            except Exception:  # noqa: BLE001 - comments unreadable: no approval seen, the judge's outage fails
-                signed = False
-        if signed:
-            hard = False
         summary("juge: %s (%s); %s" % ("outage" if outage else "failure", str(e)[:300],
-                                       "warning only (the owner approved this head)" if signed else
                                        "fails" if hard else "warning only (judged change without rights)"))
         if hard:
             print("::error title=garde juge::judge unavailable for a %s change" % a.level)
         return 1 if hard else 0
+    verdicts = [first] + rest
     lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts))]
     for v in verdicts:
         lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, v.get("reasons", []))))]
@@ -2485,11 +2378,13 @@ def approvers(garde_dir):
         return json.load(f)
 
 
-def owner_approval(ev, garde_dir):
-    """(found, how) for the owner's approval of the head commit, read in the pull request's comments: the lock's test,
-    which the judge also reads during an outage."""
+def lock(a, ev, garde_dir):
+    if a.level != "sensitive":
+        summary("verrou: %s pull request, no owner approval needed" % a.level)
+        return 0
     if ev["number"] is None:
-        return False, []
+        summary("verrou: sensitive change without a pull request number")
+        return 1
     comments, page = [], 1
     while True:
         batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
@@ -2498,18 +2393,8 @@ def owner_approval(ev, garde_dir):
         if len(batch) < 100:
             break
         page += 1
-    return approval.find(comments, approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
-
-
-def lock(a, ev, garde_dir):
-    if a.level != "sensitive":
-        summary("verrou: %s pull request, no owner approval needed" % a.level)
-        return 0
-    if ev["number"] is None:
-        summary("verrou: sensitive change without a pull request number")
-        return 1
-    found, how = owner_approval(ev, garde_dir)
     who = approvers(garde_dir)
+    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
         summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
@@ -2577,7 +2462,7 @@ def main(argv=None):
         report(a, "garde")
         return 1 if a.blocks else 0
     if args.mode == "juge":
-        return judge(a, ev, args.target, args.garde)
+        return judge(a, ev, args.target)
     return lock(a, ev, args.garde)
 
 

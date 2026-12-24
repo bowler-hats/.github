@@ -490,21 +490,6 @@ class Core(unittest.TestCase):
         other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
         self.assertFalse(any(e.get("fingerprint") for e in other))
 
-    def test_zizmor_exception_names_the_audit_and_the_file(self):
-        """The comparison's app token (zizmor github-app): one structural G3 exception for that repository id, that
-        audit and that workflow file only, never another audit, file or repository."""
-        rid = 1491437120
-        valid, notes = garde.load_exceptions(ROOT, rid, TODAY)
-        self.assertEqual(notes, [])
-        g3 = [e for e in valid if e["control"] == "G3"]
-        self.assertEqual(len(g3), 1)
-        wf = ".github/workflows/controle.yml"
-        self.assertTrue(garde.excepted(valid, "G3", rule="github-app", path=wf))
-        self.assertFalse(garde.excepted(valid, "G3", rule="excessive-permissions", path=wf))
-        self.assertFalse(garde.excepted(valid, "G3", rule="github-app", path=".github/workflows/other.yml"))
-        other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
-        self.assertFalse(garde.excepted(other, "G3", rule="github-app", path=wf))
-
 
 TOOLS = os.environ.get("GARDE_TOOLS")
 
@@ -1083,8 +1068,6 @@ class FakeApi:
             return {"access_token": "at"}, {}
         if url == "https://api.anthropic.com/v1/messages":
             v, stop = self.verdicts.pop(0), self.stops.pop(0)
-            if v == "DOWN":
-                raise garde.urllib.error.URLError("down")
             text = v if v not in ("PASS", "BLOCK") else json.dumps({"verdict": v, "reasons": ["r"]})
             content = [{"type": "thinking", "thinking": "", "signature": "s"}]
             if stop == "refusal":
@@ -1180,47 +1163,6 @@ class Judge(unittest.TestCase):
 
     def test_outage_fails_on_rights(self):
         self.assertEqual(self.judge(analysis("judged", rights=True), FakeApi(fail="anthropic")), 1)
-
-    def signed_judge(self, level, fake_kw, comments):
-        """The judge with this repository's approval files, the owner's passkey and these comments."""
-        fake = FakeApi(comments=comments, **fake_kw)
-        with tempfile.TemporaryDirectory() as tmp:
-            gd = garde_dir(tmp)
-            shutil.copy(os.path.join(ROOT, "garde", "approval.py"), os.path.join(gd, "garde"))
-            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
-                json.dump({"logins": [], "page": "", "passkeys": [self.key.entry]}, f)
-            with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
-                    mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
-                    mock.patch.object(garde, "summary", lambda t: None):
-                return garde.judge(analysis(level), EV, ".", gd)
-
-    def test_signed_sensitive_pull_request_passes_a_judge_outage(self):
-        """Condition 7 of the thaw: a sensitive pull request whose head the owner signed is not held by an outage of
-        the judge (code 0); unsigned, or signed for another head, it still fails."""
-        self.key = Passkey()
-        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
-        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, [line]), 0)
-        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, []), 1)
-        other = comment("Owner-approval: %s %s" % ("b" * 40, self.key.sign()), app="claude")
-        self.assertEqual(self.signed_judge("sensitive", {"fail": "anthropic"}, [other]), 1)
-
-    def test_signature_does_not_override_a_verdict(self):
-        """Only an outage gives way to the signature: a BLOCK or an unreadable answer still fails a signed change."""
-        self.key = Passkey()
-        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
-        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "BLOCK", "PASS")}, [line]), 1)
-        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("PASS", "maybe", "PASS")}, [line]), 1)
-
-    def test_a_block_received_before_an_outage_stands(self):
-        """Review B2: the first answer BLOCK, then the two others down: the BLOCK is kept, signed or not, and for a
-        judged change without rights too (an outage alone would only warn)."""
-        self.key = Passkey()
-        line = comment("Owner-approval: %s %s" % ("a" * 40, self.key.sign()), app="claude")
-        self.assertEqual(self.signed_judge("sensitive", {"verdicts": ("BLOCK", "DOWN", "DOWN")}, [line]), 1)
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("BLOCK", "DOWN", "DOWN"))), 1)
-        for order in (("PASS", "BLOCK", "DOWN"), ("PASS", "DOWN", "BLOCK")):
-            self.assertEqual(self.signed_judge("sensitive", {"verdicts": order}, [line]), 1, order)
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "DOWN", "DOWN"))), 0)
 
     def test_server_error_and_rate_limit_are_outages(self):
         for status in (500, 503, 429):

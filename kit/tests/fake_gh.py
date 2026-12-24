@@ -73,29 +73,6 @@ while i < len(args):
         rest.append(args[i])
         i += 1
 path = rest[0]
-if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main(\?.*)?", path):
-    if state.get("rules_fail"):
-        sys.exit(1)
-    out(state.get("rules", []))
-m = re.fullmatch(r"repositories/(\d+)/contents/([^?]+)(\?ref=(.*))?", path)
-named = re.fullmatch(r"repos/([^/]+/[^/]+)/contents/([^?]+)(\?ref=(.*))?", path)
-named = named if named and named.group(1) in state.get("ids", {}) else None
-if method == "GET" and (m or named):
-    if m and state.get("by_id_fails"):
-        sys.exit(1)
-    rid = m.group(1) if m else state.get("ids", {}).get(named.group(1))
-    hit = m or named
-    text = state.get("workflows", {}).get("%s:%s@%s" % (rid, hit.group(2), hit.group(4) or ""))
-    if text is None:
-        sys.exit(1)
-    print(base64.b64encode(text.encode()).decode())  # only `--jq .content` is used
-    sys.exit(0)
-if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path) and "ids" in state and "--jq" in rest \
-        and rest[rest.index("--jq") + 1] == ".id":
-    if path[len("repos/"):] not in state["ids"]:
-        sys.exit(1)
-    print(state["ids"][path[len("repos/"):]])
-    sys.exit(0)
 if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if state.get("visibility_fails"):
         sys.exit(1)

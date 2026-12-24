@@ -30,7 +30,7 @@
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
 #   NOT_DELIVERED  extended regex of the paths that never take a version (notes, CI, agent and tool settings)
-#   PRET_REQUIRED  check runs that must be present and passed (default: those the rules of the base branch require)
+#   PRET_REQUIRED  check runs that must be present and passed ("check garde juge verrou")
 #   PRET_WAIT      seconds between two polls (30)      PRET_TIMEOUT  seconds before giving up on a wait (3600)
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
@@ -60,6 +60,7 @@ for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"
 if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
 for k in $settings; do v="env_$k"; if [ -n "${!v+x}" ]; then printf -v "$k" '%s' "${!v}"; fi; done
 NOT_DELIVERED=${NOT_DELIVERED:-'^(dev/|\.github/|\.changes/|\.claude/|tests?/|tools/(pret\.(sh|conf)|changie\.sh)$|\.changie\.yaml$|CHANGELOG\.md$|CLAUDE\.md$|README\.md$|renovate\.json$|\.npmrc$|\.gitignore$|passation\.conf$)'}
+PRET_REQUIRED=${PRET_REQUIRED-check garde juge verrou}
 PRET_WAIT=${PRET_WAIT:-30}
 PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
 PRET_SETTLE=${PRET_SETTLE:-5}
@@ -98,67 +99,6 @@ info=$(pr) || die "cannot read pull request #$n"
 [ "$(jq -r .head.ref <<<"$info")" = "$branch" ] || die "pull request #$n is not the pull request of branch $branch"
 base=$(jq -r .base.ref <<<"$info")
 title=$(jq -r .title <<<"$info")
-
-# Required checks: PRET_REQUIRED when it is set (tools/pret.conf or the environment); otherwise the checks the rules
-# active on the base branch require (rulesets: GET repos/<repo>/rules/branches/<base>): the contexts of the
-# `required_status_checks` rules, and the jobs of each workflow a `workflows` rule requires (a job's `name:`, or its key,
-# read in the file at the rule's ref). Rules that cannot be read, a job whose check name cannot be told (a name with an
-# expression, a job that calls a reusable workflow) stop the script; no rule leaves no required check (GitHub then
-# requires none either).
-jobs_of() {
-  awk '
-    function emit() { if (k != "") print (u ? "!" k : (nm != "" ? nm : k)) }
-    /^jobs:[[:space:]]*(#.*)?$/ { inj = 1; next }
-    inj && /^[^[:space:]#]/ { inj = 0 }
-    !inj { next }
-    /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { emit(); k = $0; sub(/^  /, "", k); sub(/:.*/, "", k); nm = ""; u = 0; next }
-    k != "" && /^    name:/ { nm = $0; sub(/^    name:[[:space:]]*/, "", nm); if (nm ~ /#/) { print "#"; next }
-                              gsub(/^["\047]|["\047][[:space:]]*$/, "", nm) }
-    k != "" && /^    uses:/ { u = 1 }
-    END { emit() }'
-}
-required_from_rules() {
-  # Fails closed: a rule it cannot read, a workflow it cannot read or that gives no job, and an empty list stop pret.sh.
-  local rules checks wfs id path ref w jobs job src name
-  rules=$(api "repos/$repo/rules/branches/$base?per_page=100") || die "cannot read the rules of branch $base"
-  jq -e 'type == "array"' >/dev/null 2>&1 <<<"$rules" || die "the rules of branch $base are not a list"
-  checks=$(jq -er '[.[] | select(.type == "required_status_checks")
-                    | (.parameters.required_status_checks // error("no checks"))[] | (.context // error("no context"))] | .[]' \
-           <<<"$rules" 2>/dev/null) || [ -z "$(jq -r '.[] | select(.type == "required_status_checks") | .type' <<<"$rules")" ] ||
-    die "cannot read the required checks in the rules of branch $base"
-  wfs=$(jq -er '[.[] | select(.type == "workflows") | (.parameters.workflows // error("no workflows"))[]
-                 | [(.repository_id // error("no id")), (.path // error("no path")), (.sha // .ref // "")] | @tsv] | .[]' \
-        <<<"$rules" 2>/dev/null) || [ -z "$(jq -r '.[] | select(.type == "workflows") | .type' <<<"$rules")" ] ||
-    die "cannot read the required workflows in the rules of branch $base"
-  [ -z "$checks" ] || printf '%s\n' "$checks"
-  while IFS=$'\t' read -r id path ref; do
-    [ -n "$id" ] || continue
-    # By its repository's name when it is this repository or the organization's .github (some sessions may only use
-    # repos/<owner>/<name> paths), else by id.
-    src="repositories/$id"
-    for name in "$repo" "${repo%%/*}/.github"; do
-      if [ "$(api "repos/$name" --jq .id 2>/dev/null)" = "$id" ]; then src="repos/$name"; break; fi
-    done
-    w=$(api "$src/contents/$path${ref:+?ref=$ref}" --jq .content) && w=$(base64 -d <<<"$w") ||
-      die "cannot read the workflow $path that the rules of branch $base require"
-    jobs=$(jobs_of <<<"$w")
-    [ -n "$jobs" ] || die "no job read in the workflow $path that the rules of branch $base require: set PRET_REQUIRED"
-    while IFS= read -r job; do
-      case $job in
-        '!'*) die "the workflow $path that the rules of branch $base require has a job that calls a reusable workflow (${job#!}): set PRET_REQUIRED";;
-        *'${{'*|*'#'*) die "the workflow $path that the rules of branch $base require names a job that cannot be told: set PRET_REQUIRED";;
-      esac
-      printf '%s\n' "$job"
-    done <<<"$jobs"
-  done <<<"$wfs"
-}
-if [ -z "${PRET_REQUIRED+x}" ]; then
-  required=$(required_from_rules) || exit 1
-  PRET_REQUIRED=$(sort -u <<<"$required" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')
-  [ -n "$PRET_REQUIRED" ] ||
-    die "the rules of branch $base require no check (a classic branch protection is not read): set PRET_REQUIRED, '' to wait for none"
-  say "required checks, from the rules of branch $base: $PRET_REQUIRED"
-fi
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }
 

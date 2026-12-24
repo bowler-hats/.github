@@ -1,0 +1,4 @@
+why: "A folder holds `.claude-plugin/config.json` but no `plugin.json` and gains a skill: without a manifest the guard cannot tell what the plugin runs, so its files are sensitive (GH-59, fresh review)."
+base: {"q/.claude-plugin/config.json": "{}\n"}
+head: {"q/skills/a/SKILL.md": "---\nname: a\n---\nx\n"}
+expect: {"level": "sensitive", "blocks": []}

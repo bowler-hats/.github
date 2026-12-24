@@ -78,7 +78,6 @@ class Pret(unittest.TestCase):
                    PRET_REPO="org/repo", PRET_WAIT="0", PRET_TIMEOUT="1", PRET_SETTLE="0", PRET_REQUIRED="check",
                    CHANGIE="changie")
         env.update(env_extra)
-        env = {k: v for k, v in env.items() if v is not None}  # None unsets a setting
         r = subprocess.run(["bash", PRET, *args], cwd=self.work, env=env, capture_output=True, text=True,
                            timeout=60)
         self.after = json.loads(read(path))
@@ -490,114 +489,6 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 5)
         self.assertIn("missing garde", r.stderr)
         self.assertNotIn("merged", self.after)
-
-    GARDE_YML = ("name: garde\non:\n  pull_request:\npermissions: {}\njobs:\n  garde:  # the analysis\n    runs-on: x\n"
-                 "  juge:\n    runs-on: x\n  verrou:\n    name: 'verrou'\n    runs-on: x\n")
-
-    def rules(self, guard=True):
-        rules = [{"type": "pull_request"},
-                 {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "check"}]}}]
-        if guard:
-            rules.append({"type": "workflows", "parameters": {"workflows": [
-                {"repository_id": 42, "path": ".github/workflows/garde.yml", "ref": "refs/heads/main"}]}})
-            self.state["workflows"] = {"42:.github/workflows/garde.yml@refs/heads/main": self.GARDE_YML}
-        self.state["rules"] = rules
-
-    def test_required_checks_read_from_the_rules(self):
-        """Condition 4 of the thaw: without PRET_REQUIRED, the required checks are those the rules of the base branch
-        require: here the check alone, so a repository the guard does not cover merges without waiting for it."""
-        self.commit("dev/notes.md", "notes\n")
-        self.rules(guard=False)
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("required checks, from the rules of branch main: check", r.stderr)
-
-    def test_required_workflow_jobs_are_required(self):
-        """A workflow the rules require adds its jobs (key, or `name:`): the guard's three jobs, missing here."""
-        self.commit("dev/notes.md", "notes\n")
-        self.rules()
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 5, r.stderr)
-        self.assertIn("from the rules of branch main: check garde juge verrou", r.stderr)
-        self.assertIn("missing garde juge verrou", r.stderr)
-
-    def test_required_workflow_read_by_name(self):
-        """Some sessions may not use the repositories/<id> paths: a required workflow of the organization's .github
-        is read by its name, found by its id; an id that is neither stays read by id, and fails closed."""
-        self.commit("dev/notes.md", "notes\n")
-        self.rules()
-        self.state["by_id_fails"] = True
-        self.state["ids"] = {"org/.github": 42}
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 5, r.stderr)
-        self.assertIn("from the rules of branch main: check garde juge verrou", r.stderr)
-        self.state["ids"] = {"org/.github": 43}
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertIn("cannot read the workflow .github/workflows/garde.yml", r.stderr)
-
-    def test_unreadable_rules_stop(self):
-        self.commit("dev/notes.md", "notes\n")
-        self.state["rules_fail"] = True
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("cannot read the rules of branch main", r.stderr)
-        self.assertNotIn("merged", self.after)
-        self.state.pop("rules_fail")
-        self.rules()
-        self.state["workflows"] = {}
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("cannot read the workflow .github/workflows/garde.yml", r.stderr)
-
-    def test_job_name_that_cannot_be_told_stops(self):
-        for yml, why in (("jobs:\n  a:\n    name: ${{ matrix.x }}\n", "cannot be told"),
-                         ("jobs:\n  a:\n    name: \"x # y\"\n", "cannot be told"),
-                         ("jobs:\n  a:\n    uses: o/r/.github/workflows/x.yml@v1\n", "reusable workflow")):
-            with self.subTest(why=why):
-                self.commit("dev/notes.md", "notes %s\n" % yml)
-                self.rules()
-                self.state["workflows"]["42:.github/workflows/garde.yml@refs/heads/main"] = yml
-                r = self.run_pret(PRET_REQUIRED=None)
-                self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertIn(why, r.stderr)
-
-    def test_rules_it_cannot_read_fully_stop(self):
-        """Fails closed (review B1, I1, I2): a workflow that gives no job, an empty content, rules that are not a list,
-        a check rule without its checks and no required check at all stop pret.sh; it never merges without waiting."""
-        cases = (
-            ("no job", lambda: self.state["workflows"].update(
-                {"42:.github/workflows/garde.yml@refs/heads/main": "jobs:\n    garde:\n      runs-on: x\n"}),
-             "no job read in the workflow"),
-            ("empty", lambda: self.state["workflows"].update({"42:.github/workflows/garde.yml@refs/heads/main": ""}),
-             "no job read in the workflow"),
-            ("not a list", lambda: self.state.update(rules={"message": "x"}), "are not a list"),
-            ("no checks", lambda: self.state["rules"].__setitem__(1, {"type": "required_status_checks"}),
-             "cannot read the required checks"),
-            ("none", lambda: self.state.update(rules=[{"type": "pull_request"}]), "require no check"))
-        for why, make, err in cases:
-            with self.subTest(why=why):
-                self.commit("dev/notes.md", "notes %s\n" % why)
-                self.rules()
-                make()
-                r = self.run_pret(PRET_REQUIRED=None)
-                self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertIn(err, r.stderr)
-                self.assertNotIn("merged", self.after)
-
-    def test_a_workflow_pinned_by_sha_is_read_at_that_sha(self):
-        self.commit("dev/notes.md", "notes\n")
-        self.rules()
-        self.state["rules"][2]["parameters"]["workflows"][0]["sha"] = "abc123"
-        self.state["workflows"] = {"42:.github/workflows/garde.yml@abc123": "jobs:\n  only:\n    runs-on: x\n"}
-        r = self.run_pret(PRET_REQUIRED=None)
-        self.assertIn("from the rules of branch main: check only", r.stderr)
-
-    def test_empty_setting_waits_for_no_check(self):
-        self.commit("dev/notes.md", "notes\n")
-        self.state["rules"] = [{"type": "pull_request"}]
-        r = self.run_pret(PRET_REQUIRED="")
-        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_second_run_keeps_the_head_and_its_version(self):
         self.commit("src/app.txt", "two\n")

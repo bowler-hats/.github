@@ -1,3 +1,3 @@
 kind: Feature
-body: Check G6 now allows a condition on the check chain when each part joined by && is allowed alone, or excludes only the schedule event, and requires ready_for_review when any job or step of the chain skips drafts. Such a condition is true on every ready pull request, so it cannot skip the required check.
+body: "Check G6 now requires ready_for_review when any job of the check chain, or any of their steps, skips drafts, not only the check job. A draft skip elsewhere on the chain would otherwise let the required check pass untested once the pull request is ready."
 time: 2026-12-24T00:34:07.920901155Z
