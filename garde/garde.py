@@ -24,6 +24,7 @@ import datetime
 import difflib
 import fnmatch
 import json
+import locale
 import os
 import re
 import socket
@@ -139,7 +140,7 @@ class Tree:
             if r.returncode or len(head) != 3 or head[0].decode() != oid or head[1] != b"blob":
                 return                              # anything unexpected: the files are read one by one instead
             size = int(head[2])
-            text = out[end + 1:end + 1 + size].decode("utf-8", errors="replace")
+            text = out[end + 1:end + 1 + size].decode(locale.getpreferredencoding(False), errors="replace")
             self._texts[p] = text.replace("\r\n", "\n").replace("\r", "\n")   # as read() gives it (text mode)
             pos = end + 1 + size + 1
 
