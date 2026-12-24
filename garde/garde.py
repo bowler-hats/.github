@@ -123,6 +123,26 @@ class Tree:
         self.paths = set(self.objects)
         self._texts = {}
 
+    def prefetch(self, paths):
+        """Read many files in one `git cat-file --batch` call, by their object ids (links and submodules left out)."""
+        wanted = [p for p in paths if p in self.paths and p not in self._texts
+                  and self.objects[p].split()[1] == "blob" and not self.objects[p].startswith("120000 ")]
+        if not wanted:
+            return
+        ids = [self.objects[p].split()[2] for p in wanted]
+        r = subprocess.run(["git", "-C", self.repo, "cat-file", "--batch"], input="".join(i + "\n" for i in ids).encode(),
+                           capture_output=True)
+        out, pos = r.stdout, 0
+        for p, oid in zip(wanted, ids):
+            end = out.find(b"\n", pos)
+            head = out[pos:end].split() if end >= 0 else []
+            if r.returncode or len(head) != 3 or head[0].decode() != oid or head[1] != b"blob":
+                return                              # anything unexpected: the files are read one by one instead
+            size = int(head[2])
+            text = out[end + 1:end + 1 + size].decode("utf-8", errors="replace")
+            self._texts[p] = text.replace("\r\n", "\n").replace("\r", "\n")   # as read() gives it (text mode)
+            pos = end + 1 + size + 1
+
     def read(self, path):
         if path not in self.paths:
             return None
@@ -1243,7 +1263,7 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
         elif owner is None or plugin_doc(p, head):
             continue
-        elif owner in active:
+        elif any(r in active for r in owners):
             a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
                        "changes (its hooks, agents, servers or settings could load it)" % p, p)
             a.rights_changed = True
@@ -1267,7 +1287,8 @@ PLUGIN_SENSITIVE = (".claude-plugin", "hooks", "agents", ".mcp.json", ".lsp.json
 # guard does not know) makes the plugin one that runs or acts by itself.
 PLUGIN_PASSIVE_FIELDS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords",
                          "category", "tags", "displayName", "$schema", "engines", "source", "strict", "skills",
-                         "commands", "outputStyles", "themes", "owner", "metadata")
+                         "commands", "outputStyles", "themes", "owner", "metadata", "icon", "documentationUrl",
+                         "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled")
 # Manifest (or marketplace entry) fields that point a sensitive component elsewhere or define it inline.
 PLUGIN_DECLARED = ("hooks", "agents", "mcpServers", "lspServers", "workflows", "monitors")
 PLUGIN_CONFIGS = ("hooks/hooks.json", ".mcp.json", ".lsp.json", "monitors/monitors.json")
@@ -1345,6 +1366,11 @@ def plugin_parts(tree):
             active.add(root)
         if any(k not in PLUGIN_PASSIVE_FIELDS for k in fields if k != "experimental"):
             active.add(root)                        # a component, or a field the guard does not know
+        for key in ("skills", "commands", "outputStyles", "themes"):
+            value = fields.get(key)
+            if value is not None and not (isinstance(value, str) or (
+                    isinstance(value, list) and all(isinstance(v, str) for v in value))):
+                active.add(root)                    # an object form (inline content, a source map): read as a component
         files = [norm(root, c) for c in PLUGIN_CONFIGS]
         for key in PLUGIN_DECLARED:
             value = fields.get(key)
@@ -1362,6 +1388,8 @@ def plugin_parts(tree):
                     continue
         prefix = "./" + root if root else "."
         texts += [PLUGIN_ROOT_VAR.sub(lambda _: prefix, t) for t in found]
+    inside = lambda p: any(r == "" or p.lower().startswith(r.lower() + "/") for r in roots)  # noqa: E731
+    tree.prefetch([p for p in tree.paths if p.lower().endswith(".md") and inside(p)])
     for p in tree.paths:
         owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
         if not owners:
@@ -1382,19 +1410,19 @@ def plugin_parts(tree):
             if link == "." or any(r == link or r.startswith(link + "/") for r in owners):
                 link = "."                          # a link to the plugin's own folder or above: the whole repository
             declared.add(link)
-        # A skill, a command or an output style can declare hooks in its frontmatter.
-        if owner not in active and p.lower().endswith(".md") and (os.path.basename(p).lower() == "skill.md" or
-                                                                  first in ("commands", "output-styles")):
+        # Any Markdown file of a plugin may be loaded as a skill, a command or an output style (their folders can be
+        # set anywhere) and declare hooks in its frontmatter; it then makes every plugin holding it active.
+        if p.lower().endswith(".md") and not all(r in active for r in owners):
             text = tree.read(p) or ""
             m = FRONTMATTER.match(text)
             if not m:
                 if text.lstrip("\ufeff").startswith("---"):
-                    active.add(owner)               # a frontmatter that does not close: Claude Code may still read it
+                    active.update(owners)           # a frontmatter that does not close: Claude Code may still read it
                 continue
             front = load_yaml(m.group(1))
             if front == "unreadable" or (front is not None and not isinstance(front, dict)) or (
                     isinstance(front, dict) and "hooks" in front):
-                active.add(owner)
+                active.update(owners)
     return roots, markets, declared, active, texts
 
 

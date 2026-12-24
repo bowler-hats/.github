@@ -467,6 +467,27 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+class TreePrefetch(unittest.TestCase):
+    """GH-59: files read in one batch are the same text as files read one by one."""
+
+    def test_prefetch_matches_read(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        repo = new_repo(tmp)
+        raw = {"a.md": b"---\r\nname: a\r\n---\r\nx\r\n", "b.md": b"\xff\xfe bad \r end", "c.md": b"",
+               "d/e.md": "\u00e9t\u00e9\n".encode()}
+        for path, data in raw.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, path)) or repo, exist_ok=True)
+            with open(os.path.join(repo, path), "wb") as f:
+                f.write(data)
+        os.symlink("a.md", os.path.join(repo, "l.md"))
+        h = commit(repo, "files")
+        one, batch = garde.Tree(repo, h), garde.Tree(repo, h)
+        batch.prefetch(list(raw) + ["l.md", "missing.md"])
+        for path in list(raw) + ["l.md", "missing.md"]:
+            self.assertEqual(batch.read(path), one.read(path), path)
+
+
 class PluginLinks(unittest.TestCase):
     """GH-59: Claude Code copies a plugin with the content its links point to (a link to a file elsewhere in the
     marketplace is replaced by that file), so a link inside a plugin and the file it points to are sensitive."""
