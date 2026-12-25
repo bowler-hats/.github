@@ -811,10 +811,91 @@ def chain(jobs, name, seen=None):
     return seen
 
 
+SAFE_EVENT_NE = re.compile(r"^github\.event_name\s*!=\s*'([\w-]+)'$")
+# Events whose runs never report a check on a pull request's head or merge-queue commit: a schedule runs on the
+# default branch. Any other event (push, workflow_dispatch...) can run the same workflow on that commit, and a check
+# its condition skips there reports success, so `github.event_name != 'push'` is not safe (GH-72). Expressions
+# compare strings without case, so the event is compared in lower case.
+SAFE_SKIP_EVENTS = {"schedule"}
+
+
+def _atoms(cond):
+    """Top-level && parts of a condition, outer ${{ }} and parentheses removed; None if it cannot be split (an
+    unbalanced parenthesis or quote, a top-level ||)."""
+    c = str(cond).strip()
+    if c.startswith("${{") and c.endswith("}}"):
+        c = c[3:-2].strip()
+    parts, depth, cur, i = [], 0, "", 0
+    while i < len(c):
+        ch = c[i]
+        if ch in "'\"":
+            j = c.find(ch, i + 1)
+            if j < 0:
+                return None
+            cur += c[i:j + 1]
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        if depth == 0 and c.startswith("||", i):
+            return None                     # && binds tighter than ||: a top-level || cannot be split on &&
+        if depth == 0 and c.startswith("&&", i):
+            parts.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    if depth:
+        return None
+    parts.append(cur)
+    out = []
+    for p in parts:
+        p = p.strip()
+        while p.startswith("(") and p.endswith(")") and _balanced(p[1:-1]):
+            p = p[1:-1].strip()
+        out.append(p)
+    return out
+
+
+def _balanced(t):
+    d = 0
+    for ch in t:
+        d += ch == "("
+        d -= ch == ")"
+        if d < 0:
+            return False
+    return d == 0
+
+
+def check_if_allowed(cond):
+    """G6: a condition is safe on the check chain when every top-level && part is always(), !cancelled(), a draft
+    skip, or github.event_name != '<event>' for an event that never runs on a pull request's commit (GH-72)."""
+    if str(cond).strip() in CHECK_IF_ALLOWED:
+        return True
+    atoms = _atoms(cond)
+    if not atoms:
+        return False
+    for a_ in atoms:
+        m = SAFE_EVENT_NE.match(a_)
+        if a_ in CHECK_IF_ALLOWED or (m and m.group(1).lower() in SAFE_SKIP_EVENTS):
+            continue
+        return False
+    return True
+
+
+def runs_whatever(cond):
+    atoms = _atoms(cond) or []
+    return any(x in ("always()", "!cancelled()") for x in atoms)
+
+
 def can_skip_or_pass(job):
     """What lets a job be skipped or pass without its steps succeeding: its own condition, continue-on-error."""
     why = []
-    if "if" in job and str(job["if"]).strip() not in CHECK_IF_ALLOWED:
+    if "if" in job and not check_if_allowed(job["if"]):
         why.append("condition %r" % job["if"])
     if job.get("continue-on-error") not in (None, False):
         why.append("continue-on-error")
@@ -888,13 +969,13 @@ def check_job(a, base, head):
                 a.block("G6", "%s: continue-on-error on %s" % (path, what))
             cond = hj.get("if")
             if cond is not None and str(cond).strip() != str(bj.get("if", "")).strip() and \
-                    str(cond).strip() not in CHECK_IF_ALLOWED:
+                    not check_if_allowed(cond):
                 a.block("G6", "%s: condition %r on %s" % (path, cond, what))
             if "defaults" in hj and norm(hj.get("defaults")) != norm(bj.get("defaults")):
                 a.block("G6", "%s: defaults on %s (a shell can replace every command)" % (path, what))
             # always() on a job with needs runs it whatever they gave: it must then read their results.
             reads = re.search(r"needs\.(\*|[\w-]+)\.result|contains\(\s*needs\.\*\.result", norm(hj.get("steps")))
-            if cond is not None and str(cond).strip() in CHECK_IF_ALLOWED and "draft" not in str(cond) and \
+            if cond is not None and check_if_allowed(cond) and runs_whatever(cond) and \
                     (str(cond).strip() != str(bj.get("if", "")).strip() or needs(hj) - needs(bj)) and needs(hj) and \
                     not reads:
                 a.block("G6", "%s: %s runs whatever its needs gave (%s) without reading their results" %
@@ -916,7 +997,7 @@ def check_job(a, base, head):
                     a.block("G6", "%s: BASH_ENV written to GITHUB_ENV in %s" % (path, what))
                 if "shell" in st:
                     a.block("G6", "%s: shell %r on a step of %s" % (path, st["shell"], what))
-                if "if" in st and str(st["if"]).strip() not in CHECK_IF_ALLOWED:
+                if "if" in st and not check_if_allowed(st["if"]):
                     if jn == name:
                         a.block("G6", "%s: condition %r on a step of %s" % (path, st["if"], what))
                     else:
