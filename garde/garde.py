@@ -6,8 +6,8 @@ Modes (first argument):
           network), core of the guard;
           prints the level of the pull request (ordinary, judged, sensitive); exit 1 when something blocks.
   juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
-          federation); a draft waits (exit 1); an outage (network, 5xx, 429) fails only a sensitive change or a job
-          that holds rights, any other failure fails.
+          federation): an opinion with its cost in the summary, a warning when it would block or gives none;
+          always exit 0 (ORG-6.8). Not asked on a draft.
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
@@ -475,7 +475,7 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
-        self.rights_changed = False
+        self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
         if LEVELS.index(level) > LEVELS.index(self.level):
@@ -757,8 +757,8 @@ def compare_workflows(a, base, head, exceptions):
             if (new and new <= RUNNER_CAPS and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
                     and "workflow_call" not in triggers(hw)):
                 # A runner choice grants no right (rule 3): in a private repository, on a workflow without a risky
-                # trigger, moving a job to the organization's own runners and back is judged, never waved through:
-                # an outage of the judge fails it, and a job that holds rights says so. A reusable workflow stays
+                # trigger, moving a job to the organization's own runners and back is judged, never waved through,
+                # and a job that holds rights says so. A reusable workflow stays
                 # sensitive: its callers' triggers, which may be risky, are not read here.
                 a.raise_to("judged", "%s job %s: new runner choice %s (private repository)" %
                            (path, name, ", ".join(sorted(new))), path)
@@ -942,7 +942,7 @@ def check_job(a, base, head):
         a.block("G6", "several jobs named check (%s): a decoy can pass in place of the real one" %
                 ", ".join("%s job %s" % (p, n) for p, _, n, _ in hl))
     def judged(reason, path):
-        # A judged change of the check chain fails on a judge outage, like a job that holds rights.
+        # A judged change of the check chain counts as one that touches rights (rights_changed, in the report).
         a.raise_to("judged", reason, path)
         a.rights_changed = True
     for path, name in computed:
@@ -1709,16 +1709,16 @@ def instructions(a, base, head, changed, garde_dir):
             continue
         if ht is None:
             a.raise_to("judged", "%s: agent instructions removed" % path, path)
-            a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+            a.rights_changed = True  # instructions steer the agent
             continue
         if GARDE_BLOCK.sub("", bt or "") != GARDE_BLOCK.sub("", ht):
             a.raise_to("judged", "%s: prose changed" % path, path)
-            a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+            a.rights_changed = True  # instructions steer the agent
         bblocks, hblocks = GARDE_BLOCK.findall(bt or ""), GARDE_BLOCK.findall(ht)
         if model is None:
             if bblocks != hblocks:
                 a.raise_to("judged", "%s: <!-- garde --> block changed" % path, path)
-                a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+                a.rights_changed = True  # instructions steer the agent
         elif (bblocks or hblocks) and (len(hblocks) != 1 or hblocks[0].strip() != model):
             a.block("G7", "%s: the file must hold exactly one <!-- garde --> block, equal to garde/claude-block.md"
                     % path)
@@ -1748,7 +1748,7 @@ def pin_names(path, text):
 
 def preset_relaxed(a, base, head):
     """This repository's Renovate preset, which every repository of the organization extends: any change is judged
-    (an outage of the judge fails, as for a job that holds rights); G7 holds it to the floor it gives the others: its
+    (as a change to a job that holds rights); G7 holds it to the floor it gives the others: its
     top delay and the delay of its security fixes may not go down, no rule may add a shorter one, no setting may let
     pending versions through, and it may not be removed or made unreadable (GH-14)."""
     bt, ht = base.read(PRESET), head.read(PRESET)
@@ -2555,7 +2555,7 @@ def ask_judge(token, payload, model):
         detail = out.get("stop_details") or {}
         why = "answer cut at max_tokens" if stop == "max_tokens" else "refused (%s)" % (
             detail.get("category") or "no category")
-        return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why]}
+        return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why], "usage": out.get("usage") or {}}
     text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
     m = re.search(r"\{.*\}", text, re.S)
     try:
@@ -2565,11 +2565,31 @@ def ask_judge(token, payload, model):
     if isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str):
         verdict["verdict"] = verdict["verdict"].upper()   # structured outputs do not hold an enum's case
     if not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "BLOCK"):
-        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])]}
+        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])],
+                "usage": out.get("usage") or {}}
+    verdict["usage"] = out.get("usage") or {}
     return verdict
 
 
+USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def usage_line(verdicts):
+    """The judge's cost, as the API counts it (tokens per kind, summed over its answers): prices change and live in
+    the Console, the tokens are what this run spent (ORG-6.8)."""
+    total = {k: 0 for k in USAGE_FIELDS}
+    for v in verdicts:
+        for k in USAGE_FIELDS:
+            n = (v.get("usage") or {}).get(k)
+            total[k] += n if isinstance(n, int) and n >= 0 else 0
+    return "cost: " + ", ".join("%s %d" % (k.replace("_input_tokens", "").replace("_tokens", ""), total[k])
+                                for k in USAGE_FIELDS)
+
+
 def judge(a, ev, target):
+    """An opinion, never a block (ORG-6.8, decided on 23/12/2026): three answers of the model, their verdicts, reasons
+    and cost written to the summary, a BLOCK raised as a warning on the run. The script's rules, the review and the
+    owner's signature decide; the judge informs them. Always exits 0."""
     gh = os.environ.get("GH_TOKEN", "")
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
@@ -2577,10 +2597,9 @@ def judge(a, ev, target):
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
         if pr.get("draft"):
-            summary("juge: judgment pending, the pull request is a draft (%s). Rerun this job once it is ready." %
-                    a.level)
-            print("::error title=garde juge::judgment pending: draft pull request")
-            return 1
+            summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready for its "
+                    "opinion" % a.level)
+            return 0
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
     try:
@@ -2589,21 +2608,19 @@ def judge(a, ev, target):
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             rest = list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
     except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
-        outage = network_error(e)
-        hard = not outage or a.level == "sensitive" or a.rights_changed
-        summary("juge: %s (%s); %s" % ("outage" if outage else "failure", str(e)[:300],
-                                       "fails" if hard else "warning only (judged change without rights)"))
-        if hard:
-            print("::error title=garde juge::judge unavailable for a %s change" % a.level)
-        return 1 if hard else 0
+        summary("juge: no opinion, %s (%s)" % ("outage" if network_error(e) else "failure", str(e)[:300]))
+        print("::warning title=garde juge::no opinion on this %s change" % a.level)
+        return 0
     verdicts = [first] + rest
-    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts))]
+    lines = ["## juge, opinion (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
+             usage_line(verdicts)]
     for v in verdicts:
-        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, v.get("reasons", []))))]
+        reasons = v.get("reasons")
+        reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
+        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
     summary("\n".join(lines))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
-        print("::error title=garde juge::blocked by the judge")
-        return 1
+        print("::warning title=garde juge::the judge would block: read its reasons in the summary before merging")
     return 0
 
 
@@ -2656,7 +2673,7 @@ def lock(a, ev, garde_dir):
 
 # ---------------------------------------------------------------- entry point
 
-def main(argv=None):
+def main_modes(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("mode", choices=["garde", "juge", "verrou", "analyse"])
     p.add_argument("--target", required=True, help="checkout of the pull request (merge commit at HEAD)")
@@ -2703,6 +2720,29 @@ def main(argv=None):
     if args.mode == "juge":
         return judge(a, ev, args.target)
     return lock(a, ev, args.garde)
+
+
+def main_juge(argv):
+    """Mode juge: an opinion, never a red (ORG-6.8), whatever fails before or while it is asked (event, analysis,
+    API, answer): the failure is written to the summary and raised as a warning, and the job passes."""
+    try:
+        return main_modes(argv)
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - the judge never blocks
+        if isinstance(e, SystemExit) and e.code in (0, None):
+            return 0
+        try:
+            summary("juge: no opinion, failure before or while asking (%s: %s)" % (type(e).__name__, str(e)[:300]))
+        except Exception:  # noqa: BLE001
+            pass
+        print("::warning title=garde juge::no opinion: %s" % type(e).__name__)
+        return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["juge"]:
+        return main_juge(argv)
+    return main_modes(argv)
 
 
 if __name__ == "__main__":

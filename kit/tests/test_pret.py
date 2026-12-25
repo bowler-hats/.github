@@ -326,12 +326,13 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
 
-    def test_keeps_a_judge_that_passed(self):
+    def test_reruns_a_judge_that_passed_on_the_draft(self):
+        # On a draft the judge passes without asking the model (ORG-6.8): its opinion comes from the rerun.
         self.commit("dev/notes.md", "notes\n")
         self.judge(conclusion="success")
-        r = self.run_pret()
+        r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
     def test_retries_the_rerun_while_the_guard_run_is_busy(self):
         self.commit("dev/notes.md", "notes\n")
@@ -349,13 +350,13 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
-    def test_keeps_a_judge_that_passes_once_finished(self):
+    def test_reruns_a_judge_that_passes_once_finished(self):
         self.commit("dev/notes.md", "notes\n")
         self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
         self.state["complete_as"] = "success"
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
     def test_does_not_rerun_a_judge_started_once_ready(self):
         self.commit("dev/notes.md", "notes\n")

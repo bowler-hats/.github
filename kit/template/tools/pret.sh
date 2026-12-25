@@ -12,7 +12,8 @@
 #   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
 #      (a fragment in .changes/unreleased is then required);
 #   4. pushes (only when the head changed) and marks the pull request ready;
-#   5. when this run marked it ready: reruns the guard's judge that did not pass while it was a draft;
+#   5. when this run marked it ready: reruns the guard's judge that started while it was a draft (an opinion that
+#      never blocks, not asked on a draft: ORG-6.8);
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
 #      it through the API at that exact head, the pull request's body as commit message. In a public repository, the
 #      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
@@ -401,22 +402,21 @@ approval_link() {
   fi
 }
 
-# 5. The judge waits for a ready pull request and does not start again by itself: a judge of this head that started
-# before this run marked it ready, and did not pass, runs again once its workflow run is over.
+# 5. The judge gives its opinion on a ready pull request only and does not start again by itself: a judge of this
+# head that started before this run marked it ready runs again once its workflow run is over, whatever it gave (on a
+# draft it passes without asking the model, ORG-6.8).
 stale=""
 rerun_judge() {
   local until ids id run out
   [ -n "$ready_at" ] || return 0
   ids=$(runs | jq -r --arg t "$ready_at" '.check_runs[]
-          | select(.name == "juge" and .started_at < $t and .conclusion != "success") | .id') ||
+          | select(.name == "juge" and .started_at < $t) | .id') ||
     die "cannot read the checks of $head"
   for id in $ids; do
     until=$(deadline)
     while :; do
       run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
       if [ "$(jq -r .status <<<"$run")" = completed ]; then
-        # It may have seen the pull request ready and passed: then it stays.
-        [ "$(jq -r .conclusion <<<"$run")" = success ] && continue 2
         if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
         # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
         case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac

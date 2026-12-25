@@ -12,7 +12,6 @@ import glob
 import hashlib
 import io
 import json
-import hashlib
 import struct
 import os
 import re
@@ -1333,19 +1332,32 @@ class FakeApi:
 
 
 class Judge(unittest.TestCase):
+    """ORG-6.8 (GH-90): the judge gives an opinion, never a red: every run exits 0, its verdicts, reasons and cost go to
+    the summary, a BLOCK or a missing opinion to a warning on the run."""
+
     def judge(self, a, fake, env=JUDGE_ENV):
+        return self.judge_out(a, fake, env)[0]
+
+    def judge_out(self, a, fake, env=JUDGE_ENV):
+        said = []
+        out = io.StringIO()
         with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, env, clear=False), \
                 mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
-                mock.patch.object(garde, "summary", lambda t: None):
-            return garde.judge(a, EV, ".")
+                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
+            code = garde.judge(a, EV, ".")
+        return code, "\n".join(said), out.getvalue()
 
     def test_ordinary_not_judged(self):
         fake = FakeApi()
         self.assertEqual(self.judge(analysis("ordinary"), fake), 0)
         self.assertEqual(fake.calls, [])
 
-    def test_draft_waits(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(draft=True)), 1)
+    def test_draft_not_asked(self):
+        fake = FakeApi(draft=True)
+        code, said, out = self.judge_out(analysis("judged"), fake)
+        self.assertEqual(code, 0)
+        self.assertIn("draft", said)
+        self.assertEqual([c for c in fake.calls if c[1].endswith("/v1/messages")], [], "no API credit on a draft")
 
     def test_three_passes(self):
         fake = FakeApi()
@@ -1362,8 +1374,61 @@ class Judge(unittest.TestCase):
         oidc = [c for c in fake.calls if c[1].startswith("https://token.example/")][0]
         self.assertTrue(oidc[1].endswith("&audience=https://api.anthropic.com"))
 
-    def test_one_block_blocks(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS"))), 1)
+    def test_a_block_is_an_opinion(self):
+        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+        self.assertEqual(code, 0)
+        self.assertIn("PASS / BLOCK / PASS", said)
+        self.assertIn("::warning title=garde juge::the judge would block", out)
+        self.assertNotIn("::error", out)
+
+    def test_reasons_of_any_shape_do_not_fail(self):
+        answers = iter([{"verdict": "BLOCK", "reasons": 5}, {"verdict": "PASS"}, {"verdict": "PASS", "reasons": ["a"]}])
+        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertEqual(code, 0)
+        self.assertIn("- BLOCK: 5", said)
+
+    def test_juge_mode_never_fails_before_asking(self):
+        said = []
+        out = io.StringIO()
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))), \
+                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
+            code = garde.main(["juge", "--target", ".", "--garde", "."])
+        self.assertEqual(code, 0)
+        self.assertIn("no opinion", "\n".join(said))
+        self.assertIn("::warning title=garde juge::no opinion: URLError", out.getvalue())
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=SystemExit("bad event"))), \
+                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(garde.main(["juge", "--target", ".", "--garde", "."]), 0)
+
+    def test_other_modes_still_fail(self):
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))):
+            with self.assertRaises(garde.urllib.error.URLError):
+                garde.main(["verrou", "--target", ".", "--garde", "."])
+
+    def test_cost_in_the_summary(self):
+        answers = iter([{"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 10, "output_tokens": 5,
+                                                                   "cache_read_input_tokens": 100}},
+                        {"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 12, "output_tokens": 7,
+                                                                   "cache_creation_input_tokens": 3}},
+                        {"verdict": "BLOCK", "reasons": ["x"], "usage": {"output_tokens": "9"}}])
+        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertEqual(code, 0)
+        self.assertIn("cost: input 22, cache_creation 3, cache_read 100, output 12", said)
+
+    def test_usage_kept_from_the_api(self):
+        fake = FakeApi(verdicts=("PASS",))
+        real = fake.__call__
+
+        def with_usage(method, url, token, body=None, headers=None, timeout=120):
+            out = real(method, url, token, body, headers)
+            if url.endswith("/v1/messages"):
+                out[0]["usage"] = {"input_tokens": 4, "output_tokens": 2}
+            return out
+        with mock.patch.object(garde, "api", with_usage):
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["usage"],
+                             {"input_tokens": 4, "output_tokens": 2})
 
     def test_room_to_think_and_a_schema(self):
         fake = FakeApi()
@@ -1381,11 +1446,11 @@ class Judge(unittest.TestCase):
             fake = FakeApi(verdicts=("PASS",), stops=(stop,))
             with mock.patch.object(garde, "api", fake):
                 v = garde.ask_judge("at", "diff", "claude-opus-5-5")
-            self.assertEqual(v, {"verdict": "BLOCK", "reasons": ["no verdict: " + why]}, stop)
-            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 1, stop)
+            self.assertEqual((v["verdict"], v["reasons"]), ("BLOCK", ["no verdict: " + why]), stop)
+            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 0, stop)
 
-    def test_timeout_fails_even_a_judged_change(self):
-        """A long answer is not an outage: text of the pull request could make the judge think past the time limit."""
+    def test_timeout_gives_no_opinion(self):
+        """A long answer gives no opinion, said on the run: the job still passes, the other controls decide."""
         for err in (TimeoutError("timed out"), garde.urllib.error.URLError(garde.socket.timeout("timed out"))):
             fake = FakeApi()
             real = fake.__call__
@@ -1395,7 +1460,9 @@ class Judge(unittest.TestCase):
                     self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
                     raise err
                 return real(method, url, token, body, headers)
-            self.assertEqual(self.judge(analysis("judged"), slow), 1, err)
+            code, said, out = self.judge_out(analysis("judged"), slow)
+            self.assertEqual(code, 0, err)
+            self.assertIn("::warning title=garde juge::no opinion", out)
 
     def test_verdict_case(self):
         fake = FakeApi(verdicts=('{"verdict": "Pass", "reasons": []}',))
@@ -1407,31 +1474,39 @@ class Judge(unittest.TestCase):
         with mock.patch.object(garde, "api", fake):
             self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
 
-    def test_unreadable_answer_blocks(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS"))), 1)
+    def test_unreadable_answer_reads_as_a_block_opinion(self):
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS")))
+        self.assertEqual(code, 0)
+        self.assertIn("unreadable answer", said)
+        self.assertIn("would block", out)
 
     def test_outage_warns_on_judged(self):
         self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic")), 0)
 
-    def test_outage_fails_on_sensitive(self):
-        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(fail="anthropic")), 1)
-
-    def test_outage_fails_on_rights(self):
-        self.assertEqual(self.judge(analysis("judged", rights=True), FakeApi(fail="anthropic")), 1)
+    def test_outage_on_sensitive_or_rights_warns(self):
+        for a in (analysis("sensitive"), analysis("judged", rights=True)):
+            code, said, out = self.judge_out(a, FakeApi(fail="anthropic"))
+            self.assertEqual(code, 0)
+            self.assertIn("no opinion", said)
+            self.assertIn("::warning", out)
 
     def test_server_error_and_rate_limit_are_outages(self):
         for status in (500, 503, 429):
             self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 0, status)
 
-    def test_refused_request_fails(self):
+    def test_refused_request_warns(self):
         for status in (400, 401, 403, 404):
-            self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 1, status)
+            code, said, out = self.judge_out(analysis("judged"), FakeApi(fail="anthropic", status=status))
+            self.assertEqual(code, 0, status)
+            self.assertIn("no opinion, failure", said)
 
     def test_not_configured_fails(self):
         env = {k: "" for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID")}
         env.update(GH_TOKEN="gh", GITHUB_API_URL="https://api.example")
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(), env), 1)
-        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(), env), 1)
+        for level in ("judged", "sensitive"):
+            code, said, out = self.judge_out(analysis(level), FakeApi(), env)
+            self.assertEqual(code, 0)
+            self.assertIn("::warning title=garde juge::no opinion", out)
 
 
 class JudgePayload(unittest.TestCase):
