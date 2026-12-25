@@ -5,6 +5,7 @@ filled by garde/install-tools.sh, and are skipped without it, except in CI where
 """
 
 import concurrent.futures
+import base64
 import contextlib
 import datetime
 import glob
@@ -756,15 +757,21 @@ class Tools(unittest.TestCase):
 
     # ORG-6.6: a public identifier of a chain, fully decoded with its checksum, is not a credential; anything that
     # only looks like one stays a G1 block. Seeds and keys are built at run time: no such literal is stored here.
+    CONTRACT = "CCBNWP5L7ZSXA3DBWCMFAVKFVRW3ZHWO7B5J557W42O64DDZNPJP7VDS"   # public, deployed on Stellar's main network
     EIP55 = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"                  # the first example of EIP-55
-    STELLAR = "CCBNWP5L7ZSXA3DBWCMFAVKFVRW3ZHWO7B5J557W42O64DDZNPJP7VDS"  # a public Stellar contract id: not covered
+
+    @staticmethod
+    def strkey(version, body):
+        raw = bytes([version]) + body
+        return base64.b32encode(raw + garde._crc16_xmodem(raw).to_bytes(2, "little")).decode()
 
     def g1(self, text, path="data.json"):
         a = self.analyse_tools({path: text})
         return [b[0] for b in a.blocks], [w for w in a.warnings if "ORG-6.6" in w]
 
     def test_public_chain_ids_pass_and_say_so(self):
-        for value, kind in ((self.EIP55, "EIP-55"),):
+        account = self.strkey(48, bytes(range(32)))
+        for value, kind in ((self.CONTRACT, "contract"), (account, "account"), (self.EIP55, "EIP-55")):
             with self.subTest(value=value[:8]):
                 blocks, said = self.g1('{"pool":"x","token_in":"%s"}\n' % value)
                 self.assertEqual(blocks, [])
@@ -773,24 +780,29 @@ class Tools(unittest.TestCase):
 
     def test_on_a_later_line_too(self):
         # gitleaks counts columns differently after the first line: the value is still read back exactly.
-        blocks, said = self.g1('{\n  "x": 1,\n  "token_in": "%s"\n}\n' % self.EIP55)
+        blocks, said = self.g1('{\n  "x": 1,\n  "token_in": "%s"\n}\n' % self.CONTRACT)
         self.assertEqual((blocks, len(said)), ([], 1))
         self.assertEqual(self.g1('{\n  "x": 1,\n  "api_key": "%s"\n}\n' % fake_token())[0], ["G1"])
 
     def test_lookalikes_stay_blocked(self):
+        seed = self.strkey(144, bytes(range(1, 33)))            # a Stellar secret seed, S...
+        muxed = self.strkey(96, bytes(range(40)))               # a muxed account, M...: not covered
+        broken = self.strkey(16, bytes(range(32)))[:-1] + "A"   # contract form, checksum broken
+        bad_sum = self.CONTRACT[:-1] + ("T" if self.CONTRACT[-1] != "T" else "U")
         evm_lower = self.EIP55.lower()
         evm_flipped = self.EIP55[:-1] + self.EIP55[-1].swapcase()
         evm_key = "0x" + hashlib.sha256(b"k").hexdigest()          # 64 hex: a private key or a hash
         hex40 = hashlib.sha1(b"k").hexdigest()                     # 40 hex without 0x
-        for name, value in (("stellar", self.STELLAR), ("lower", evm_lower), ("case", evm_flipped),
-                            ("evm key", evm_key), ("hex40", hex40), ("glued EVM", self.EIP55 + "9f3e"),
-                            ("prefix", "SK" + self.EIP55)):
+        for name, value in (("seed", seed), ("muxed", muxed), ("broken", broken), ("checksum", bad_sum), ("lower", evm_lower),
+                            ("case", evm_flipped), ("evm key", evm_key), ("hex40", hex40),
+                            ("glued", self.CONTRACT + fake_token()[:12]), ("glued EVM", self.EIP55 + "9f3e"),
+                            ("prefix", "SK" + self.CONTRACT)):
             with self.subTest(case=name):
                 blocks, said = self.g1('{"api_key":"%s"}\n' % value)
                 self.assertEqual((blocks, said), (["G1"], []))
 
     def test_a_secret_beside_a_public_id_on_one_line_stays_blocked(self):
-        blocks, said = self.g1('{"token_in":"%s","api_key":"%s"}\n' % (self.EIP55, fake_token()))
+        blocks, said = self.g1('{"token_in":"%s","api_key":"%s"}\n' % (self.CONTRACT, fake_token()))
         self.assertEqual(blocks, ["G1"])
         self.assertEqual(len(said), 1, "the public id passes, the secret does not")
 
@@ -798,11 +810,11 @@ class Tools(unittest.TestCase):
         # The value is read from the commit the finding names, never from the checkout: a later commit that puts a
         # public id at the same place does not clear an earlier secret.
         a = self.analyse_tools({"data.json": '{"api_key":"%s"}\n' % fake_token()},
-                               later={"data.json": '{"api_key":"%s"}\n' % self.EIP55})
+                               later={"data.json": '{"api_key":"%s"}\n' % self.CONTRACT})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
 
     def secret56(self):
-        # A value gitleaks reads as a generic secret, 56 characters long, built at run time.
+        # A value gitleaks reads as a generic secret, 56 characters long like a strkey, built at run time.
         rnd = random.Random(7)
         while True:
             value = "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(56))
@@ -818,12 +830,12 @@ class Tools(unittest.TestCase):
             with self.subTest(ch=ch, first_line=first):
                 per = len(ch.encode()) - 1
                 n = (len(real) + 10) // per + 1
-                line = ch * n + real + " " * (n * per - len(real) - 7) + 'public_key="%s"' % self.EIP55
+                line = ch * n + real + " " * (n * per - len(real) - 7) + 'public_key="%s"' % self.CONTRACT
                 blocks, said = self.g1((line + "\n") if first else "{\n" + line + "\n}\n", path="cfg.txt")
                 self.assertEqual((blocks, said), (["G1"], []))
 
     def test_an_accent_before_a_public_id_does_not_block_it(self):
-        blocks, said = self.g1('{\n"clé": 1, "token_in": "%s"\n}\n' % self.EIP55)
+        blocks, said = self.g1('{\n"clé": 1, "token_in": "%s"\n}\n' % self.CONTRACT)
         self.assertEqual((blocks, len(said)), ([], 1))
 
     def test_a_merge_never_clears_a_finding(self, graft=False):
@@ -839,7 +851,7 @@ class Tools(unittest.TestCase):
         write_tree(repo, {"a.txt": "l1\nB\nl3\n"})
         commit(repo, "side")
         run("checkout", "-q", "-")
-        write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.EIP55})
+        write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.CONTRACT})
         commit(repo, "main")
         run("merge", "-q", "side")
         write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.secret56()})
@@ -873,13 +885,13 @@ class Tools(unittest.TestCase):
                 repo = new_repo(tmp)
                 g = lambda *args: subprocess.run(["git", "-C", repo] + list(args), capture_output=True,  # noqa: E731
                                                  text=True, check=True).stdout.strip()
-                write_tree(repo, {"cfg.txt": 'key="%s"\n' % secret, "b/cfg.txt": 'key="%s"\n' % self.EIP55})
+                write_tree(repo, {"cfg.txt": 'key="%s"\n' % secret, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
                 root = commit(repo, "one")
                 write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % secret})
                 head = commit(repo, "two")
                 if how == "replace":
                     decoy = subprocess.run(
-                        ["git", "-C", repo, "hash-object", "-w", "--stdin"], input="x\n" + 'key="%s"\n' % self.EIP55,
+                        ["git", "-C", repo, "hash-object", "-w", "--stdin"], input="x\n" + 'key="%s"\n' % self.CONTRACT,
                         capture_output=True, text=True, check=True).stdout.strip()
                     g("replace", g("rev-parse", head + ":cfg.txt"), decoy)
                     g("replace", g("rev-parse", root + ":cfg.txt"), g("rev-parse", root + ":b/cfg.txt"))

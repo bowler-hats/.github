@@ -19,6 +19,7 @@ that started it. Standard library and PyYAML only.
 """
 
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import difflib
@@ -1993,9 +1994,11 @@ def noyau(a, head):
 
 # ---------------------------------------------------------------- G1 public identifiers of a chain (ORG-6.6)
 # A rule before a list (ORG-6.6): a gitleaks finding of the generic rule whose whole secret decodes as a public
-# identifier of a chain, its own checksum included, is not a credential. One format only, decided on 23/12/2026:
-# an EVM address that carries its EIP-55 checksum: 0x + 40 hex in mixed case. A value all in lower or upper case
-# carries no checksum and may be an old 40-hex token: it stays a finding, as does any other chain's identifier.
+# identifier of a chain, its own checksum included, is not a credential. Only these formats, each fully decoded:
+# - an EVM address that carries its EIP-55 checksum: 0x + 40 hex in mixed case. A value all in lower or upper case
+#   carries no checksum and may be an old 40-hex token: it stays a finding;
+# - a Stellar public key or contract id (strkey): 56 base-32 characters, version byte 48 (account) or 16 (contract),
+#   35 bytes, CRC16-XModem right. A secret seed (version 144, S...) stays a finding.
 # What cannot be told apart stays a finding: 64 hex (a private key or a hash), 40 hex without 0x. The value is read
 # back from the commit (the report is redacted); when it cannot be read back exactly, the finding stays.
 _KECCAK_RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B,
@@ -2045,9 +2048,34 @@ def evm_address(value):
     return "EVM address (EIP-55 checksum)"
 
 
+def _crc16_xmodem(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+STELLAR_PUBLIC = {48: "Stellar account public key", 16: "Stellar contract id"}
+
+
+def stellar_public(value):
+    if not re.fullmatch(r"[A-Z2-7]{56}", value):
+        return None
+    try:
+        raw = base64.b32decode(value)
+    except (ValueError, TypeError):
+        return None
+    if len(raw) != 35 or raw[0] not in STELLAR_PUBLIC:
+        return None
+    if _crc16_xmodem(raw[:-2]).to_bytes(2, "little") != raw[-2:]:
+        return None
+    return STELLAR_PUBLIC[raw[0]]
+
 
 def public_chain_id(value):
-    return evm_address(value)
+    return evm_address(value) or stellar_public(value)
 
 
 def _git_bytes(scan, *args):
