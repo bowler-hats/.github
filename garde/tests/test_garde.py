@@ -794,9 +794,43 @@ class Tools(unittest.TestCase):
 
     def test_on_a_later_line_too(self):
         # gitleaks counts columns differently after the first line: the value is still read back exactly.
-        blocks, said = self.g1('{\n  "x": 1,\n  "token_in": "%s"\n}\n' % self.CONTRACT)
-        self.assertEqual((blocks, len(said)), ([], 1))
+        for value in (self.CONTRACT, self.EIP55):
+            with self.subTest(value=value[:8]):
+                blocks, said = self.g1('{\n  "x": 1,\n  "token_in": "%s"\n}\n' % value)
+                self.assertEqual((blocks, len(said)), ([], 1))
         self.assertEqual(self.g1('{\n  "x": 1,\n  "api_key": "%s"\n}\n' % fake_token())[0], ["G1"])
+
+    # The comparison repository's read-only app token (zizmor github-app): its structural G3 exception, end to end.
+    APP_TOKEN_WF = (
+        "on:\n  schedule:\n    - cron: '0 6 * * *'\npermissions: {}\njobs:\n  controle:\n    runs-on: ubuntu-24.04\n"
+        "    permissions:\n      contents: read\n    steps:\n      - id: jeton\n"
+        "        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0\n"
+        "        with:\n          client-id: ${{ vars.LECTURE_CLIENT_ID }}\n"
+        "          private-key: ${{ secrets.LECTURE_PRIVATE_KEY }}\n          owner: bowler-hats\n"
+        "      - run: node scripts/controle.mjs\n        env:\n          GH_TOKEN: ${{ steps.jeton.outputs.token }}\n")
+
+    def g3(self, path, rid=1491437120, text=None):
+        exceptions, _ = garde.load_exceptions(ROOT, rid, TODAY)
+        a = self.analyse_tools({path: text or self.APP_TOKEN_WF}, exceptions=exceptions)
+        return [b for b in a.blocks if b[0] == "G3"], [w for w in a.warnings if w.startswith("G3")]
+
+    def test_app_token_exception_warns_in_its_file_only(self):
+        blocks, warned = self.g3(".github/workflows/controle.yml")
+        self.assertEqual(blocks, [])
+        self.assertTrue(warned and all("github-app" in w and "structural exception" in w for w in warned), warned)
+        for name, path, rid in (("other file", ".github/workflows/autre.yml", 1491437120),
+                                ("case", ".github/workflows/Controle.yml", 1491437120),
+                                ("other repository", ".github/workflows/controle.yml", 1491437121)):
+            with self.subTest(case=name):
+                blocks, warned = self.g3(path, rid)
+                self.assertTrue(blocks, name)
+                self.assertEqual(warned, [])
+
+    def test_app_token_exception_covers_no_other_audit(self):
+        bad = self.APP_TOKEN_WF.replace("run: node scripts/controle.mjs", "run: echo ${{ github.event.issue.title }}")
+        blocks, warned = self.g3(".github/workflows/controle.yml", text=bad)
+        self.assertTrue(blocks)
+        self.assertTrue(all("github-app" not in b[1] for b in blocks), blocks)
 
     def test_lookalikes_stay_blocked(self):
         seed = self.strkey(144, bytes(range(1, 33)))            # a Stellar secret seed, S...
