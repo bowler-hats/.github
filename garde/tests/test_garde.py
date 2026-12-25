@@ -58,7 +58,8 @@ def write_tree(repo, files):
 
 
 def commit(repo, message):
-    run(repo, "git", "add", "-A")
+    # not the ignore file of the computer that runs the tests: a personal one may leave a file of the case out
+    run(repo, "git", "-c", "core.excludesFile=/dev/null", "add", "-A")
     run(repo, "git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "--allow-empty", "-m", message)
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
@@ -670,11 +671,15 @@ class ChangedPaths(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         repo = new_repo(tmp)
-        for name in (b"h\xfe.sh", b"h\xff.sh"):
-            with open(os.path.join(repo.encode(), name), "w") as f:
-                f.write("echo\n")
-        head = commit(repo, "base")
-        with self.assertRaises(SystemExit):
+        base = commit(repo, "base")
+        # written as git objects, not files: macOS refuses such names on disk
+        def git(*args, data=b""):
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, input=data).stdout.strip()
+        blob = git("hash-object", "-w", "--stdin", data=b"echo\n")
+        tree = git("mktree", "-z", data=b"".join(b"100644 blob %s\t%s\0" % (blob, n) for n in (b"h\xfe.sh", b"h\xff.sh")))
+        head = git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit-tree", tree.decode(), "-p",
+                   base, "-m", "names").decode()
+        with self.assertRaisesRegex(SystemExit, "not valid UTF-8"):
             garde.Tree(repo, head)
 
 
