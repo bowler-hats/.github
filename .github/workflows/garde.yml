@@ -11,6 +11,8 @@
 #   passkey of approvers.json (garde/approval.py; no typed fallback while its logins are empty); rerun this job after
 #   the comment.
 # The core of this file (triggers, permissions, source check, own checkout, no condition) is checked by G11.
+# Runner: ubuntu-slim (one CPU in a container, 15 minutes at most per job, a third of the price per minute of a full
+# runner in a private repository); to go back, see garde/README.md.
 name: garde
 on:
   pull_request:
@@ -22,8 +24,8 @@ env:
   GARDE_SOURCE: bowler-hats/.github/.github/workflows/garde.yml@refs/heads/main
 jobs:
   garde:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -50,7 +52,7 @@ jobs:
       - name: Guard
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py garde --target target --garde .garde --tools "$RUNNER_TEMP/garde-tools"'
   juge:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     permissions:
       contents: read
@@ -87,7 +89,7 @@ jobs:
           GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge --target target --garde .garde'
   verrou:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read

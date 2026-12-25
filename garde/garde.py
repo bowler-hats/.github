@@ -2532,10 +2532,11 @@ JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["v
 # answer held to JUDGE_SCHEMA, its effort set, and the stop reason read before the answer. Not streamed: an answer
 # arrives whole, so a call may last minutes; one that runs out of time fails as a refusal does, never as an outage that
 # a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
-# (the first, then two together) stay within the job's 15 minutes.
+# (the first, then two together), four minutes each, stay within the job's 15 minutes with the reads before them
+# (pull request, identity token, its exchange: two minutes each at most), which is also ubuntu-slim's own limit.
 JUDGE_MAX_TOKENS = 32000
 JUDGE_EFFORT = "medium"
-JUDGE_TIMEOUT = 300
+JUDGE_TIMEOUT = 240
 
 
 class JudgeTimeout(RuntimeError):
