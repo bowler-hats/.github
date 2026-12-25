@@ -1991,6 +1991,128 @@ def noyau(a, head):
         bad("garde.py lost GARDE_SOURCE or GARDE_REPO")
 
 
+# ---------------------------------------------------------------- G1 public identifiers of a chain (ORG-6.6)
+# A rule before a list (ORG-6.6): a gitleaks finding of the generic rule whose whole secret decodes as a public
+# identifier of a chain, its own checksum included, is not a credential. One format only, decided on 23/12/2026:
+# an EVM address that carries its EIP-55 checksum: 0x + 40 hex in mixed case. A value all in lower or upper case
+# carries no checksum and may be an old 40-hex token: it stays a finding, as does any other chain's identifier.
+# What cannot be told apart stays a finding: 64 hex (a private key or a hash), 40 hex without 0x. The value is read
+# back from the commit (the report is redacted); when it cannot be read back exactly, the finding stays.
+_KECCAK_RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B,
+              0x0000000080000001, 0x8000000080008081, 0x8000000000008009, 0x000000000000008A, 0x0000000000000088,
+              0x0000000080008009, 0x000000008000000A, 0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+              0x8000000000008003, 0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+              0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008]
+_KECCAK_ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
+
+
+def keccak256(data):
+    """Keccak-256 as Ethereum uses it (padding 0x01, not SHA3's 0x06); hashlib has only SHA3."""
+    m64 = (1 << 64) - 1
+    rot = lambda x, n: ((x << n) | (x >> (64 - n))) & m64 if n else x  # noqa: E731
+    rate = 136
+    msg = bytearray(data) + b"\x01"
+    msg += b"\x00" * (-len(msg) % rate)
+    msg[-1] |= 0x80
+    st = [[0] * 5 for _ in range(5)]
+    for off in range(0, len(msg), rate):
+        for i in range(rate // 8):
+            st[i % 5][i // 5] ^= int.from_bytes(msg[off + 8 * i:off + 8 * i + 8], "little")
+        for rc in _KECCAK_RC:
+            c = [st[x][0] ^ st[x][1] ^ st[x][2] ^ st[x][3] ^ st[x][4] for x in range(5)]
+            d = [c[(x - 1) % 5] ^ rot(c[(x + 1) % 5], 1) for x in range(5)]
+            st = [[st[x][y] ^ d[x] for y in range(5)] for x in range(5)]
+            b = [[0] * 5 for _ in range(5)]
+            for x in range(5):
+                for y in range(5):
+                    b[y][(2 * x + 3 * y) % 5] = rot(st[x][y], _KECCAK_ROT[x][y])
+            st = [[b[x][y] ^ ((~b[(x + 1) % 5][y]) & b[(x + 2) % 5][y]) for y in range(5)] for x in range(5)]
+            st[0][0] ^= rc
+    return b"".join(st[i % 5][i // 5].to_bytes(8, "little") for i in range(4))
+
+
+def evm_address(value):
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", value):
+        return None
+    body = value[2:]
+    letters = [ch for ch in body if ch.isalpha()]
+    if not letters or all(ch.islower() for ch in letters) or all(ch.isupper() for ch in letters):
+        return None                                  # no checksum carried: may be a 40-hex token
+    digest = keccak256(body.lower().encode("ascii")).hex()
+    for i, ch in enumerate(body):
+        if ch.isalpha() and (int(digest[i], 16) >= 8) != ch.isupper():
+            return None
+    return "EVM address (EIP-55 checksum)"
+
+
+
+def public_chain_id(value):
+    return evm_address(value)
+
+
+def _git_bytes(scan, *args):
+    """git in the analysis's own bare repository (`scan`: the objects gitleaks read, no grafts, no shallow file, no
+    refs/replace of the target), without the machine's configuration and with replacement objects off."""
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0",
+               GIT_NO_REPLACE_OBJECTS="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"):
+        env.pop(key, None)
+    r = subprocess.run(["git", "--no-replace-objects", "--git-dir", scan] + list(args), capture_output=True, env=env)
+    return r.stdout if r.returncode == 0 else None
+
+
+def finding_secret(scan, f):
+    """The secret of a redacted generic-api-key finding, read back from its commit; None unless read back exactly:
+    one line, one REDACTED in the match after a non-empty head, a commit with one parent at most (a merge's findings
+    come from --remerge-diff, whose paths and lines are not those of the merge's blobs) that changes the file, and the
+    match found at the reported byte columns (gitleaks counts bytes, not characters)."""
+    if f.get("RuleID") != "generic-api-key" or f.get("StartLine") != f.get("EndLine"):
+        return None
+    if any("decoded" in str(t) for t in f.get("Tags") or []):   # columns of the encoded text, match of the decoded
+        return None
+    parts = str(f.get("Match", "")).split("REDACTED")
+    if len(parts) != 2 or f.get("Secret") != "REDACTED":
+        return None
+    try:
+        line_no, start, end = int(f["StartLine"]), int(f["StartColumn"]), int(f["EndColumn"])
+        commit, path = str(f["Commit"]), str(f["File"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not path or "\n" in path:
+        return None
+    parents = _git_bytes(scan, "rev-list", "--parents", "-n", "1", commit)
+    if parents is None or len(parents.split()) > 2:
+        return None
+    changed = _git_bytes(scan, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit)
+    if changed is None or path.encode("utf-8") not in changed.split(b"\0"):
+        return None
+    blob = _git_bytes(scan, "cat-file", "blob", "%s:%s" % (commit, path))
+    if blob is None:
+        return None
+    lines = blob.split(b"\n")
+    if not 1 <= line_no <= len(lines):
+        return None
+    size = end - start + 1
+    head, tail = parts[0].encode("utf-8"), parts[1].encode("utf-8")
+    if not head:                          # the match starts with the secret: nothing anchors the read
+        return None
+    found = set()
+    # gitleaks counts from 1 on the first line of an added fragment and from 2 on the next ones; both are tried. A
+    # window one byte off cannot also start with the match's head (a keyword), and two values give nothing.
+    for at in (start - 1, start - 2):
+        piece = lines[line_no - 1][at:at + size] if at >= 0 else b""
+        if len(piece) == size and len(piece) > len(head) + len(tail) \
+                and piece.startswith(head) and piece.endswith(tail):
+            found.add(piece[len(head):size - len(tail)])
+    if len(found) != 1:
+        return None
+    try:
+        return found.pop().decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 # ---------------------------------------------------------------- tools (mode garde)
 
 def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=None, secrets_only=False):
@@ -2046,6 +2168,9 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
                 fp = f.get("Fingerprint", "")
                 if excepted(exceptions, "G1", fingerprint=fp):
                     a.warnings.append("G1 %s (structural exception)" % fp)
+                elif (public := public_chain_id(finding_secret(scan, f) or "")):
+                    a.warnings.append("G1 %s in %s line %s of commit %s: %s, not a credential (ORG-6.6)" % (
+                        f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12], public))
                 else:
                     a.block("G1", "secret %s in %s line %s of commit %s" % (
                         f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12]))

@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The guard''s secret scan (G1) now lets through a finding whose value is exactly one EVM address with a valid EIP-55 checksum, read back from the commit it names. Such public addresses no longer need an exception each, while private keys, other chains'' identifiers and any value that does not decode whole stay blocked.'
+time: 2026-12-24T16:47:55.612159951Z
