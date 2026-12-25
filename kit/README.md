@@ -28,6 +28,10 @@ A public repository keeps no notes: the maintainers' context and backlog would l
 - The organization's control still counts a tracked repository without `passation.conf` as a gap: until it learns to read the companion, a migrated product shows there.
 - Moving an existing product: fill the companion with the product's `dev/` files first (diff them byte for byte), merge it, then remove `dev/` and `passation.conf` from the product in one pull request that names the migration line, and run `passation.sh --fermer` in the companion.
 
+## Changie in a repository that already has versions
+
+Do it in a pull request that delivers nothing. `.changes/vX.Y.Z.md`, named after the last published version, holds **every** version already in `CHANGELOG.md`, headings unchanged: `changie merge` rebuilds the file from `.changes/`, so whatever is missing there is lost at the next version. `CHANGELOG.md` still opens on that version. The version check refuses an adoption that also delivers, whether it raises the version or not.
+
 No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
 
 `tests/` holds the tests of `pret.sh`, of `repo-settings.sh` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.

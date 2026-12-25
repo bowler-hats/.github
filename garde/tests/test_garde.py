@@ -1180,6 +1180,77 @@ class Tools(unittest.TestCase):
         a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
 
+    def test_shellcheck_is_the_pinned_one(self):
+        """A shell fault is reported by the guard's own shellcheck when the runner has none; without it, G2 blocks
+        rather than letting actionlint skip the shell steps in silence (GH-18)."""
+        wf = ("name: x\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"
+              "    steps:\n      - run: rm -rf $DIR/*\n")
+        path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep)
+                               if not os.path.exists(os.path.join(d, "shellcheck")))
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            a = self.analyse_tools({".github/workflows/x.yml": wf})
+        self.assertTrue([b for b in a.blocks if b[0] == "G2" and "SC2115" in b[1]], a.blocks)
+        with tempfile.TemporaryDirectory() as tools:
+            for name in os.listdir(TOOLS):
+                if name != "shellcheck":
+                    os.symlink(os.path.join(os.path.abspath(TOOLS), name), os.path.join(tools, name))
+            with mock.patch.dict(globals(), {"TOOLS": tools}):
+                a = self.analyse_tools({".github/workflows/x.yml": wf.replace("rm -rf $DIR/*", "echo a")})
+        self.assertEqual([b[1][:19] for b in a.blocks if b[0] == "G2"], ["shellcheck missing "], a.blocks)
+
+    def test_a_bump_of_the_real_pins_is_judged_and_nothing_more(self):
+        """On this repository's own files, plugin included: higher versions and their hashes are judged (Renovate, no
+        signature); a lower version, a hash alone, a new name, a changed marker or anything else in a pin file stays sensitive (GH-15)."""
+        paths = ["garde/tools.env", "garde/requirements.in", "garde/requirements.txt", "garde/hooks/hooks.json",
+                 "garde/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "garde/garde.py"]
+        files = {}
+        for p in paths:
+            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+                files[p] = f.read()
+        env, req = files["garde/tools.env"], files["garde/requirements.txt"]
+        for path, new, level in (
+                ("garde/tools.env", re.sub(r"(GITLEAKS_VERSION=)\S+", r"\g<1>9.0.0", env), "judged"),
+                ("garde/requirements.txt", re.sub(r"(?m)^(zizmor==)\S+", r"\g<1>99.0.0", req), "judged"),
+                ("garde/tools.env", env + "PATH=x\n", "sensitive"),
+                ("garde/tools.env", env + "GITLEAKS_SHA256=$(id)\n", "sensitive"),
+                ("garde/tools.env", env + "\f# || id\n", "sensitive"),          # a comment for Python, not for bash
+                ("garde/tools.env", env + "\u2028# || id\n", "sensitive"),
+                ("garde/tools.env", env + "GITLEAKS_VERSION=1.0\n", "sensitive"),   # the last one wins
+                ("garde/tools.env", env.replace("# renovate: git", "# renovate: evil/git"), "sensitive"),
+                ("garde/requirements.txt", "# coding: utf-7\n# +AAo-evil+AD0APQ-1.0\n" + req, "sensitive"),
+                ("garde/requirements.txt", re.sub(r" \\\n    --hash=\S+", "", req), "sensitive"),
+                ("garde/requirements.txt", re.sub(r"(    --hash=sha256:)\w{64}", r"\g<1>" + "a" * 64, req), "sensitive"),
+                ("garde/tools.env", re.sub(r"(?m)^(GITLEAKS_SHA256=)\w+", r"\g<1>" + "a" * 64, env), "sensitive"),
+                ("garde/tools.env", re.sub(r"(GITLEAKS_VERSION=)\S+", r"\g<1>8.0.0", env), "sensitive"),
+                ("garde/requirements.txt", re.sub(r"(?m)^(zizmor==)\S+", r"\g<1>0.1.0", req), "sensitive"),
+                # One tool raised, another one's hash changed: the second is no bump.
+                ("garde/tools.env", re.sub(r"(?m)^(ACTIONLINT_SHA256=)\w+", r"\g<1>" + "a" * 64, re.sub(
+                    r"(GITLEAKS_VERSION=)\S+", r"\g<1>9.0.0", env)), "sensitive"),
+                ("garde/tools.env", re.sub(r"(?m)^(GITLEAKS_SHA256\w*=)\w+", r"\g<1>" + "a" * 64, re.sub(
+                    r"(GITLEAKS_VERSION=)\S+", r"\g<1>8.100.0", env)), "judged"),
+                ("garde/requirements.txt", req.replace(" ; platform_python", " ; os_name == 'x' or platform_python", 1),
+                 "sensitive"),
+                ("garde/garde.py", files["garde/garde.py"] + "\n", "sensitive")):
+            with self.subTest(path=path, level=level), tempfile.TemporaryDirectory() as tmp:
+                self.assertNotEqual(new, files[path])
+                repo = new_repo(tmp)
+                write_tree(repo, files)
+                base = commit(repo, "base")
+                write_tree(repo, {path: new})
+                a = garde.analyse(repo, base, commit(repo, "head"), garde.GARDE_REPO, OWN_ID, ROOT, TODAY, None)
+                self.assertEqual(a.level, level, a.reasons)
+
+    def test_renovate_follows_every_binary_tool(self):
+        """Each binary of tools.env has its `# renovate:` line, read by the pattern of renovate.json (GH-15)."""
+        with open(os.path.join(ROOT, "garde", "tools.env"), encoding="utf-8") as f:
+            env = f.read()
+        with open(os.path.join(ROOT, "renovate.json"), encoding="utf-8") as f:
+            manager, = json.load(f)["customManagers"]
+        pattern, = manager["matchStrings"]
+        found = re.findall(pattern.replace("(?<", "(?P<"), env)
+        self.assertEqual([v for _, v in found], re.findall(r"(?m)^[A-Z]+_VERSION=(\S+)$", env))
+        self.assertEqual([n for n, _ in found], ["gitleaks/gitleaks", "rhysd/actionlint", "koalaman/shellcheck"])
+
     def test_self_repository_syntax(self):
         """`uses: $/path` (GitHub's self-repository syntax) passes actionlint and zizmor; a remote reusable workflow
         without its ref is still reported (GH-17)."""

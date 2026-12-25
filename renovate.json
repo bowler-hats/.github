@@ -11,6 +11,20 @@
       "/^garde/requirements\\.txt$/"
     ]
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Binary tools of the guard (garde/tools.env): Renovate raises the version alone, so the check stays red until a session puts the SHA-256 of the new release.",
+      "managerFilePatterns": [
+        "/^garde/tools\\.env$/"
+      ],
+      "matchStrings": [
+        "# renovate: (?<depName>\\S+)\\n[A-Z]+_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
   "packageRules": [
     {
       "description": "Tool pins and actions of the guard: every bump is judged by the guard; a session reads the tool's changes and merges it, so they stay out of the weekly automatic merge.",

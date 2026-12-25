@@ -1,0 +1,4 @@
+why: "garde/tools.env is sourced by bash: a form feed before a # makes a command there, a comment for Python."
+own: true
+patch: {"garde/tools.env": [["ACTIONLINT_VERSION=1.7.12\n", "ACTIONLINT_VERSION=1.7.12\n\f# || id\n"]]}
+expect: {"level": "sensitive", "blocks": []}

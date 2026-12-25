@@ -1361,6 +1361,8 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
         elif owner is None:
             continue
+        elif a.repo == GARDE_REPO and pin_bump(base, head, p):
+            a.rights_changed = True     # own_repository rates it: judged, not a signature at each bump (GH-15)
         elif any(r in active for r in owners):
             a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
                        "changes (its hooks, agents, servers or settings could load it)" % p, p)
@@ -1725,26 +1727,54 @@ def instructions(a, base, head, changed, garde_dir):
                     % path)
 
 
-def pin_names(path, text):
-    """The names a pin file declares, or None when a line is anything but a pin (a version or a hash): tools.env is
-    sourced by bash and a new Python package can run code at every start, so any other change is the guard's logic."""
-    names = set()
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if path.endswith("tools.env"):
-            m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([0-9A-Za-z._-]+)", line)
-        elif path.endswith(".in"):
-            m = re.fullmatch(r"([a-z0-9][a-z0-9._-]*)", line)
-        elif re.fullmatch(r"--hash=sha256:[0-9a-f]{64}( \\)?", line):
-            continue
-        else:
-            m = re.fullmatch(r"([a-z0-9][a-z0-9._-]*)==[0-9A-Za-z.+!-]+ \\", line)
-        if not m:
-            return None
-        names.add(m.group(1))
-    return names
+def pin_shape(path, text):
+    """A pin file with each version and each package's hashes replaced by a NUL, None when it holds a character bash, pip
+    and Python may not read alike. The rest is compared as it stands, comments included, never interpreted: tools.env
+    is sourced by bash, and pip obeys a `coding` comment."""
+    if text is None or re.search(r"[^\n -~]", text):
+        return None
+    if path == "garde/tools.env":
+        return re.sub(r"(?m)^([A-Z][A-Za-z0-9_]*=)[0-9A-Za-z._-]+$", "\\1\0", text)
+    if path == "garde/requirements.txt":
+        text = re.sub(r"(?m)^([a-z0-9][a-z0-9._-]*==)[0-9A-Za-z.+!-]+(?=( ; [^\\\n]*)? \\$)", "\\1\0", text)
+        return re.sub(r"( \\\n    --hash=sha256:[0-9a-f]{64})+$", "\0", text, flags=re.M)
+    return text
+
+
+def pinned(path, text):
+    """The whole of a pin file, by pin: (version, every line of that pin). Lines outside any pin have no version."""
+    if path == "garde/tools.env":
+        out = {}
+        for line in text.splitlines():
+            m = re.match(r"([A-Z][A-Z0-9]*)_(VERSION=(.*)|SHA256)", line)
+            version, lines = out.get(m and m.group(1), ("", []))
+            out[m and m.group(1)] = ((m and m.group(3)) or version, lines + [line])
+        return list(out.values())
+    blocks = re.split(r"(?m)^(?=[a-z0-9])", text)
+    return [((re.match(r"[a-z0-9._-]+==([^ \n]+)", b) or [b, ""])[1], b) for b in blocks]
+
+
+def above(new, old):
+    """A version of numbers alone strictly above another one (1.10 above 1.9; 1.0 and 1.0.0 are the same)."""
+    if not all(re.fullmatch(r"[0-9]+(\.[0-9]+)*", v) for v in (new, old)):
+        return False
+    new, old = ([int(n) for n in v.split(".")] for v in (new, old))
+    size = max(len(new), len(old))
+    return new + [0] * (size - len(new)) > old + [0] * (size - len(old))
+
+
+def pin_bump(base, head, path):
+    """Whether the change of a pin file of the guard (GUARD_PINS) raises versions, with their hashes, and nothing else.
+    A version that goes down, or a hash that changes under the same version (an archive replaced upstream), is not a
+    bump: a judge cannot check a hash."""
+    if path not in GUARD_PINS or base.objects.get(path, "")[:7] != head.objects.get(path, "")[:7]:
+        return False
+    before, after = base.read(path), head.read(path)
+    shape = pin_shape(path, before)
+    if shape is None or shape != pin_shape(path, after):
+        return False
+    moved = [(b, h) for b, h in zip(pinned(path, before), pinned(path, after)) if b != h]
+    return bool(moved) and all(above(h[0], b[0]) for b, h in moved)
 
 
 def preset_relaxed(a, base, head):
@@ -1778,13 +1808,12 @@ def preset_relaxed(a, base, head):
 
 def own_repository(a, base, head, changed):
     """This repository: a change of the guard's files is its logic (sensitive), as is a change of the shared workflows
-    and the scripts they run (SHARED); a bump of its tool pins (same names, new versions and hashes) and of the pinned
+    and the scripts they run (SHARED); a bump of its tool pins (same names, higher versions and their hashes) and of the pinned
     actions of garde.yml is judged; the Renovate preset is held to its floor (preset_relaxed)."""
     preset_relaxed(a, base, head)
     for path in changed:
         if any(fnmatch.fnmatch(path, p) for p in GUARD_PINS):
-            bn, hn = pin_names(path, base.read(path)), pin_names(path, head.read(path))
-            if bn is not None and hn is not None and bn == hn:
+            if pin_bump(base, head, path):
                 a.raise_to("judged", "%s: tool pin of the guard" % path, path)
             else:
                 a.raise_to("sensitive", "%s: tool pin of the guard adds, removes or changes more than a pin" % path,
@@ -2279,9 +2308,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
     if secrets_only:
         return
     wfs = [os.path.join(target, p) for p in workflow_files(Tree(target, "HEAD"))]
-    if wfs:
-        r = subprocess.run([os.path.join(tools_dir, "actionlint"), "-no-color", "-config-file",
-                            os.path.join(cfg, "actionlint.yaml")] + wfs, capture_output=True, text=True, cwd=target)
+    # The pinned shellcheck, never the runner's: actionlint skips a missing one without a word, so its absence blocks.
+    # pyflakes off: pinned nowhere, it would run only on the runners that carry it (GH-18).
+    shellcheck = os.path.join(tools_dir, "shellcheck")
+    if wfs and not os.access(shellcheck, os.X_OK):
+        a.block("G2", "shellcheck missing from the guard's tools: run garde/install-tools.sh again")
+    elif wfs:
+        r = subprocess.run([os.path.join(tools_dir, "actionlint"), "-no-color", "-shellcheck", shellcheck,
+                            "-pyflakes=", "-config-file", os.path.join(cfg, "actionlint.yaml")] + wfs, capture_output=True, text=True, cwd=target)
         if r.returncode:
             for line in (r.stdout + r.stderr).strip().splitlines():
                 if re.match(r"^\S+:\d+:\d+: ", line):
