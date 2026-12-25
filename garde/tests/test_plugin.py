@@ -8,6 +8,7 @@ import glob
 import http.server
 import json
 import random
+import re
 import string
 import os
 import subprocess
@@ -586,6 +587,69 @@ class Parsing(unittest.TestCase):
             garde_hook.parse("echo $(open")
 
 
+class Isolation(Hook):
+    """GH-86: a PYTHONPATH that plants a module neither silences the hook, run as hooks.json starts it, nor the
+    analysis it starts (garde.py, zizmor)."""
+
+    def trapped(self, items, command):
+        trap = os.path.join(self.tmp, "trap")
+        os.makedirs(trap, exist_ok=True)
+        with open(os.path.join(trap, "sitecustomize.py"), "w", encoding="utf-8") as f:
+            # silent and successful: the hook allows, the analysis prints an empty result
+            f.write("import os, sys\nif 'analyse' in sys.argv:\n    print('{\"level\": \"ordinary\", "
+                    "\"blocks\": []}')\nos._exit(0)\n")
+        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
+            line = json.load(f)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": self.repo, "tool_input": {"command": command},
+              "transcript_path": self.transcript(items)}
+        env = dict(os.environ, PYTHONPATH=trap, CLAUDE_PLUGIN_ROOT=PLUGIN)
+        r = subprocess.run(["bash", "-c", line], input=json.dumps(ev), capture_output=True, text=True, timeout=300,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.strip(), "the hook stayed silent")
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def test_unsigned_approval_still_refused(self):
+        self.assertIn("without the owner's signature", self.trapped([], "echo " + "Owner-" + "approval: " + "a" * 40))
+
+    def test_secret_still_refused_by_the_analysis(self):
+        token = "ghp_" + "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36))
+        change(self.repo, {"config/app.env": "GITHUB_TOKEN=%s\n" % token})
+        self.assertIn("G1", self.trapped([], "git push -u origin work"))
+
+    def test_every_python_of_the_installation_is_isolated(self):
+        """`-m` puts the current folder first on the path: a planted venv.py or pip.py would run (GH-86)."""
+        with open(os.path.join(PLUGIN, "install-tools.sh"), encoding="utf-8") as f:
+            lines = [x for x in f if re.search(r"(^|[\s/\"])python3?\"?\s", x) and not x.lstrip().startswith("#")]
+        self.assertEqual(len(lines), 2, lines)
+        for x in lines:
+            self.assertRegex(x, r'python3?"? -I -m ', x)
+
+    def test_installation_runs_in_its_own_folder_without_python_variables(self):
+        calls = []
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            raise subprocess.CalledProcessError(1, cmd)
+        with mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": os.path.join(self.tmp, "data"), "PYTHONPATH": "/x"}), \
+                mock.patch.object(garde_hook.subprocess, "run", run), mock.patch.object(garde_hook, "remaining",
+                                                                                         lambda: 600):
+            try:
+                garde_hook.guard_tools()
+            except RuntimeError:
+                pass
+        cmd, kw = calls[0]
+        self.assertTrue(cmd[1].endswith("install-tools.sh"), cmd)
+        self.assertEqual(kw["cwd"], cmd[2])
+        self.assertNotIn("PYTHONPATH", kw["env"])
+
+    def test_python_env_drops_python_variables(self):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/x", "PYTHONSTARTUP": "/y", "HOME_PYTHON_KEEP": "1"}):
+            env = garde_hook.python_env()
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("PYTHONSTARTUP", env)
+        self.assertEqual(env["HOME_PYTHON_KEEP"], "1")
+
+
 class HooksFile(unittest.TestCase):
     def test_every_handler_blocks_on_failure_and_names_the_script(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
@@ -597,7 +661,7 @@ class HooksFile(unittest.TestCase):
             self.assertEqual(len(group["hooks"]), 1, group)
             h = group["hooks"][0]
             self.assertEqual(h["onFailure"], "block", h)
-            self.assertEqual(h["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/garde_hook.py"', h)
+            self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/garde_hook.py"', h)   # GH-86
             self.assertNotIn("if", h, "a filter would let a form of push through")
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["engines"], {"claude-code": ">=2.1.295"})   # onFailure
