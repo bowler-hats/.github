@@ -1,0 +1,3 @@
+kind: Feature
+body: The shared image workflow now builds and publishes in two jobs, so the machine that runs a repository's Dockerfile no longer holds the token that publishes and signs. The image is built once, scanned, then published as it is, so the digest scanned is the digest on the registry; callers change nothing but the pinned commit.
+time: 2026-12-26T23:30:00.000000000Z

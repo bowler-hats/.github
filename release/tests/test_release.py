@@ -4,6 +4,7 @@ publication of a version and the deploy branch, against a fake `gh`; the `.env.e
 the shared workflows (rights per job, sources read at their own commit). Standard library only.
 Run: python3 -m unittest discover -s release/tests   (GARDE_TOOLS: the guard's tools, for a real gitleaks)"""
 
+import hashlib
 import json
 import os
 import re
@@ -688,16 +689,15 @@ class MovingTags(unittest.TestCase):
         self.assertEqual([s.splitlines()[0] for s in only_public], ["name: Attest the provenance of the digest"])
         self.assertIn("\n        if: ${{ !github.event.repository.private }}\n", only_public[0])
         self.assertIn("uses: actions/attest-build-provenance@", only_public[0])
-        build = [s for s in steps if "provenance: mode=max" in s]
-        self.assertEqual(len(build), 1)
-        self.assertIn("sbom: true", build[0])
-        self.assertNotIn("\n        if:", build[0])
+        self.assertNotIn("repository.private", jobs(read("image.yml"))["build"])
+        built = text_of(os.path.join(RELEASE, "platforms.sh"))
+        self.assertIn('--provenance "mode=max,builder-id=$builder" --sbom=true', built)
 
     def test_step(self):
         """The step of image.yml: the tags the script prints, all at once on the digest, each read back."""
         body = jobs(read("image.yml"))["publish"]
         steps = re.findall(r"(?m)^      - (?:name: )?(.*)$", body)
-        self.assertEqual(steps[-2:], ["Attest the provenance of the digest", "Moving tags on the published digest"])
+        self.assertEqual(steps[-3:-1], ["Attest the provenance of the digest", "Moving tags on the published digest"])
         script = step_run(body, "Moving tags on the published digest")
         digest = "sha256:" + "c" * 64
         for printed, held, ok, want in (("latest\n2\n2.1", digest, True, "--tag ghcr.io/o/i:latest --tag ghcr.io/o/i:2"
@@ -731,60 +731,159 @@ class MovingTags(unittest.TestCase):
                     self.assertIn("Moving tags of 2.1.5: ", text_of(os.path.join(d, "summary")))
 
 
-FAKE_DOCKER = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$DOCKER_LOG"
-if [ "$1" = save ]; then : > "$3"; fi
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DOCKER_LOG"
+case "$1 $2 $3" in
+  "buildx build "*)
+    dest=$(grep -o 'dest=[^ ]*' <<<"$*"); dest=${dest#dest=}
+    mkdir -p "$dest/blobs/sha256"; echo '{}' > "$dest/oci-layout"
+    index=$(sha256sum < "$FAKE_INDEX"); index=${index%% *}
+    cp "$FAKE_INDEX" "$dest/blobs/sha256/$index"
+    printf '{"manifests":[{"digest":"sha256:%s"}]}' "$index" > "$dest/index.json" ;;
+  "buildx imagetools inspect")
+    [ -s "$FAKE_REGISTRY" ] || { echo "ERROR: ${FAKE_ABSENT:-$4: not found}" >&2; exit 1; }
+    printf '{"digest":"%s"}' "$(cat "$FAKE_REGISTRY")" ;;
+  save*) : > "$3" ;;
+  run*)   # Trivy: finds a critical vulnerability in the image FAKE_CRITICAL names
+    if [[ -n ${FAKE_CRITICAL:-} && $* == *"/$FAKE_CRITICAL:/image:ro"* && $* == *"--exit-code 1"* ]]; then exit 1; fi ;;
+esac
+"""
+FAKE_SKOPEO = """#!/usr/bin/env bash
+printf 'skopeo %s\\n' "$*" >> "$DOCKER_LOG"
+printf '%s' "${FAKE_PUSHED:-$DIGEST}" > "$FAKE_REGISTRY"
 """
 
 
-class Platforms(unittest.TestCase):
-    """platforms.sh: every platform built and loaded on its own, then each scanned by trivy.sh, with a fake docker."""
+class Images(unittest.TestCase):
+    """platforms.sh and push-layout.sh with a fake docker and a fake skopeo: one build of every platform, each one
+    scanned from it, and that build published as it is."""
 
-    def run_it(self, mode, **env):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, True)
-        write(tmp, {"bin/docker": FAKE_DOCKER})
-        os.chmod(os.path.join(tmp, "bin", "docker"), 0o755)
-        log = os.path.join(tmp, "log")
-        env = {"PATH": os.path.join(tmp, "bin") + os.pathsep + os.environ["PATH"], "DOCKER_LOG": log,
-               "TRIVY_IMAGE": "aquasec/trivy:0.77.0@" + DIGEST, "IMAGE": "app", **env}
-        r = sh(tmp, "bash", os.path.join(RELEASE, "platforms.sh"), mode, env=env, check=False)
-        return r, (text_of(log).splitlines() if os.path.exists(log) else [])
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        images = [{"digest": "sha256:" + c * 64, "platform": {"os": "linux", "architecture": arch}}
+                  for c, arch in (("1", "amd64"), ("2", "arm64"))]
+        images += [{"digest": "sha256:" + "3" * 64, "platform": {"os": "unknown", "architecture": "unknown"},
+                    "annotations": {"vnd.docker.reference.type": "attestation-manifest"}}]
+        write(self.tmp, {"bin/docker": FAKE_DOCKER, "bin/skopeo": FAKE_SKOPEO,
+                         "index": json.dumps({"manifests": images})})
+        for name in ("docker", "skopeo"):
+            os.chmod(os.path.join(self.tmp, "bin", name), 0o755)
+        self.built = "sha256:" + hashlib.sha256(text_of(os.path.join(self.tmp, "index")).encode()).hexdigest()
+        self.layout = os.path.join(self.tmp, "image")
+        self.registry = os.path.join(self.tmp, "registry")
 
-    def test_every_platform_built_and_loaded(self):
-        r, log = self.run_it("build", PLATFORMS="linux/amd64,linux/arm64/v8", CONTEXT="target/app",
-                             FILE="target/app/Dockerfile", BUILD_ARGS="A=1\n  B=two words  \n\n")
+    def run_it(self, script, *args, **env):
+        log = os.path.join(self.tmp, "log")
+        write(self.tmp, {"log": ""})
+        env = {"PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"], "DOCKER_LOG": log,
+               "FAKE_INDEX": os.path.join(self.tmp, "index"), "FAKE_REGISTRY": self.registry, "LAYOUT": self.layout,
+               "TRIVY_IMAGE": "aquasec/trivy:0.77.0@" + DIGEST, "GITHUB_OUTPUT": os.path.join(self.tmp, "out"),
+               "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "7",
+               "GITHUB_RUN_ATTEMPT": "1", **env}
+        r = sh(self.tmp, "bash", os.path.join(RELEASE, script), *args, env=env, check=False)
+        return r, text_of(log).splitlines()
+
+    def build(self, **env):
+        return self.run_it("platforms.sh", "build", **{"PLATFORMS": "linux/amd64,linux/arm64", "CONTEXT": ".", **env})
+
+    def test_one_build_of_every_platform(self):
+        r, log = self.build(CONTEXT="target/app", FILE="target/app/Dockerfile", BUILD_ARGS="A=1\n  B=two words  \n\n")
         self.assertEqual(r.returncode, 0, r.stderr)
-        common = "--provenance=false --sbom=false --tag app:test-%s --file target/app/Dockerfile --build-arg A=1 " \
-                 "--build-arg B=two words -- target/app"
-        self.assertEqual(log, ["buildx build --platform linux/amd64 --load " + common % "linux-amd64",
-                               "buildx build --platform linux/arm64/v8 --load " + common % "linux-arm64-v8"])
-        r, log = self.run_it("build", PLATFORMS="linux/amd64", CONTEXT=".")
-        self.assertEqual(log, ["buildx build --platform linux/amd64 --load --provenance=false --sbom=false "
-                               "--tag app:test-linux-amd64 -- ."])
+        self.assertEqual(log, [
+            "buildx build --platform linux/amd64,linux/arm64 --output type=oci,tar=false,dest=%s --provenance "
+            "mode=max,builder-id=https://github.com/o/r/actions/runs/7/attempts/1 --sbom=true --file "
+            "target/app/Dockerfile --build-arg A=1 --build-arg B=two words -- target/app" % self.layout])
+        self.assertEqual(text_of(os.path.join(self.tmp, "out")), "digest=%s\n" % self.built)
+        r, log = self.build()
+        self.assertIn("already exists", r.stderr)
+        self.assertEqual(log, [])
 
     def test_every_platform_scanned(self):
-        r, log = self.run_it("scan", PLATFORMS="linux/amd64,linux/arm64")
+        self.build()
+        r, log = self.run_it("platforms.sh", "scan", PLATFORMS="linux/amd64,linux/arm64")
         self.assertEqual(r.returncode, 0, r.stderr)
-        saved = [line.split()[-1] for line in log if line.startswith("save ")]
-        self.assertEqual(saved, ["app:test-linux-amd64", "app:test-linux-arm64"])
-        self.assertEqual(sum(line.startswith("run ") for line in log), 4)   # two Trivy runs per platform
-        self.assertIn("== app:test-linux-arm64", r.stdout)
+        self.assertEqual(len(log), 4)   # two Trivy runs per platform, nothing else: no image is loaded nor saved
+        for i, platform in enumerate(("linux-amd64", "linux-amd64", "linux-arm64", "linux-arm64")):
+            self.assertRegex(log[i], r"^run .*-v \S+/%s:/image:ro .* --input /image " % platform)
+        self.assertIn("== linux-arm64", r.stdout)
+        self.assertEqual([n for n in os.listdir(self.tmp) if ".scan." in n], [], "views left behind")
+        r, log = self.run_it("platforms.sh", "scan", PLATFORMS="linux/amd64")
+        self.assertIn("2 images", r.stderr)
+        self.assertEqual((r.returncode, log), (1, []))
+
+    def test_a_critical_vulnerability_on_any_platform_fails(self):
+        self.build()
+        for platform in ("linux-amd64", "linux-arm64"):
+            with self.subTest(platform=platform):
+                r, log = self.run_it("platforms.sh", "scan", PLATFORMS="linux/amd64,linux/arm64", FAKE_CRITICAL=platform)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("critical vulnerability fixed upstream in " + platform, r.stdout)
+                self.assertEqual(len(log), 4, "every platform is scanned, the failed one included")
+
+    def test_each_view_names_one_image(self):
+        """What Trivy opens for a platform is a layout whose index names that platform's manifest alone."""
+        self.build()
+        seen = os.path.join(self.tmp, "seen")
+        write(self.tmp, {"bin/docker": """#!/usr/bin/env bash
+dir=$(grep -oE '[^ ]+:/image:ro' <<<"$*"); jq -c '[.manifests[].digest]' "${dir%%%%:*}/index.json" >> %s
+""" % seen})
+        os.chmod(os.path.join(self.tmp, "bin", "docker"), 0o755)
+        r, _ = self.run_it("platforms.sh", "scan", PLATFORMS="linux/amd64,linux/arm64")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        one, two = '["sha256:%s"]' % ("1" * 64), '["sha256:%s"]' % ("2" * 64)
+        self.assertEqual(text_of(seen).split(), [one, one, two, two])
 
     def test_refusals(self):
         for env, why in (({"PLATFORMS": "linux/amd64\nx"}, "refused"), ({"PLATFORMS": "linux/amd64,"}, "refused"),
-                         ({"PLATFORMS": "linux/amd64", "IMAGE": "App"}, "refused"),
-                         ({"PLATFORMS": ""}, "PLATFORMS"),
-                         # build-push-action unquotes a CSV build argument: read two ways, the scanned build would differ
-                         ({"PLATFORMS": "linux/amd64", "BUILD_ARGS": 'A=1\n"VERSION=1,2"'}, "double quote"),
-                         ({"PLATFORMS": "linux/amd64", "BUILD_ARGS": "A=1\rB=2"}, "carriage return")):
+                         ({"PLATFORMS": ""}, "PLATFORMS"), ({"LAYOUT": ""}, "LAYOUT"),
+                         ({"BUILD_ARGS": 'A=1\n"VERSION=1,2"'}, "double quote"),
+                         ({"BUILD_ARGS": "A=1\rB=2"}, "carriage return")):
             with self.subTest(env=env):
-                r, log = self.run_it("build", CONTEXT=".", **env)
+                r, log = self.build(**env)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(why, r.stderr)
                 self.assertEqual(log, [])
-        r, log = self.run_it("push", PLATFORMS="linux/amd64")
+        r, log = self.run_it("platforms.sh", "push", PLATFORMS="linux/amd64")
         self.assertEqual((r.returncode, log), (2, []))
+
+    def publish(self, **env):
+        return self.run_it("push-layout.sh", self.layout, **{"REF": "ghcr.io/o/app:1.2.0", "DIGEST": self.built, **env})
+
+    def test_published_as_built(self):
+        self.build()
+        r, log = self.publish()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        copies = [line for line in log if line.startswith("skopeo")]
+        self.assertEqual(copies, ["skopeo copy --all --preserve-digests --retry-times 3 oci:%s "
+                                  "docker://ghcr.io/o/app:1.2.0" % self.layout])
+        r, log = self.publish()     # a new attempt of the job: already there with this digest
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([line for line in log if line.startswith("skopeo")])
+
+    def test_publish_refusals(self):
+        self.build()
+        other = "sha256:" + "b" * 64
+        for env, there, why in (({"DIGEST": other}, "", "the build announced"), ({"DIGEST": ""}, "", "DIGEST"),
+                                ({"DIGEST": "sha256:x"}, "", "no digest"), ({}, other, "published once"),
+                                ({"FAKE_ABSENT": "503 Service Unavailable"}, "", "cannot tell")):
+            with self.subTest(env=env, there=there):
+                write(self.tmp, {"registry": there})
+                r, log = self.publish(**env)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(why, r.stderr)
+                self.assertFalse([line for line in log if line.startswith("skopeo")])
+        write(self.tmp, {"registry": ""})
+        blob = os.path.join(self.layout, "blobs", "sha256", self.built[7:])
+        index = text_of(blob)
+        write(self.tmp, {os.path.relpath(blob, self.tmp): index.replace("1" * 64, "9" * 64)})
+        r, log = self.publish()     # the archive changed between the two jobs, the name of its index kept
+        self.assertEqual((r.returncode, log), (1, []))
+        self.assertIn("the index of the archive is not", r.stderr)
+        write(self.tmp, {os.path.relpath(blob, self.tmp): index})
+        r, log = self.publish(FAKE_PUSHED=other)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("on the registry, not", r.stderr)
 
 
 def read(name):
@@ -810,7 +909,8 @@ class Workflows(unittest.TestCase):
     WANT = {"version-check.yml": {"verify": {"contents": "read"}}, "version-plan.yml": {"plan": {"contents": "read"}},
             "version.yml": {"release": {"contents": "write"}},
             "image-build.yml": {"build": {"contents": "read"}},
-            "image.yml": {"publish": {"contents": "read", "packages": "write", "id-token": "write",
+            "image.yml": {"build": {"contents": "read"},
+                          "publish": {"contents": "read", "packages": "write", "id-token": "write",
                                       "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
             "deliver.yml": {"deliver": {"contents": "write"}}}
@@ -824,12 +924,13 @@ class Workflows(unittest.TestCase):
                 self.assertNotRegex(text, r"secrets\.|\n *secrets:|pull_request_target|workflow_run")
                 self.assertEqual({j: permissions(t) for j, t in jobs(text).items()}, want)
 
-    def test_one_job_per_file(self):
-        """A caller grants the rights of every job of the workflow it calls, a skipped one included: one job each."""
+    def test_jobs_per_file(self):
+        """A caller grants the rights of every job of the workflow it calls, a skipped one included: one job each, but
+        for image.yml, whose job without rights builds what the other publishes."""
         for name in self.WANT:
             text = read(name)
             with self.subTest(workflow=name):
-                self.assertEqual(len(jobs(text)), 1)
+                self.assertEqual(len(jobs(text)), 2 if name == "image.yml" else 1)
                 self.assertNotIn("inputs.mode", text)
                 self.assertNotIn("check", jobs(text), "the name of the job the rulesets require (G6)")
 
@@ -943,22 +1044,19 @@ class Workflows(unittest.TestCase):
                         self.assertFalse(os.path.exists(out) and "sha=" in open(out).read())
 
     def test_every_platform_built_and_scanned(self):
-        """Both image workflows build, load and scan every platform of `platforms`, under QEMU, before any push."""
-        for name, job, trivy in (("image-build.yml", "build", "Trivy"),
-                                 ("image.yml", "publish", "Trivy before publishing")):
-            body = jobs(read(name))[job]
+        """Both image workflows build every platform of `platforms` once, under QEMU, then scan that build."""
+        for name, trivy in (("image-build.yml", "Trivy"), ("image.yml", "Trivy before publishing")):
+            body = jobs(read(name))["build"]
             steps = re.findall(r"(?m)^      - (?:name: (.*)|uses: ([^@\s]+))", body)
             order = [n or u for n, u in steps]
             with self.subTest(workflow=name):
-                self.assertNotIn("scanned", body)
-                self.assertNotIn("load: true", body)
-                self.assertEqual(step_run(body, "Build every platform"), "bash .common/release/platforms.sh build")
                 self.assertEqual(step_run(body, trivy), "bash .common/release/platforms.sh scan")
                 for title in ("Build every platform", trivy):
                     step = body.split("- name: %s\n" % title, 1)[1].split("\n      - ", 1)[0]
                     self.assertIn("PLATFORMS: ${{ inputs.platforms }}\n", step)
-                    self.assertIn("IMAGE: ${{ inputs.image }}\n", step)
+                    self.assertIn("LAYOUT: ${{ runner.temp }}/image\n", step)
                 build = body.split("- name: Build every platform\n", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("run: bash .common/release/platforms.sh build", build)
                 self.assertIn("CONTEXT: target/${{ inputs.context }}\n", build)
                 self.assertIn("BUILD_ARGS: ${{ inputs.build-args }}\n", build)
                 qemu = order.index("QEMU, to build every platform")
@@ -966,19 +1064,44 @@ class Workflows(unittest.TestCase):
                 self.assertLess(qemu, order.index("docker/setup-buildx-action"))
                 self.assertLess(order.index("docker/setup-buildx-action"), order.index("Build every platform"))
                 self.assertEqual(order.index(trivy), order.index("Build every platform") + 1)
-                pushes = re.findall(r"uses: docker/build-push-action@", body)
-                if name == "image.yml":
-                    self.assertEqual(len(pushes), 1)
-                    self.assertGreater(order.index("Publish, with SBOM and provenance"), order.index(trivy))
-                    publish = body.split("- name: Publish, with SBOM and provenance\n", 1)[1].split("\n      - ", 1)[0]
-                    self.assertIn("platforms: ${{ inputs.platforms }}\n", publish)
-                    self.assertIn("build-args: ${{ inputs.build-args }}\n", publish)
-                    self.assertIn("context: target/${{ inputs.context }}\n", publish)
-                    self.assertLess(order.index("Never overwrite a published version"),
-                                    order.index("Build every platform"))
-                else:
-                    self.assertEqual(pushes, [])
-                    self.assertNotIn("push", body.replace("persist-credentials", ""))
+                self.assertNotRegex(body, r"login|github\.token|secrets|GITHUB_TOKEN|\n +(?:if|continue-on-error):",
+                                    "no credential in reach of the build, no step that can be skipped or ignored")
+                self.assertNotIn("push", body.replace("github.event_name", "").replace("persist-credentials", "")
+                                 .replace("$EVENT == push", "").replace("publishing runs on a push", ""))
+
+    def test_the_job_with_the_rights_only_publishes(self):
+        """image.yml: the job that holds the rights checks out nothing of the caller, builds nothing and pushes what
+        the job without rights built and scanned; it takes from that job its digest alone."""
+        text = read("image.yml")
+        build, publish = (jobs(text)[j] for j in ("build", "publish"))
+        self.assertIn("\n    needs: build\n", "\n" + publish)
+        self.assertEqual(publish.count("actions/checkout@"), 1)     # this repository's scripts
+        for word in ("path: target", "inputs.context", "inputs.file", "inputs.build-args", "inputs.trivy-ignore",
+                     "build-push-action", "buildx build", "platforms.sh", "setup-qemu"):
+            self.assertNotIn(word, publish)
+        self.assertEqual(re.findall(r"needs\.[\w.-]+", publish), ["needs.build.outputs.digest"])
+        out = re.search(r"(?m)^    outputs:\n((?:      .*\n)+)", build).group(1)
+        self.assertEqual(out, "      digest: ${{ steps.build.outputs.digest }}\n")
+        artifact = "name: image-${{ inputs.image }}\n"
+        self.assertIn(artifact, build.split("actions/upload-artifact@", 1)[1])
+        self.assertIn(artifact, publish.split("actions/download-artifact@", 1)[1])
+        self.assertIn("path: ${{ runner.temp }}/image/\n", build.split("actions/upload-artifact@", 1)[1])
+        self.assertIn("overwrite: true", build.split("actions/upload-artifact@", 1)[1])
+        self.assertIn("path: ${{ runner.temp }}/image\n", publish.split("actions/download-artifact@", 1)[1])
+        self.assertIn("group: image-publish-${{ github.repository }}-${{ inputs.image }}\n", publish)
+        self.assertNotRegex(publish, r"(?m)^    if:", "publish runs only when build, its scan included, succeeded")
+        steps = re.split(r"(?m)^      - ", publish.split("    steps:\n", 1)[1])[1:]
+        names = [re.match(r"(?:name: |uses: )([^@\n]+)", s).group(1) for s in steps]
+        self.assertEqual(names, ["Source of this workflow, inputs", "Image name", "Scripts at the commit of this workflow",
+                                 "actions/download-artifact", "docker/login-action",
+                                 "Publish the scanned image, digest unchanged", "Attest the provenance of the digest",
+                                 "Moving tags on the published digest",
+                                 "Empty the artifact, which counts in the storage of a private repository"])
+        self.assertEqual(step_run(publish, names[5]), 'bash .common/release/push-layout.sh "$RUNNER_TEMP/image"\n'
+                         'echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"')
+        self.assertEqual([n for n, s in zip(names, steps) if "continue-on-error:" in s], names[-2:])
+        self.assertIn("path: ${{ runner.temp }}/image/oci-layout ", steps[-1])
+        self.assertIn("overwrite: true", steps[-1])
 
     def test_qemu_pinned(self):
         """setup-qemu-action pinned by full commit with its version in a comment; its binfmt image by version and

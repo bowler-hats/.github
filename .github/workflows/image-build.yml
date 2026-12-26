@@ -88,13 +88,13 @@ jobs:
           CONTEXT: target/${{ inputs.context }}
           FILE: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
           BUILD_ARGS: ${{ inputs.build-args }}
-          IMAGE: ${{ inputs.image }}
           PLATFORMS: ${{ inputs.platforms }}
+          LAYOUT: ${{ runner.temp }}/image
         run: bash .common/release/platforms.sh build
       - name: Trivy
         env:
-          IMAGE: ${{ inputs.image }}
           PLATFORMS: ${{ inputs.platforms }}
+          LAYOUT: ${{ runner.temp }}/image
           TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
           TRIVY_ROOT: target
         run: bash .common/release/platforms.sh scan
