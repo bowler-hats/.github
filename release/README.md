@@ -13,12 +13,35 @@ One file per job, each with only its rights, but for `image.yml`, whose first jo
 | `.github/workflows/image.yml` | `contents: read`, `packages: write`, `id-token: write`, `attestations: write` | on a push to the default branch, for a new version, in two jobs: `build`, which only reads, builds every platform once and runs Trivy on each (`platforms.sh`); `publish`, which holds the rights and checks out nothing of the calling repository, pushes that same image, digest unchanged (`push-layout.sh`), as `ghcr.io/<owner>/<image>:X.Y.Z` with its SBOM and its provenance (mode max), attests the provenance of its digest when the repository is public (GitHub has no attestation for a private one below Enterprise Cloud; the caller grants the same rights either way); never overwrites a published version; then gives that digest the moving tags `latest`, `X` and `X.Y`, each only when the version is the highest of its scope on GHCR, never `0` for 0.x (`moving_tags.py`), with no second build and each tag read back (outputs `digest`, `ref`; a compose stays pinned by digest) |
 | `.github/workflows/image-scan.yml` | `contents: read`, `packages: read` | every week (the caller's schedule): Trivy on the image of the latest release, or on its `latest` tag (`latest: true`) when the releases do not all rebuild it |
 | `.github/workflows/deliver.yml` | `contents: write` | on a push to the default branch: writes the compose (every image pinned by digest) and a `.env.example` made from its `env.example` (every recommended value active, the stack's Additional env file in Dockhand, never a file named `.env`; a name that looks like a secret, in English or in French, must stay empty, unless its value is a switch: true/false, yes/no, on/off, exactly 0 or 1) on the branch Dockhand follows (`deploy`, never the default branch), fast-forward only, after gitleaks found nothing in them (`deliver.sh`, `dotenv.py`; the compose is read as YAML, `compose_images.py`: every service an image pinned by digest, no `build`, `include` or `extends` of a file); nothing when the branch already holds them |
+| `.github/workflows/runner-choice.yml` | none (one secret, `RUNNER_STATUS_TOKEN`, passed by the caller) | in a private repository, before its other jobs: the self-hosted runner (input `runner`, `["self-hosted", "docker"]` by default) when one of the organization's runners labelled `docker` is online, GitHub's (input `fallback`) otherwise, as JSON in its output `runner`; an empty list is read four times over 45 seconds before falling back, since a runner re-registers for a few seconds after each job; an unreadable list, an absent token or the variable `RUNNER_DOCKER=no` (of the organization or of the calling repository) falls back at once; no read starts past 150 seconds, inside the job's three minutes |
 
 Trivy runs from its image pinned by version and digest (`TRIVY_IMAGE`, the same in the three image workflows), each image mounted read-only (`trivy.sh`): it fails on a critical vulnerability that has a fix and lists the high and critical ones; a repository may leave out findings that cannot concern it with a Rego policy (`trivy-ignore`). The Trivy actions are not used: their tags were rewritten in March 2026 ([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)).
 
 ## Calls
 
 Every repository (the starter kit has both files): its `check` calls `version-check.yml` (`contents: read`), and a `release` workflow on a push to the default branch calls `version.yml` (`contents: write`). The paths that never take a version are the single-quoted `NOT_DELIVERED` line of the repository's `tools/pret.conf` on the base of the pull request, read as data (the starter kit's when the base has none): a pull request that changes it takes effect after it merges. A pull request that changes a delivered path needs its release commit, which `tools/pret.sh` writes: Renovate's are no exception, so they do not merge by themselves; a session finishes them with `tools/pret.sh`. Changie's configuration (`.changie.yaml`) changes in a pull request that delivers nothing. `common-check.yml`, `version-check.yml`, `version-plan.yml` and `version.yml` take an optional `runner` input, as JSON (`'"ubuntu-26.04"'` by default, or `'["self-hosted", "docker"]'`): a private repository passes the runner its own workflow picked, so that a run spends no GitHub minutes; a job with rights then holds its token on that runner.
+
+A private repository chooses its runner once per run, and passes it to its jobs and to the shared workflows that take a `runner` input:
+
+```yaml
+jobs:
+  runner:
+    uses: bowler-hats/.github/.github/workflows/runner-choice.yml@<commit> # <version tag>
+    secrets: {RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}
+    permissions: {}
+  common:
+    needs: runner
+    if: ${{ !cancelled() }}
+    uses: bowler-hats/.github/.github/workflows/common-check.yml@<commit> # <version tag>
+    with: {runner: "${{ needs.runner.result == 'success' && needs.runner.outputs.runner || '[\"self-hosted\", \"docker\"]' }}"}
+    permissions: {contents: read}
+  tests:
+    needs: runner
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.runner.result == 'success' && needs.runner.outputs.runner || '["self-hosted", "docker"]') }}
+```
+
+Without `if: ${{ !cancelled() }}` and the result read, a run whose runner choice could not start (no GitHub minutes, GitHub's runners down) skips every job that needs it, and its required check fails; with them, its jobs go to the self-hosted runner. Passing the secret is a new capability of the calling job, and the guard classes a pull request that adds it as sensitive.
 
 A repository that publishes an image, on a push to the default branch, in this order:
 

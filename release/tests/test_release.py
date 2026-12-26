@@ -913,7 +913,9 @@ class Workflows(unittest.TestCase):
                           "publish": {"contents": "read", "packages": "write", "id-token": "write",
                                       "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
-            "deliver.yml": {"deliver": {"contents": "write"}}}
+            "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}}}
+    # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
+    SECRETS = {"runner-choice.yml": "RUNNER_STATUS_TOKEN"}
 
     def test_rights_per_job(self):
         for name, want in self.WANT.items():
@@ -921,7 +923,16 @@ class Workflows(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertRegex(text, r"(?m)^on:\n  workflow_call:\n")
                 self.assertRegex(text, r"(?m)^permissions: \{\}$")
-                self.assertNotRegex(text, r"secrets\.|\n *secrets:|pull_request_target|workflow_run")
+                self.assertNotRegex(text, r"pull_request_target|workflow_run")
+                allowed = self.SECRETS.get(name)
+                if allowed is None:
+                    self.assertNotRegex(text, r"secrets\.|\n *secrets:")
+                else:
+                    self.assertEqual(re.findall(r"secrets\.(\w+)", text), [allowed])
+                    self.assertNotRegex(text, r"(?i)secrets\s*\[|\(\s*secrets\s*\)")
+                    self.assertEqual(re.findall(r"(?m)^    secrets:\n      (\w+):\n", text), [allowed])
+                    self.assertEqual(len(re.findall(r"\n *secrets:", text)), 1)
+                    self.assertNotRegex(text, r"secrets:\s*inherit")
                 self.assertEqual({j: permissions(t) for j, t in jobs(text).items()}, want)
 
     def test_jobs_per_file(self):
@@ -985,6 +996,9 @@ class Workflows(unittest.TestCase):
     def test_sources_at_their_own_commit(self):
         for name in self.WANT:
             text = read(name)
+            if name == "runner-choice.yml":
+                self.assertNotIn("actions/checkout@", text, "the runner choice reads nothing, its script is inline")
+                continue
             for job, body in jobs(text).items():
                 with self.subTest(workflow=name, job=job):
                     self.assertIn("      - name: Scripts at the commit of this workflow\n", body)
@@ -1129,6 +1143,119 @@ class Workflows(unittest.TestCase):
         check = read("check.yml")
         self.assertIn("uses: $/.github/workflows/version-check.yml\n    permissions:\n", check)
         self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests\]\n    if: \$\{\{ always\(\) \}\}\n")
+
+
+class RunnerChoice(unittest.TestCase):
+    """runner-choice.yml: the self-hosted runner when one runner labelled `docker` is online, read again before falling
+    back to GitHub's; GitHub's at once when the list is unreadable, the token absent or the switch set (ORG-7.8)."""
+
+    NUC, GH = '["self-hosted","docker"]', '"ubuntu-26.04"'
+    TOKEN = "never-printed"
+
+    def run_step(self, reads, token=TOKEN, switch="", runner='["self-hosted", "docker"]', fallback='"ubuntu-26.04"',
+                 deadline="150"):
+        """`reads`: one item per call of curl: a runners list (status, labels), None for a refused call, or a string
+        written as the body of a call that succeeds."""
+        script = step_run(jobs(read("runner-choice.yml"))["choose"], "Runner chosen")
+        with tempfile.TemporaryDirectory() as d:
+            for i, item in enumerate(reads):
+                if item is None:
+                    continue
+                body = item if isinstance(item, str) else json.dumps({"runners": [
+                    {"status": st, "labels": [{"name": n} for n in names]} for st, names in item]})
+                with open(os.path.join(d, "read%d" % (i + 1)), "w") as f:
+                    f.write(body)
+            with open(os.path.join(d, "curl"), "w") as f:
+                f.write('#!/bin/bash\nn=$(( $(cat "$D/count" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/count"\n'
+                        'for a in "$@"; do case $a in @*) cat "${a#@}" >> "$D/headers";; esac; done\n'
+                        'echo "$@" >> "$D/log"\n[ -e "$D/read$n" ] || exit 22\ncat "$D/read$n"\n')
+            with open(os.path.join(d, "sleep"), "w") as f:
+                f.write('#!/bin/bash\necho "sleep $1" >> "$D/log"\n')
+            for x in ("curl", "sleep"):
+                os.chmod(os.path.join(d, x), 0o755)
+            out = os.path.join(d, "out")
+            env = {**os.environ, "PATH": d + os.pathsep + os.environ["PATH"], "D": d, "GITHUB_OUTPUT": out,
+                   "TOKEN": token, "ORG": "bowler-hats", "SWITCH": switch, "RUNNER": runner, "FALLBACK": fallback,
+                   "API": "https://api.github.com", "READS": "4", "PAUSE": "15", "DEADLINE": deadline}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], env=env,
+                               capture_output=True, text=True)
+            files = {}
+            for name in ("out", "log", "headers"):
+                path = os.path.join(d, name)
+                files[name] = ""
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        files[name] = f.read()
+        return r, files["out"], files["log"], files["headers"]
+
+    def test_online_at_first_read(self):
+        r, got, log, headers = self.run_step([[("online", ["self-hosted", "docker"])]])
+        self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.NUC), r.stderr)
+        self.assertEqual(log.count("orgs/bowler-hats/actions/runners"), 1)
+        self.assertNotIn("sleep", log)
+        self.assertEqual(headers, "Authorization: Bearer %s\n" % self.TOKEN)
+        self.assertNotIn(self.TOKEN, log + r.stdout + r.stderr, "the token is never in curl's arguments or the log")
+
+    def test_read_again_while_the_runners_register(self):
+        """The false fallbacks of December: none online a few seconds after a cancelled run, back on a later read."""
+        empty, busy_other = [("offline", ["self-hosted", "docker"])], [("online", ["self-hosted", "other"])]
+        r, got, log, _ = self.run_step([empty, busy_other, [("online", ["docker"])]])
+        self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.NUC), r.stderr)
+        self.assertEqual(log.count("sleep 15"), 2)
+
+    def test_fallback_after_four_empty_reads(self):
+        r, got, log, _ = self.run_step([[]] * 4)
+        self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.GH), r.stderr)
+        self.assertEqual(log.count("sleep 15"), 3)
+        self.assertIn("after 4 reads", r.stdout)
+
+    def test_no_pause_past_the_deadline(self):
+        r, got, log, _ = self.run_step([[]] * 4, deadline="30")
+        self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.GH), r.stderr)
+        self.assertNotIn("sleep", log)
+        self.assertIn("no time left", r.stdout)
+
+    def test_time_budget_inside_the_timeout(self):
+        """Worst case: every read takes its whole bound (two tries, 20 s), the last pause starts just before the
+        deadline: the job still ends before its timeout."""
+        body = jobs(read("runner-choice.yml"))["choose"]
+        timeout = int(re.search(r"timeout-minutes: (\d+)", body).group(1)) * 60
+        deadline = int(re.search(r"DEADLINE: (\d+)", body).group(1))
+        pause = int(re.search(r"PAUSE: (\d+)", body).group(1))
+        bound = int(re.search(r"--retry-max-time (\d+)", body).group(1))
+        self.assertIn("--retry 1 ", body)
+        self.assertIn("(( SECONDS + PAUSE + 25 < DEADLINE ))", body)
+        # The last pause starts before DEADLINE - PAUSE - 25 and its read ends before DEADLINE - 25 + bound; twenty
+        # seconds more for the job's start and the reads before.
+        self.assertLessEqual(bound, 25)
+        self.assertLess(deadline - 25 + bound + 20, timeout)
+        self.assertGreater(pause, 0)
+
+    def test_fallback_at_once(self):
+        empty_ok, two = "", '{"runners": []} {"runners": []}'
+        for kw, why in (({"reads": [None]}, "unreadable"), ({"reads": [empty_ok]}, "unreadable"),
+                        ({"reads": [two]}, "unreadable"), ({"reads": ["not json"]}, "unreadable"),
+                        ({"reads": [[], None]}, "unreadable"), ({"reads": [], "token": ""}, "absent"),
+                        ({"reads": [[("online", ["docker"])]], "switch": "No"}, "RUNNER_DOCKER=no")):
+            with self.subTest(why=why, reads=kw["reads"]):
+                r, got, log, _ = self.run_step(**kw)
+                self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.GH), r.stdout + r.stderr)
+                self.assertIn(why, r.stdout)
+                self.assertLessEqual(log.count("sleep"), 1 if kw["reads"] == [[], None] else 0)
+
+    def test_inputs_cannot_add_an_output(self):
+        for runner, ok in (('["self-hosted", "linux", "x64"]', True), ('"ubuntu-latest"', True),
+                           ('["self-hosted"]\nrunner="ubuntu-latest"', False), ("[]", False), ("{}", False),
+                           ("[1]", False), ("self-hosted", False), ('[""]', False), ('""', False),
+                           ('["self-hosted","docker"] "runner=x"', False), ("", False)):
+            with self.subTest(runner=runner):
+                r, got, _, _ = self.run_step([[("online", ["docker"])]], runner=runner)
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                if not ok:
+                    self.assertEqual(got, "")
+                    self.assertNotIn("::", r.stdout.replace("::error::", ""), "the input is never echoed")
+                else:
+                    self.assertEqual(got.count("\n"), 1)
 
 
 if __name__ == "__main__":

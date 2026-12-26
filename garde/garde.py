@@ -87,7 +87,8 @@ PRESET = "renovate-config.json"
 # tests and their documentation are not.
 SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check.yml",
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
-          ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml", "release/*",
+          ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
+          ".github/workflows/runner-choice.yml", "release/*",
           "kit/template/tools/changie.sh"]
 SHARED_EXCEPT = ["release/tests/*", "release/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]

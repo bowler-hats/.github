@@ -1,0 +1,90 @@
+# Runner choice of the organization's private repositories (ORG-7.8): one small job on GitHub's cheapest runner that tells
+# its caller where to run its jobs, the self-hosted runner when one of its runners is online, GitHub's otherwise. Called
+# once per run, at a pinned commit that Renovate advances; the caller's jobs read its output `runner` (JSON, the format
+# of the `runner` input of common-check, version-check, version-plan and version).
+# The state of the runners is read with the organization's RUNNER_STATUS_TOKEN (fine-grained, organization
+# self-hosted runners: read), passed explicitly by the caller, never inherited. A self-hosted runner that has just
+# finished or lost a job re-registers for a few seconds, so an empty list is read again a few times before falling back
+# (four reads over 45 seconds, none started past 150 seconds); an unreadable list falls back at once. The variable
+# RUNNER_DOCKER=no, of the organization or of the calling repository, sends everything to GitHub. A self-hosted runner
+# really down adds 45 seconds to every run: past a short outage, set that variable. If this job cannot start (no GitHub
+# minutes, GitHub's runners down), the caller's jobs that need it are skipped, unless they run whatever its result and
+# read it (pattern: release/README.md), which sends them to the self-hosted runner then.
+# No checkout, no right, nothing of the calling repository read.
+name: runner-choice
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: the self-hosted runner, as JSON, used when one of the organization's runners labelled `docker` is online
+        type: string
+        default: '["self-hosted", "docker"]'
+      fallback:
+        description: GitHub's runner, as JSON, used otherwise
+        type: string
+        default: '"ubuntu-26.04"'
+    secrets:
+      RUNNER_STATUS_TOKEN:
+        description: token that reads the organization's self-hosted runners; without it, the fallback
+        required: false
+    outputs:
+      runner:
+        description: the runner chosen, as JSON
+        value: ${{ jobs.choose.outputs.runner }}
+permissions: {}
+jobs:
+  choose:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions: {}
+    outputs:
+      runner: ${{ steps.choose.outputs.runner }}
+    steps:
+      - name: Source of this workflow
+        env:
+          JOB: ${{ toJSON(job) }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::runner choice defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the runner choice ('$sha')"; exit 1; }
+      - name: Runner chosen
+        id: choose
+        env:
+          TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          SWITCH: ${{ vars.RUNNER_DOCKER }}
+          RUNNER: ${{ inputs.runner }}
+          FALLBACK: ${{ inputs.fallback }}
+          API: ${{ github.api_url }}
+          READS: 4
+          PAUSE: 15
+          DEADLINE: 150
+        run: |
+          set -o pipefail
+          for x in "$RUNNER" "$FALLBACK"; do
+            if [[ $x == *$'\n'* ]] || ! jq -se 'length == 1 and (.[0] | type == "string" and length > 0
+                or (type == "array" and length > 0 and all(type == "string" and length > 0)))' <<<"$x" >/dev/null 2>&1; then
+              echo "::error::runner not one JSON string or list of strings"; exit 1
+            fi
+          done
+          RUNNER=$(jq -sc '.[0]' <<<"$RUNNER"); FALLBACK=$(jq -sc '.[0]' <<<"$FALLBACK")
+          choose() { echo "runner=$1" >> "$GITHUB_OUTPUT"; echo "Runner chosen: $1"; exit 0; }
+          [ "${SWITCH,,}" != no ] || { echo "RUNNER_DOCKER=no: GitHub's runner"; choose "$FALLBACK"; }
+          [ -n "$TOKEN" ] || { echo "::warning::secret RUNNER_STATUS_TOKEN absent: GitHub's runner"; choose "$FALLBACK"; }
+          # Each read is bounded (two tries, 20 s in all, Retry-After included), and no pause starts past the deadline:
+          # the job ends well inside its timeout, which would fail it instead of falling back.
+          for ((i = 1; i <= READS; i++)); do
+            n=$(curl -fsS --max-time 10 --retry 1 --retry-max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
+                  -H "Accept: application/vnd.github+json" "$API/orgs/$ORG/actions/runners?per_page=100" \
+                | jq -e '[.runners[] | select(.status == "online" and any(.labels[]; .name == "docker"))] | length') \
+              && [[ $n =~ ^[0-9]+$ ]] \
+              || { echo "::warning::runners unreadable (RUNNER_STATUS_TOKEN expired, refused or not approved?): GitHub's runner"; choose "$FALLBACK"; }
+            if (( n > 0 )); then choose "$RUNNER"; fi
+            (( i < READS )) || break
+            (( SECONDS + PAUSE + 25 < DEADLINE )) || { echo "::warning::no time left to read again"; break; }
+            echo "no self-hosted runner online (read $i of $READS), reading again in $PAUSE s"
+            sleep "$PAUSE"
+          done
+          echo "::warning::no self-hosted runner online after $i reads: GitHub's runner"
+          choose "$FALLBACK"
