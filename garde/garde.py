@@ -578,6 +578,7 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
+        self.unread = []        # what GitHub did not answer: another job of the same run may read another level
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -764,6 +765,10 @@ def call_runners(a, base, head, garde_dir):
         for name, hjob in jobs_of(hw).items():
             if not isinstance(hjob, dict) or not isinstance(hjob.get("uses"), str):
                 continue
+            if kit_version_call(a, hw, hjob):
+                # GH-98: no input, so the runner is the default of the shared file at a commit of main, which this
+                # repository's own review and signature already covered.
+                continue
             hcaps, hgiven = call_runner(hjob, head, garde_dir)
             bcaps, bgiven = call_runner(bj.get(name), base, garde_dir)
             new = hcaps - bcaps
@@ -911,6 +916,12 @@ def compare_workflows(a, base, head, exceptions):
                     a.raise_to("judged", "%s job %s holds %s and changes" % (path, name, ", ".join(sorted(hcaps))),
                                path)
                 a.rights_changed = True
+            elif new == {"contents: write"} and kit_version_call(a, hw, hjob):
+                # GH-98: the starter kit's call of the shared version workflow, in its exact form, pinned on a commit
+                # of this repository's main: the right goes to this repository's reviewed code alone.
+                a.raise_to("judged", "%s job %s: the starter kit's call of the shared version workflow (contents: "
+                           "write, GH-98)" % (path, name), path)
+                a.rights_changed = True
             elif new:
                 a.raise_to("sensitive", "%s job %s: new capability %s" % (path, name, ", ".join(sorted(new))), path)
                 a.rights_changed = True
@@ -939,6 +950,39 @@ def compare_workflows(a, base, head, exceptions):
                 for f in started_files(hjob, a.changed, hw, head) if warned else []:
                     a.raise_to("judged", "%s: run by %s job %s, which holds rights" % (f, path, name), f)
                     a.rights_changed = True
+
+
+KIT_VERSION_CALL = re.compile(r"bowler-hats/\.github/\.github/workflows/version\.yml@([0-9a-f]{40})")
+
+
+def kit_version_call(a, wf, job):
+    """GH-98: the starter kit's release workflow, exactly (kit/template/.github/workflows/release.yml): started by a
+    push to main alone, no permissions at the top, and a job that only calls the shared version workflow at a full
+    commit, with no input or secret, granted contents: write alone. The commit must be on this repository's main (a
+    commit of a fork is reachable by the same name): read from GitHub, and any failure to read it keeps the call
+    sensitive and fails the judge's job (Analysis.unread)."""
+    if not (isinstance(wf, dict) and isinstance(job, dict) and set(job) == {"uses", "permissions"}):
+        return False
+    m = KIT_VERSION_CALL.fullmatch(job["uses"]) if isinstance(job["uses"], str) else None
+    if not m or job["permissions"] != {"contents": "write"} or wf.get("permissions") != {}:
+        return False
+    if set(wf) - {"name", "on", True, "permissions", "jobs"} or norm(triggers(wf)) != norm({"push": {"branches": ["main"]}}):
+        return False
+    return pinned_on_main(a, m.group(1))
+
+
+def pinned_on_main(a, sha):
+    """A commit of bowler-hats/.github that main contains (main is identical to it or ahead of it)."""
+    try:
+        data = github("/repos/bowler-hats/.github/compare/%s...main" % sha, os.environ.get("GH_TOKEN", ""))[0]
+    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: the call stays sensitive)
+        if getattr(e, "code", None) != 404:   # 404: GitHub answered, it does not know this commit
+            a.unread.append("commit %s of bowler-hats/.github (%s)" % (sha[:12], type(e).__name__))
+        return False
+    # main is the head of the comparison: it holds the commit when it is identical to it or ahead of it, which makes
+    # the commit their merge base; a commit of a fork gives "diverged" or no answer.
+    return isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
+        (data.get("merge_base_commit") or {}).get("sha") == sha
 
 
 def needs(job):
@@ -3002,6 +3046,13 @@ def judge(a, ev, target, garde_dir=None):
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
         return 0
+    if a.unread:
+        # verrou computes the level by itself: were it judged there and sensitive here for want of an answer, the judge
+        # would only give an opinion and verrou would ask nothing.
+        summary("juge: GitHub did not answer about %s, so the level is not certain; rerun this job" % ", ".join(
+            sorted(set(a.unread))))
+        print("::error title=garde juge::GitHub did not answer: the level is not certain; rerun this job")
+        return 1
     judged = a.level == "judged"
     if judged:
         if ev["number"] is None:

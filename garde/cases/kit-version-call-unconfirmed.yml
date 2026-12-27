@@ -1,0 +1,6 @@
+why: GH-98. The starter kit's call of the shared version workflow is judged only once GitHub confirms that its commit is on this repository's main (a fork's commit is reachable by the same name); a commit main does not hold (here), or an answer that cannot be read, keeps the call sensitive.
+head:
+  .github/workflows/release.yml: "name: release\non:\n  push:\n    branches: [main]\npermissions: {}\njobs:\n  version:\n    uses: bowler-hats/.github/.github/workflows/version.yml@1111111111111111111111111111111111111111 # v1.4.0\n    permissions:\n      contents: write # tag and GitHub release\n"
+expect:
+  level: sensitive
+  blocks: []

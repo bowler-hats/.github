@@ -1,0 +1,6 @@
+why: 'GH-98. The same call with an input stays sensitive: only the kit''s exact form is judged.'
+head:
+  .github/workflows/release.yml: "name: release\non:\n  push:\n    branches: [main]\npermissions: {}\njobs:\n  version:\n    uses: bowler-hats/.github/.github/workflows/version.yml@1111111111111111111111111111111111111111 # v1.4.0\n    with:\n      assets: x\n    permissions:\n      contents: write # tag and GitHub release\n"
+expect:
+  level: sensitive
+  blocks: []

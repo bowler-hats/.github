@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 import yaml
@@ -302,6 +303,93 @@ class RunnerChoice(unittest.TestCase):
                 self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
                 if job == "release":
                     self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
+
+
+KIT_PIN = "0e1fa83b0209ac5e2df3cbad84b591b9ef946e0b"
+KIT_RELEASE = """name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  version:
+    uses: bowler-hats/.github/.github/workflows/version.yml@%s # v1.4.0
+    permissions:
+      contents: write # tag and GitHub release
+""" % KIT_PIN
+
+
+class KitVersionCall(unittest.TestCase):
+    """GH-98: the starter kit's call of the shared version workflow, pinned on main, is judged, not sensitive; any
+    other form, a commit main does not contain or a failure to read it stays sensitive."""
+
+    def level(self, text, compare=None, error=None):
+        def fake(path, token):
+            if error:
+                raise error
+            self.assertEqual(path, "/repos/bowler-hats/.github/compare/%s...main" % KIT_PIN)
+            return compare, {}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(garde, "github", fake):
+            case = {"head": {".github/workflows/release.yml": text}}
+            repo, base, head, name = build(tmp, case, "kit")
+            gd = garde_dir(tmp)
+            with open(os.path.join(ROOT, ".github", "workflows", "version.yml"), encoding="utf-8") as f:
+                write_tree(gd, {".github/workflows/version.yml": f.read()})   # the guard's copy (G12, GH-32)
+            a = garde.analyse(repo, base, head, name, REPO_ID, gd, TODAY)
+            self.unread = a.unread
+            return a.level, a.reasons
+
+    def on_main(self, status="ahead"):
+        return {"status": status, "base_commit": {"sha": KIT_PIN}, "merge_base_commit": {"sha": KIT_PIN}}
+
+    def test_the_kit_form_on_main_is_judged(self):
+        for status in ("ahead", "identical"):
+            level, reasons = self.level(KIT_RELEASE, self.on_main(status))
+            self.assertEqual(level, "judged", reasons)
+            self.assertTrue(any("GH-98" in r for r in reasons), reasons)
+
+    def test_a_commit_main_does_not_hold_stays_sensitive(self):
+        for compare in (self.on_main("diverged"), self.on_main("behind"),
+                        {"status": "ahead", "base_commit": {"sha": KIT_PIN}, "merge_base_commit": {"sha": "f" * 40}},
+                        None):
+            self.assertEqual(self.level(KIT_RELEASE, compare)[0], "sensitive", compare)
+
+    def test_no_answer_stays_sensitive(self):
+        self.assertEqual(self.level(KIT_RELEASE, error=OSError("offline"))[0], "sensitive")
+        self.assertTrue(self.unread)
+        unknown = urllib.error.HTTPError("x", 404, "Not Found", {}, None)
+        self.assertEqual(self.level(KIT_RELEASE, error=unknown)[0], "sensitive")
+        self.assertEqual(self.unread, [])
+
+    def test_no_answer_fails_the_judge(self):
+        """The lock may get the answer the judge did not: judged there, sensitive here, neither would stop the change."""
+        a = garde.Analysis()
+        a.raise_to("sensitive", "x")
+        a.unread.append("commit x")
+        out = io.StringIO()
+        with mock.patch.object(garde, "github", side_effect=AssertionError("nothing more is asked")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(garde.judge(a, EV, "."), 1)
+        self.assertIn("rerun this job", out.getvalue())
+
+    def test_any_other_form_stays_sensitive(self):
+        variants = [
+            KIT_RELEASE.replace("contents: write # tag", "contents: write\n      packages: write # tag"),
+            KIT_RELEASE.replace("    permissions:\n      contents", "    with:\n      x: y\n    permissions:\n      contents"),
+            KIT_RELEASE.replace("    permissions:\n      contents", "    secrets: inherit\n    permissions:\n      contents"),
+            KIT_RELEASE.replace("branches: [main]", "branches: [main, dev]"),
+            KIT_RELEASE.replace("  push:\n    branches: [main]", "  pull_request_target:"),
+            KIT_RELEASE.replace("permissions: {}\njobs", "jobs"),
+            KIT_RELEASE.replace("version.yml@%s" % KIT_PIN, "version.yml@main"),
+            KIT_RELEASE.replace("version.yml@", "image.yml@"),
+            KIT_RELEASE.replace("bowler-hats/.github/", "someone/.github/"),
+            KIT_RELEASE.replace("version.yml@%s # v1.4.0" % KIT_PIN, '"version.yml@%s\\n"' % KIT_PIN).replace(
+                "uses: bowler-hats", "uses: bowler-hats"),
+            KIT_RELEASE.replace("permissions: {}\njobs", "permissions: {}\nenv:\n  BASH_ENV: x\njobs"),
+        ]
+        for text in variants:
+            with self.subTest(text=text):
+                self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
 
 
 class ReusableCalls(unittest.TestCase):
