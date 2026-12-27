@@ -153,9 +153,10 @@ $("copy").onclick = async () => {
 };
 
 // The list: the open pull requests of the organization whose guard's lock (check run `verrou`) failed on their current
-// head, read from GitHub's REST API without a token, so public repositories only, and nothing kept. Few calls (the
-// anonymous limit is 60 an hour per address): one search, one list of open pull requests per repository found, one
-// read of the lock's check runs per pull request. Every value from the API is shown as text, never as markup; a Sign
+// head, or whose judge (`juge`) failed asking for the owner's approval (GH-100), read from GitHub's REST API without a
+// token, so public repositories only, and nothing kept. Few calls (the anonymous limit is 60 an hour per address): one
+// search, one list of open pull requests per repository found, one read of the check runs per pull request, and one of
+// the annotations of a failed judge. Every value from the API is shown as text, never as markup; a Sign
 // link is built only from values held to the same forms as a signing link.
 const ORG = "bowler-hats";
 const API = "https://api.github.com";
@@ -233,10 +234,20 @@ async function waiting() {
     for (const p of pulls) {
       p.link = signLink(p.repo, p.rid, p.number, p.sha);
       if (!p.link) continue;
-      const runs = await get(`/repos/${p.repo}/commits/${p.sha}/check-runs?check_name=verrou&per_page=20`);
-      const latest = (runs.check_runs || []).filter((r) => r.head_sha === p.sha)
+      const runs = (await get(`/repos/${p.repo}/commits/${p.sha}/check-runs?per_page=100`)).check_runs || [];
+      // Jobs of GitHub Actions only: a check of another app could take the guard's job names.
+      const latest = (name) => runs.filter((r) => r.head_sha === p.sha && r.name === name &&
+                                                  (r.app || {}).slug === "github-actions")
         .sort((x, y) => String(y.started_at).localeCompare(String(x.started_at)) || y.id - x.id)[0];
-      if (latest && latest.status === "completed" && latest.conclusion === "failure") list.push(p);
+      const failed = (r) => r && r.status === "completed" && r.conclusion === "failure";
+      if (failed(latest("verrou"))) { list.push(p); continue; }
+      // A judged pull request waits when its judge failed asking for the owner's approval (GH-100), told by the
+      // annotation it raised; not when it failed on a draft that was not asked yet.
+      const judge = latest("juge");
+      if (!failed(judge)) continue;
+      const notes = await get(`/repos/${p.repo}/check-runs/${judge.id}/annotations?per_page=20`);
+      if ((notes || []).some((n) => n.title === "garde juge" &&
+          /needs the owner's approval of its head commit$/.test(String(n.message || "")))) list.push(p);
     }
     $("items").replaceChildren(...list.map(item));
     const more = (found.total_count || 0) > MAX ?

@@ -12,21 +12,23 @@
 #   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
 #      (a fragment in .changes/unreleased is then required);
 #   4. pushes (only when the head changed) and marks the pull request ready;
-#   5. when this run marked it ready: reruns the guard's judge that started while it was a draft (an opinion that
-#      never blocks, not asked on a draft: ORG-6.8);
+#   5. when this run marked it ready: reruns the guard's judge that started while it was a draft (not asked on a
+#      draft: ORG-6.8, GH-100);
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
 #      it through the API at that exact head, the pull request's body as commit message. In a public repository, the
 #      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
-#      guard's `verrou` waiting for the owner, turns the pull request back into a draft, so that it does not hold the
-#      queue.
+#      guard's `verrou` or `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
+#      hold the queue.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
-# A sensitive pull request stops at step 6 on `verrou` (exit 3), after posting on it, once, a comment with the approval
+# A sensitive pull request stops at step 6 on `verrou` (exit 3), and so does a judged one on `juge` when the judge
+# objects or gives no verdict (GH-100: the owner signs it the same way), after posting on it, once, a comment with the approval
 # link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
 # approval line in it; not posted again when a comment already holds that exact link): show the owner the guard's
 # summary and that link; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun
-# `verrou` once the guard's run is finished, and run this script again (the head stays the same).
+# the job that failed (`verrou` or `juge`) once the guard's run is finished, and run this script again (the head
+# stays the same).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -392,7 +394,7 @@ approval_link() {
   seen=$(api "repos/$repo/issues/$n/comments?per_page=100" --paginate |
          jq -s --arg l "$link" '[.[][] | select((.body // "") | contains($l))] | length' 2>/dev/null) || seen=""
   if [ "$seen" = 0 ]; then
-    if api -X POST "repos/$repo/issues/$n/comments" -f body="The guard's lock waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null; then
+    if api -X POST "repos/$repo/issues/$n/comments" -f body="The guard waits for the owner's signature of this pull request at head \`$head\`. Approval link: $link" >/dev/null; then
       posted=1
     else say "could not post the approval link on pull request #$n"; fi
   elif [ "${seen:-0}" -gt 0 ] 2>/dev/null; then
@@ -429,9 +431,18 @@ rerun_judge() {
   done
 }
 
+# Whether the latest failed juge of the head asks for the owner's signature (GH-100), told by its annotation.
+judge_asks_owner() {
+  local id
+  id=$(jq -r '[.check_runs[] | select(.name == "juge" and .app.slug == "github-actions")] | max_by(.id) | .id // empty' <<<"$1")
+  [ -n "$id" ] || return 1
+  api "repos/$repo/check-runs/$id/annotations?per_page=50" |
+    jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' >/dev/null
+}
+
 # 6. Every check of the head, the required ones present, then the merge at that head.
 wait_checks() {
-  local until data wf pending failed state missing name
+  local until data wf pending failed state missing name owner
   until=$(deadline)
   sleep "$PRET_SETTLE" # checks of a new head take a few seconds to appear
   while :; do
@@ -478,12 +489,18 @@ wait_checks() {
     pending=$(jq -r '([.check_runs[] | select(.status != "completed" or .stale)] | length) + .running' <<<"$data")
     failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
-    if [ -n "$failed" ] && [ "$failed" != verrou ]; then stop "failed: $failed" 4; fi
+    # The guard's jobs that wait for the owner's signature: verrou (sensitive), juge (judged, GH-100).
+    case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
+    # A red juge waits for the owner only when it says so (its annotation); a judged draft not asked yet, or a failure
+    # before asking, is rerun instead.
+    if [[ " $owner " == *" juge "* ]] && ! judge_asks_owner "$data"; then
+      stop "the job juge failed without asking for the owner's signature (a judged draft not asked yet, or a failure before asking: read its summary); rerun the job juge once the pull request is ready, then run this script again" 4
+    fi
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
-      if [ "$failed" = verrou ]; then
+      if [ -n "$owner" ]; then
         approval_link
-        stop "pull request #$n is sensitive: show the owner the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job verrou once the guard's run is finished, and run this script again" 3
+        stop "pull request #$n waits for the owner's signature (${owner// / and } failed: sensitive, or judged with the judge's objection or no verdict): show the owner the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job ${owner// / and } once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi

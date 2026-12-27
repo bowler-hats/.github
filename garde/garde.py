@@ -6,8 +6,9 @@ Modes (first argument):
           network), core of the guard;
           prints the level of the pull request (ordinary, judged, sensitive); exit 1 when something blocks.
   juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
-          federation): an opinion with its cost in the summary, a warning when it would block or gives none;
-          always exit 0 (ORG-6.8). Not asked on a draft.
+          federation), their cost in the summary. Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1
+          on an objection or no verdict until the owner signs the head; an outage or a spent credit gives no opinion,
+          a warning, exit 0. Not asked on a draft (red when judged).
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
@@ -2543,7 +2544,8 @@ JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["v
 # a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
 # (the first, then two together), three minutes each, plus the reads before them (pull request, identity token, its
 # exchange: two minutes each at most), make twelve minutes, within the job's 15 (ubuntu-slim's own limit) with the
-# tools' install: a job stopped at its limit would turn red, which an opinion never does.
+# tools' install; a retry after an outage (GH-100) starts only when the first try ended within two minutes. A job
+# stopped at its limit turns red, without the annotation that asks for the owner: rerun it.
 JUDGE_MAX_TOKENS = 32000
 JUDGE_EFFORT = "medium"
 JUDGE_TIMEOUT = 180
@@ -2561,6 +2563,12 @@ def ask_judge(token, payload, model):
     try:
         out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
                   {"anthropic-version": "2026-10-21"}, JUDGE_TIMEOUT)[0]
+    except urllib.error.HTTPError as e:
+        try:
+            e.garde_error = (json.loads(e.read() or b"null") or {}).get("error") or {}
+        except Exception:  # noqa: BLE001 - an unreadable error body tells nothing more than its status
+            e.garde_error = {}
+        raise
     except (TimeoutError, socket.timeout) as e:
         raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
     except urllib.error.URLError as e:
@@ -2603,33 +2611,157 @@ def usage_line(verdicts):
                                 for k in USAGE_FIELDS)
 
 
-def judge(a, ev, target):
-    """An opinion, never a block (ORG-6.8, decided on 23/12/2026): three answers of the model, their verdicts, reasons
-    and cost written to the summary, a BLOCK raised as a warning on the run. The script's rules, the review and the
-    owner's signature decide; the judge informs them. Always exits 0."""
+class NoOpinion(RuntimeError):
+    """The judge could not be asked: an outage of its API or its credit spent, never anything a pull request makes."""
+
+
+def credit_spent(e):
+    """The API's credit or spend limit is reached, by its documented answers: a 400 (or 402) whose message starts with
+    "You have reached your specified" (a spend limit set by the owner) or "Your credit balance is too low" (prepaid
+    credit spent), a 429 coded enforced_spend_limit_reached (the tier's cap): asking again changes nothing until the
+    limit resets or credit is added."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return False
+    err = getattr(e, "garde_error", None) or {}
+    msg = err.get("message") if isinstance(err.get("message"), str) else ""
+    code = (err.get("details") or {}).get("error_code") if isinstance(err.get("details"), dict) else None
+    return (e.code in (400, 402) and msg.startswith(("You have reached your specified", "Your credit balance is too low"))) \
+        or (e.code == 429 and code == "enforced_spend_limit_reached")
+
+
+# GH-100: the judge's outage is asked again once, after JUDGE_RETRY_WAIT seconds (or the API's retry-after, up to
+# JUDGE_RETRY_MAX), while the first try ended within JUDGE_RETRY_WITHIN seconds (two tries then fit the job's 15
+# minutes), and unless the API says not to (x-should-retry: false); a spent credit is not asked again.
+JUDGE_RETRY_WAIT = 30
+JUDGE_RETRY_MAX = 90
+JUDGE_RETRY_WITHIN = 120
+
+
+def retry_wait(e):
+    """Seconds to wait before asking again after the outage `e`, or None when the API says not to retry."""
+    headers = getattr(e, "headers", None) or {}
+    if str(headers.get("x-should-retry", "")).lower() == "false":
+        return None
+    try:
+        after = float(headers.get("retry-after") or 0)
+    except (TypeError, ValueError):
+        after = 0
+    return min(max(JUDGE_RETRY_WAIT, after), JUDGE_RETRY_MAX)
+
+
+def ask_three(payload, model, clock=None, sleep=None):
+    """The answers, up to three, every one received kept across a retry: a BLOCK received stands whatever fails after
+    it, and three PASS are needed to pass. NoOpinion when no BLOCK came and an outage outlasted one retry, or the
+    credit is spent. A timeout, a refused request or any other failure is raised as it is (an objection)."""
+    clock, sleep = clock or __import__("time").monotonic, sleep or __import__("time").sleep
+    began, got = clock(), []
+    for attempt in (1, 2):
+        errors = []
+        try:
+            token = anthropic_token()
+            if not got:
+                got.append(ask_judge(token, payload, model))
+            if got[0]["verdict"] != "BLOCK":
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(3 - len(got))]
+                for f in futures:
+                    try:
+                        got.append(f.result())
+                    except Exception as e:  # noqa: BLE001 - kept: the answers received still count
+                        errors.append(e)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+        if any(v["verdict"] == "BLOCK" for v in got) or not errors:
+            return got
+        # An error that may be the pull request's doing (a timeout, a refused request) is never hidden by an outage of
+        # another call of the same try: it decides first.
+        errors.sort(key=lambda e: 0 if isinstance(e, JudgeTimeout) else 2 if network_error(e) or credit_spent(e) else 1)
+        error = errors[0]
+        if isinstance(error, JudgeTimeout):
+            raise error
+        if credit_spent(error):
+            raise NoOpinion("credit or spend limit reached (%s)" % str(error)[:200]) from error
+        if not network_error(error):
+            raise error
+        wait = retry_wait(error)
+        if attempt == 2 or wait is None or clock() - began > JUDGE_RETRY_WITHIN:
+            raise NoOpinion("outage (%s), %d answer(s) of 3, none a BLOCK" % (str(error)[:200], len(got))) from error
+        summary("juge: outage (%s), asked again in %d s" % (str(error)[:200], wait))
+        sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def owner_comments(ev):
+    comments, page = [], 1
+    while True:
+        batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
+                       os.environ.get("GH_TOKEN", ""))[0]
+        comments += batch
+        if len(batch) < 100:
+            return comments
+        page += 1
+
+
+def needs_signature(a, garde_dir, ev, why):
+    """GH-100: the judged pull request waits for the owner's signature of its head, as a sensitive one does."""
+    who = approvers(garde_dir)
+    url = approval.link(who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    lines = ["juge: judged pull request, %s: it needs the owner's approval of head %s (GH-100)." % (
+        why, ev["head_sha"][:12]), ""]
+    lines += ["- the owner signs it on the approval page, at this head: <%s>;" % url] if url else \
+        ["- the approval page is not set (`page` of %s): no signed approval can be made yet;" % APPROVERS]
+    lines += ["- the session posts the line the page gives, unchanged, alone in a comment: "
+              "`Owner-approval: %s gA1...`;" % ev["head_sha"], "", "then rerun this job (juge)."]
+    summary("\n".join(lines))
+    print("::error title=garde juge::judged pull request: %s; it needs the owner's approval of its head commit" % why)
+    return 1
+
+
+def judge(a, ev, target, garde_dir=None):
+    """The judge (ORG-6.8, GH-100). On a sensitive pull request, an opinion only: the owner signs it anyway (verrou).
+    On a judged one, three answers of the model: all PASS and the job passes; a BLOCK, an answer cut, refused or
+    unreadable, a timeout or a refused request turns it red until the owner signs its head, as for a sensitive one
+    (the signature, once found, is read before the model is asked again). An outage that outlasts one retry, or a
+    spent credit, gives no opinion: the job passes with a warning, said in the summary. A judged draft is not asked
+    and is red: a green from before the pull request was ready must not stand once it is."""
     gh = os.environ.get("GH_TOKEN", "")
+    garde_dir = garde_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
         return 0
+    judged = a.level == "judged"
+    if judged:
+        if ev["number"] is None:
+            summary("juge: judged change without a pull request number")
+            return 1
+        found, _ = approval.find(owner_comments(ev), approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"],
+                                 ev["head_sha"])
+        if found:
+            summary("juge: judged pull request approved by the owner for head %s, not asked again" % ev["head_sha"][:12])
+            return 0
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
         if pr.get("draft"):
-            summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready for its "
-                    "opinion" % a.level)
-            return 0
+            summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready%s" % (
+                a.level, ": a judged draft stays red until then" if judged else " for its opinion"))
+            if judged:
+                print("::error title=garde juge::judged draft: not asked yet; rerun this job once it is ready")
+            return 1 if judged else 0
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
     try:
-        token = anthropic_token()
-        first = ask_judge(token, payload, model)
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            rest = list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
-    except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
-        summary("juge: no opinion, %s (%s)" % ("outage" if network_error(e) else "failure", str(e)[:300]))
+        verdicts = ask_three(payload, model)
+    except NoOpinion as e:
+        summary("juge: no opinion, %s" % e)
+        print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
+        return 0
+    except Exception as e:  # noqa: BLE001 - a timeout, a refused request, any other failure
+        summary("juge: no verdict, %s (%s)" % (type(e).__name__, str(e)[:300]))
+        if judged:
+            return needs_signature(a, garde_dir, ev, "the judge gave no verdict (%s)" % type(e).__name__)
         print("::warning title=garde juge::no opinion on this %s change" % a.level)
         return 0
-    verdicts = [first] + rest
-    lines = ["## juge, opinion (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
+    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
              usage_line(verdicts)]
     for v in verdicts:
         reasons = v.get("reasons")
@@ -2637,7 +2769,9 @@ def judge(a, ev, target):
         lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
     summary("\n".join(lines))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
-        print("::warning title=garde juge::the judge would block: read its reasons in the summary before merging")
+        if judged:
+            return needs_signature(a, garde_dir, ev, "the judge objects")
+        print("::warning title=garde juge::the judge would block: read its reasons in the summary before signing")
     return 0
 
 
@@ -2658,14 +2792,7 @@ def lock(a, ev, garde_dir):
     if ev["number"] is None:
         summary("verrou: sensitive change without a pull request number")
         return 1
-    comments, page = [], 1
-    while True:
-        batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
-                       os.environ.get("GH_TOKEN", ""))[0]
-        comments += batch
-        if len(batch) < 100:
-            break
-        page += 1
+    comments = owner_comments(ev)
     who = approvers(garde_dir)
     found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
@@ -2735,24 +2862,24 @@ def main_modes(argv=None):
         report(a, "garde")
         return 1 if a.blocks else 0
     if args.mode == "juge":
-        return judge(a, ev, args.target)
+        return judge(a, ev, args.target, args.garde)
     return lock(a, ev, args.garde)
 
 
 def main_juge(argv):
-    """Mode juge: an opinion, never a red (ORG-6.8), whatever fails before or while it is asked (event, analysis,
-    API, answer): the failure is written to the summary and raised as a warning, and the job passes."""
+    """Mode juge: a failure before the judge is asked (event, analysis, the owner's comments) cannot tell what the
+    pull request is, so it fails the job (GH-100), said in the summary: rerun it."""
     try:
         return main_modes(argv)
-    except (Exception, SystemExit) as e:  # noqa: BLE001 - the judge never blocks
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - said, then red
         if isinstance(e, SystemExit) and e.code in (0, None):
             return 0
         try:
-            summary("juge: no opinion, failure before or while asking (%s: %s)" % (type(e).__name__, str(e)[:300]))
+            summary("juge: failure before asking (%s: %s); rerun this job" % (type(e).__name__, str(e)[:300]))
         except Exception:  # noqa: BLE001
             pass
-        print("::warning title=garde juge::no opinion: %s" % type(e).__name__)
-        return 0
+        print("::error title=garde juge::failure before asking: %s" % type(e).__name__)
+        return 1
 
 
 def main(argv=None):

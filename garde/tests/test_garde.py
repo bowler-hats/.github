@@ -1375,17 +1375,21 @@ JUDGE_ENV = {"GARDE_FEDERATION_RULE_ID": "fdrl_1", "GARDE_ORGANIZATION_ID": "org
 
 class FakeApi:
     def __init__(self, verdicts=("PASS", "PASS", "PASS"), draft=False, fail=None, comments=None, status=None,
-                 stops=None):
+                 stops=None, error=None, fails=None):
         self.verdicts, self.draft, self.fail, self.comments = list(verdicts), draft, fail, comments or []
         self.stops = list(stops or ["end_turn"] * len(self.verdicts))
-        self.status = status
+        self.status, self.error = status, error      # error: the API's error object, in the body of a refusal
+        self.fails = fails                           # how many calls fail before the API answers again (None: all)
         self.calls = []
 
     def __call__(self, method, url, token, body=None, headers=None, timeout=120):
         self.calls.append((method, url, token, body, headers))
-        if self.fail and self.fail in url:
+        if self.fail and self.fail in url and (self.fails is None or self.fails > 0):
+            if self.fails is not None:
+                self.fails -= 1
             if self.status:
-                raise garde.urllib.error.HTTPError(url, self.status, "refused", {}, None)
+                raw = json.dumps({"type": "error", "error": self.error}).encode() if self.error else b""
+                raise garde.urllib.error.HTTPError(url, self.status, "refused", {}, io.BytesIO(raw))
             raise garde.urllib.error.URLError("down")
         if url.startswith("https://api.example/repos/example/example/pulls/"):
             return {"draft": self.draft}, {}
@@ -1407,21 +1411,51 @@ class FakeApi:
         raise AssertionError(url)
 
 
+class SerialPool:
+    """A thread pool that runs its calls in order, for tests that depend on which call fails."""
+
+    def __init__(self, *a):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def submit(self, fn, *args):
+        f = concurrent.futures.Future()
+        try:
+            f.set_result(fn(*args))
+        except Exception as e:  # noqa: BLE001
+            f.set_exception(e)
+        return f
+
+
 class Judge(unittest.TestCase):
-    """ORG-6.8 (GH-90): the judge gives an opinion, never a red: every run exits 0, its verdicts, reasons and cost go to
-    the summary, a BLOCK or a missing opinion to a warning on the run."""
+    """ORG-6.8 and GH-100: on a sensitive pull request the judge gives an opinion and passes; on a judged one, an
+    objection or no verdict fails it until the owner signs the head, an outage (after one retry) or a spent credit
+    passes it with a warning. Verdicts, reasons and cost go to the summary."""
 
-    def judge(self, a, fake, env=JUDGE_ENV):
-        return self.judge_out(a, fake, env)[0]
+    def judge(self, a, fake, env=JUDGE_ENV, **kw):
+        return self.judge_out(a, fake, env, **kw)[0]
 
-    def judge_out(self, a, fake, env=JUDGE_ENV):
+    def judge_out(self, a, fake, env=JUDGE_ENV, passkeys=None, page="https://approve.example/"):
         said = []
         out = io.StringIO()
-        with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
-                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
-            code = garde.judge(a, EV, ".")
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
+                json.dump({"logins": [], "page": page, "passkeys": passkeys or []}, f)
+            with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
+                    mock.patch.object(garde, "JUDGE_RETRY_WAIT", 0), \
+                    mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
+                code = garde.judge(a, EV, ".", gd)
         return code, "\n".join(said), out.getvalue()
+
+    def msgs(self, fake):
+        return [c for c in fake.calls if c[1].endswith("/v1/messages")]
 
     def test_ordinary_not_judged(self):
         fake = FakeApi()
@@ -1429,16 +1463,21 @@ class Judge(unittest.TestCase):
         self.assertEqual(fake.calls, [])
 
     def test_draft_not_asked(self):
-        fake = FakeApi(draft=True)
-        code, said, out = self.judge_out(analysis("judged"), fake)
-        self.assertEqual(code, 0)
-        self.assertIn("draft", said)
-        self.assertEqual([c for c in fake.calls if c[1].endswith("/v1/messages")], [], "no API credit on a draft")
+        """A draft is not asked (no credit); a judged draft is red until it is ready and its judge is rerun, so that a
+        green from before it was ready never stands; a sensitive draft passes (the lock holds it)."""
+        for level, want in (("judged", 1), ("sensitive", 0)):
+            fake = FakeApi(draft=True)
+            code, said, out = self.judge_out(analysis(level), fake)
+            self.assertEqual(code, want, level)
+            self.assertIn("draft", said)
+            self.assertEqual(self.msgs(fake), [], "no API credit on a draft")
+        self.assertIn("::error title=garde juge::judged draft", out if want else self.judge_out(
+            analysis("judged"), FakeApi(draft=True))[2])
 
     def test_three_passes(self):
         fake = FakeApi()
         self.assertEqual(self.judge(analysis("judged"), fake), 0)
-        msgs = [c for c in fake.calls if c[1].endswith("/v1/messages")]
+        msgs = self.msgs(fake)
         self.assertEqual(len(msgs), 3)
         self.assertEqual(msgs[0][4], {"anthropic-version": "2026-10-21"})
         self.assertEqual(msgs[0][3]["model"], "claude-opus-5-5")
@@ -1450,32 +1489,73 @@ class Judge(unittest.TestCase):
         oidc = [c for c in fake.calls if c[1].startswith("https://token.example/")][0]
         self.assertTrue(oidc[1].endswith("&audience=https://api.anthropic.com"))
 
-    def test_a_block_is_an_opinion(self):
+    def test_a_block_on_sensitive_is_an_opinion(self):
         code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
         self.assertEqual(code, 0)
         self.assertIn("PASS / BLOCK / PASS", said)
         self.assertIn("::warning title=garde juge::the judge would block", out)
         self.assertNotIn("::error", out)
 
+    def test_a_block_on_judged_needs_the_owner(self):
+        """GH-100: one BLOCK of three fails a judged pull request; the summary gives the approval link at its head."""
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+        self.assertEqual(code, 1)
+        self.assertIn("PASS / BLOCK / PASS", said)
+        self.assertIn("the judge objects", said)
+        self.assertIn("<https://approve.example/#v=1&repo=example/example&rid=%d&pr=5&sha=%s>" % (REPO_ID, "a" * 40),
+                      said)
+        self.assertIn("then rerun this job (juge)", said)
+        self.assertRegex(out, r"::error title=garde juge::judged pull request: the judge objects; it needs the owner's "
+                              r"approval of its head commit\n")
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("BLOCK",) * 3), page="")
+        self.assertEqual(code, 1)
+        self.assertIn("approval page is not set", said)
+
+    def test_signed_head_passes_without_asking(self):
+        """GH-100: once the owner's signed line for this head is on the pull request, the judge passes without asking
+        the model again; a line for another head, or a typed one, does not count."""
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake = FakeApi(verdicts=("BLOCK",) * 3, comments=[ok])
+        code, said, out = self.judge_out(analysis("judged"), fake, passkeys=[key.entry])
+        self.assertEqual(code, 0)
+        self.assertIn("approved by the owner", said)
+        self.assertEqual(self.msgs(fake), [])
+        other = comment("Owner-approval: %s %s" % ("b" * 40, key.sign(sha="b" * 40)), app="claude")
+        forged = comment("Owner-approval: %s gA1.AAAA.BBBB.CCCC.%s" % ("a" * 40, key.id), app="claude")
+        for c in (other, comment("Owner-approval: " + "a" * 40, "OWNER"), forged):
+            with self.subTest(body=c["body"][:60]):
+                fake = FakeApi(verdicts=("BLOCK",) * 3, comments=[c])
+                self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry]), 1)
+                self.assertEqual(len(self.msgs(fake)), 1, "asked; a first BLOCK is enough")
+
+    def test_signature_does_not_skip_a_sensitive_opinion(self):
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake = FakeApi(comments=[ok])
+        self.assertEqual(self.judge(analysis("sensitive"), fake, passkeys=[key.entry]), 0)
+        self.assertEqual(len(self.msgs(fake)), 3)
+
     def test_reasons_of_any_shape_do_not_fail(self):
         answers = iter([{"verdict": "BLOCK", "reasons": 5}, {"verdict": "PASS"}, {"verdict": "PASS", "reasons": ["a"]}])
         with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
             code, said, out = self.judge_out(analysis("judged"), FakeApi())
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("- BLOCK: 5", said)
 
-    def test_juge_mode_never_fails_before_asking(self):
+    def test_juge_mode_fails_before_asking(self):
+        """GH-100: a failure before the judge is asked cannot tell what the pull request is: red, said."""
         said = []
         out = io.StringIO()
         with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))), \
                 mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
             code = garde.main(["juge", "--target", ".", "--garde", "."])
-        self.assertEqual(code, 0)
-        self.assertIn("no opinion", "\n".join(said))
-        self.assertIn("::warning title=garde juge::no opinion: URLError", out.getvalue())
+        self.assertEqual(code, 1)
+        self.assertIn("failure before asking", "\n".join(said))
+        self.assertIn("::error title=garde juge::failure before asking: URLError", out.getvalue())
         with mock.patch.object(garde, "event", mock.Mock(side_effect=SystemExit("bad event"))), \
                 mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(garde.main(["juge", "--target", ".", "--garde", "."]), 0)
+            self.assertEqual(garde.main(["juge", "--target", ".", "--garde", "."]), 1)
 
     def test_other_modes_still_fail(self):
         with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))):
@@ -1487,7 +1567,7 @@ class Judge(unittest.TestCase):
                                                                    "cache_read_input_tokens": 100}},
                         {"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 12, "output_tokens": 7,
                                                                    "cache_creation_input_tokens": 3}},
-                        {"verdict": "BLOCK", "reasons": ["x"], "usage": {"output_tokens": "9"}}])
+                        {"verdict": "PASS", "reasons": ["x"], "usage": {"output_tokens": "9"}}])
         with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
             code, said, out = self.judge_out(analysis("judged"), FakeApi())
         self.assertEqual(code, 0)
@@ -1509,7 +1589,7 @@ class Judge(unittest.TestCase):
     def test_room_to_think_and_a_schema(self):
         fake = FakeApi()
         self.judge(analysis("judged"), fake)
-        body = [c for c in fake.calls if c[1].endswith("/v1/messages")][0][3]
+        body = self.msgs(fake)[0][3]
         self.assertGreaterEqual(body["max_tokens"], 16000)
         fmt = body["output_config"]["format"]
         self.assertEqual(fmt["type"], "json_schema")
@@ -1523,22 +1603,29 @@ class Judge(unittest.TestCase):
             with mock.patch.object(garde, "api", fake):
                 v = garde.ask_judge("at", "diff", "claude-opus-5-5")
             self.assertEqual((v["verdict"], v["reasons"]), ("BLOCK", ["no verdict: " + why]), stop)
-            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 0, stop)
+            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 1, stop)
+            self.assertEqual(self.judge(analysis("sensitive"), FakeApi(stops=("end_turn", stop, "end_turn"))), 0)
 
-    def test_timeout_gives_no_opinion(self):
-        """A long answer gives no opinion, said on the run: the job still passes, the other controls decide."""
+    def test_timeout_is_an_objection(self):
+        """A long answer may be the pull request's doing (its text can make the model think until then): on a judged
+        pull request it needs the owner's signature, never asked again; on a sensitive one, a warning."""
         for err in (TimeoutError("timed out"), garde.urllib.error.URLError(garde.socket.timeout("timed out"))):
-            fake = FakeApi()
-            real = fake.__call__
+            for level, want in (("judged", 1), ("sensitive", 0)):
+                fake = FakeApi()
+                real = fake.__call__
+                asked = []
 
-            def slow(method, url, token, body=None, headers=None, timeout=120, err=err, real=real):
-                if url.endswith("/v1/messages"):
-                    self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
-                    raise err
-                return real(method, url, token, body, headers)
-            code, said, out = self.judge_out(analysis("judged"), slow)
-            self.assertEqual(code, 0, err)
-            self.assertIn("::warning title=garde juge::no opinion", out)
+                def slow(method, url, token, body=None, headers=None, timeout=120, err=err, real=real, asked=asked):
+                    if url.endswith("/v1/messages"):
+                        self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
+                        asked.append(1)
+                        raise err
+                    return real(method, url, token, body, headers)
+                code, said, out = self.judge_out(analysis(level), slow)
+                self.assertEqual(code, want, (err, level))
+                self.assertEqual(len(asked), 1, "a timeout is not asked again")
+                if want:
+                    self.assertIn("no verdict (JudgeTimeout)", said)
 
     def test_verdict_case(self):
         fake = FakeApi(verdicts=('{"verdict": "Pass", "reasons": []}',))
@@ -1550,39 +1637,151 @@ class Judge(unittest.TestCase):
         with mock.patch.object(garde, "api", fake):
             self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
 
-    def test_unreadable_answer_reads_as_a_block_opinion(self):
+    def test_unreadable_answer_is_an_objection(self):
         code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS")))
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("unreadable answer", said)
-        self.assertIn("would block", out)
 
-    def test_outage_warns_on_judged(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic")), 0)
-
-    def test_outage_on_sensitive_or_rights_warns(self):
-        for a in (analysis("sensitive"), analysis("judged", rights=True)):
-            code, said, out = self.judge_out(a, FakeApi(fail="anthropic"))
+    def test_outage_retried_once_then_warns(self):
+        """GH-100: an outage (no answer, 5xx, 429) is asked again once; if it lasts, no opinion: a warning, the job
+        passes, on judged and sensitive alike."""
+        for a in (analysis("judged"), analysis("sensitive"), analysis("judged", rights=True)):
+            fake = FakeApi(fail="anthropic")
+            code, said, out = self.judge_out(a, fake)
             self.assertEqual(code, 0)
-            self.assertIn("no opinion", said)
-            self.assertIn("::warning", out)
-
-    def test_server_error_and_rate_limit_are_outages(self):
-        for status in (500, 503, 429):
+            self.assertIn("asked again", said)
+            self.assertIn("no opinion, outage", said)
+            self.assertIn("::warning title=garde juge::no opinion", out)
+            self.assertEqual(len([c for c in fake.calls if c[1].startswith("https://token.example/")]), 2, "one retry")
+        for status in (500, 503, 529, 429):
             self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 0, status)
 
-    def test_refused_request_warns(self):
-        for status in (400, 401, 403, 404):
-            code, said, out = self.judge_out(analysis("judged"), FakeApi(fail="anthropic", status=status))
-            self.assertEqual(code, 0, status)
-            self.assertIn("no opinion, failure", said)
+    def test_outage_that_clears_gives_the_verdict(self):
+        fake = FakeApi(fail="/v1/messages", fails=1, verdicts=("BLOCK",) * 3)
+        code, said, out = self.judge_out(analysis("judged"), fake)
+        self.assertEqual(code, 1, "the retry's verdict decides")
+        self.assertIn("asked again", said)
 
-    def test_not_configured_fails(self):
+    def test_a_block_stands_whatever_fails_after_it(self):
+        """A BLOCK received is never lost to a later outage: one BLOCK then outages, or one BLOCK among answers that a
+        retry completes, needs the owner."""
+        for verdicts in (("BLOCK",), ("PASS", "BLOCK")):
+            fake = FakeApi(verdicts=verdicts + ("PASS",) * 3)
+            real, n = fake.__call__, [0]
+
+            def flaky(method, url, token, body=None, headers=None, timeout=120, real=real, n=n, k=len(verdicts)):
+                if url.endswith("/v1/messages"):
+                    n[0] += 1
+                    if n[0] > k:
+                        raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
+                return real(method, url, token, body, headers)
+            code, said, out = self.judge_out(analysis("judged"), flaky)
+            self.assertEqual(code, 1, verdicts)
+            self.assertIn("the judge objects", said)
+
+    def test_a_timeout_is_never_hidden_by_an_outage(self):
+        """A timeout beside an outage in the same try decides, whatever order the calls end in."""
+        for order in ((529, "timeout"), ("timeout", 529)):
+            fake = FakeApi(verdicts=("PASS",) * 5)
+            real, n = fake.__call__, [0]
+
+            def flaky(method, url, token, body=None, headers=None, timeout=120, real=real, n=n, order=order):
+                if url.endswith("/v1/messages"):
+                    n[0] += 1
+                    if n[0] > 1:
+                        kind = order[(n[0] - 2) % 2]
+                        if kind == "timeout":
+                            raise TimeoutError("timed out")
+                        raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
+                return real(method, url, token, body, headers)
+            with mock.patch.object(garde.concurrent.futures, "ThreadPoolExecutor", SerialPool):
+                code, said, out = self.judge_out(analysis("judged"), flaky)
+            self.assertEqual(code, 1, order)
+            self.assertIn("no verdict (JudgeTimeout)", said)
+
+    def test_retry_asks_only_the_missing_answers(self):
+        fake = FakeApi(verdicts=("PASS", "PASS", "PASS"))
+        real, n = fake.__call__, [0]
+
+        def flaky(method, url, token, body=None, headers=None, timeout=120):
+            if url.endswith("/v1/messages"):
+                n[0] += 1
+                if n[0] == 2:
+                    raise garde.urllib.error.URLError("reset")
+            return real(method, url, token, body, headers)
+        code, said, out = self.judge_out(analysis("judged"), flaky)
+        self.assertEqual(code, 0)
+        self.assertEqual(n[0], 4, "two answers kept, one asked again")
+        self.assertIn("PASS / PASS / PASS", said)
+
+    def test_retry_wait_follows_the_api(self):
+        err = lambda h: garde.urllib.error.HTTPError("u", 429, "x", h, None)  # noqa: E731
+        self.assertEqual(garde.retry_wait(err({})), garde.JUDGE_RETRY_WAIT)
+        self.assertEqual(garde.retry_wait(err({"retry-after": "45"})), 45)
+        self.assertEqual(garde.retry_wait(err({"retry-after": "900"})), garde.JUDGE_RETRY_MAX)
+        self.assertIsNone(garde.retry_wait(err({"x-should-retry": "false"})))
+        fake = FakeApi(fail="/v1/messages", status=529)
+        with mock.patch.object(garde, "retry_wait", lambda e: None):
+            code, said, out = self.judge_out(analysis("judged"), fake)
+        self.assertEqual(code, 0)
+        self.assertNotIn("asked again", said)
+
+    def test_no_retry_after_a_slow_outage(self):
+        ticks = iter([0, garde.JUDGE_RETRY_WITHIN + 1])
+        fake = FakeApi(fail="anthropic")
+        with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
+                mock.patch.object(garde, "summary", lambda *x: None):
+            with self.assertRaises(garde.NoOpinion):
+                garde.ask_three("diff", "m", clock=lambda: next(ticks), sleep=self.fail)
+        self.assertEqual(len([c for c in fake.calls if c[1].startswith("https://token.example/")]), 1)
+
+    def test_spent_credit_warns_without_retry(self):
+        """The documented answers to a spent credit or spend limit give no opinion at once, never a signature."""
+        cases = [(400, {"type": "invalid_request_error", "message": "Your credit balance is too low to access the "
+                                                               "Anthropic API. Please go to Plans & Billing."}),
+                 (400, {"type": "invalid_request_error",
+                        "message": "You have reached your specified workspace API usage limits. You will regain access "
+                                   "on 2027-01-01 at 00:00 UTC."}),
+                 (400, {"type": "invalid_request_error", "message": "You have reached your specified API usage limits."}),
+                 (429, {"type": "rate_limit_error", "message": "You have reached your API usage limits",
+                        "details": {"error_code": "enforced_spend_limit_reached"}})]
+        for status, error in cases:
+            with self.subTest(status=status, error=error["message"][:40]):
+                fake = FakeApi(fail="/v1/messages", status=status, error=error)
+                code, said, out = self.judge_out(analysis("judged"), fake)
+                self.assertEqual(code, 0)
+                self.assertIn("no opinion, credit or spend limit reached", said)
+                self.assertNotIn("asked again", said)
+                self.assertEqual(len(self.msgs(fake)), 1)
+
+    def test_refused_request_is_an_objection(self):
+        """A refused request may be the pull request's doing (a change too large, a body the API refuses), and a 400
+        that is not the spend limit's says nothing of the credit: a judged pull request needs the owner."""
+        other = {"type": "invalid_request_error", "message": "prompt is too long: You have reached your specified"}
+        for status, error in ((400, None), (400, other), (401, None), (403, None), (404, None), (413, None)):
+            with self.subTest(status=status, error=error):
+                code, said, out = self.judge_out(analysis("judged"), FakeApi(fail="anthropic", status=status,
+                                                                              error=error))
+                self.assertEqual(code, 1)
+                self.assertIn("no verdict (HTTPError)", said)
+                self.assertEqual(self.judge(analysis("sensitive"), FakeApi(fail="anthropic", status=status)), 0)
+
+    def test_not_configured_needs_the_owner(self):
+        """Missing organization variables are no outage: a judged pull request needs the owner, loudly, until they
+        are set; a sensitive one gets a warning."""
         env = {k: "" for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID")}
         env.update(GH_TOKEN="gh", GITHUB_API_URL="https://api.example")
-        for level in ("judged", "sensitive"):
-            code, said, out = self.judge_out(analysis(level), FakeApi(), env)
-            self.assertEqual(code, 0)
-            self.assertIn("::warning title=garde juge::no opinion", out)
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(), env)
+        self.assertEqual(code, 1)
+        self.assertIn("judge not configured", said)
+        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(), env)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=garde juge::no opinion", out)
+
+    def test_github_outage_on_judged_is_red(self):
+        """The owner's comments cannot be read: the judge cannot tell whether the head is signed, so it does not pass."""
+        with self.assertRaises(garde.urllib.error.URLError):
+            self.judge(analysis("judged"), FakeApi(fail="/issues/"))
 
 
 class JudgePayload(unittest.TestCase):
