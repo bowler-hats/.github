@@ -961,6 +961,33 @@ class Tools(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNone(garde.finding_secret(tempfile.gettempdir(), dict(f, **change)))
 
+    def test_shallow_clone_scans_the_pushed_commits(self):
+        """The plugin's scan before a push, in a shallow clone (the default of cloud sessions): it runs, and still finds
+        a secret in the pushed commits."""
+        for text, want in (("hello\n", []), ('api_key = "%s"\n' % fake_token(), ["G1"])):
+            with self.subTest(secret=bool(want)):
+                tmp = tempfile.mkdtemp()
+                self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+                src = new_repo(os.path.join(tmp, "src"))
+                for i in range(3):
+                    write_tree(src, {"f%d.txt" % i: "x%d\n" % i})
+                    commit(src, "c%d" % i)
+                clone = os.path.join(tmp, "clone")
+                subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + src, clone], check=True)
+                since = subprocess.run(["git", "-C", clone, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                       check=True).stdout.strip()
+                write_tree(clone, {"new.txt": text})
+                commit(clone, "new")
+                a = garde.Analysis()
+                garde.run_tools(a, clone, ROOT, TOOLS, [], since=since, secrets_only=True)
+                self.assertEqual([b[0] for b in a.blocks], want, a.blocks)
+                self.assertFalse(any("did not run" in b[1] for b in a.blocks), a.blocks)
+                # The full scan (the required guard's, or the local analysis) still refuses a shallow clone, and says
+                # what to do.
+                full = garde.Analysis()
+                garde.run_tools(full, clone, ROOT, TOOLS, [], since=since)
+                self.assertTrue(any(b[0] == "G1" and "git fetch --unshallow" in b[1] for b in full.blocks), full.blocks)
+
     def test_two_scans_at_once_keep_their_own_result(self):
         """Two sessions of one machine share the plugin's tools: scans running at the same time each read their own
         report, so a clean repository never hides the other's secret (GH-69)."""

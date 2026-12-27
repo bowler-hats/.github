@@ -2169,8 +2169,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             # Only the commits after `since` (the plugin before a push).
             wants.append("+%s:refs/heads/since" % git(target, "rev-parse", "--verify", since + "^{commit}").strip())
             revs = "refs/heads/since..refs/heads/scan"
+        # The hook's scan before a push (secrets_only) takes a shallow clone as it is, the default of cloud sessions
+        # (GH-95): without --update-shallow the fetch refuses its commits ("shallow roots are not allowed"), exits 0
+        # with no ref, and the scan fails on a missing revision. The clone's shallow list only cuts the history below
+        # the pushed commits (a cut commit is read whole, and a server refuses a push that would update a shallow
+        # root). Every other scan, the required guard's full one included, still fails on a shallow clone.
+        shallow = ["--update-shallow"] if secrets_only else []
         git(scan, "-c", "protocol.version=2", "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags",
-            "--no-write-fetch-head", target, *wants)
+            "--no-write-fetch-head", *shallow, target, *wants)
         # git reads the objects themselves, without a commit-graph, a multi-pack index or replacements (GH-81).
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
                    GIT_CONFIG_KEY_0="core.commitGraph", GIT_CONFIG_VALUE_0="false",
@@ -2188,7 +2194,10 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             # git failed under gitleaks: never a clean scan.
             r = subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr)
         if r.returncode or not os.path.exists(rep):
-            a.block("G1", "gitleaks did not run: %s" % r.stderr.strip()[:300])
+            hint = ""
+            if git(target, "rev-parse", "--is-shallow-repository").strip() == "true":
+                hint = " (a shallow clone: run `git fetch --unshallow`, then again)"
+            a.block("G1", "gitleaks did not run%s: %s" % (hint, r.stderr.strip()[:300]))
         else:
             with open(rep, encoding="utf-8") as f:
                 found = json.load(f)
