@@ -1027,18 +1027,18 @@ class Tools(unittest.TestCase):
     def test_what_follows_a_public_id_is_read_too(self):
         """GH-107: a public id passes only when nothing that could be a value follows it within reach; otherwise the
         finding stands, as before the rule."""
-        secret, other = self.secret56(), self.strkey(48, bytes(range(1, 33)))
+        value, other = self.generic56(), self.strkey(48, bytes(range(1, 33)))
         word = self.strkey_with("KEY")
         cases = {
-            "word inside": '{"key":"%s","%s"}\n' % (word, secret),
-            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, secret),
-            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, secret),
-            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, secret),
-            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, secret),
-            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, secret * 10),
-            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in secret)),
-            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, secret),
-            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, secret[:9], other, secret[9:18]),
+            "word inside": '{"key":"%s","%s"}\n' % (word, value),
+            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, value),
+            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, value),
+            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, value),
+            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, value),
+            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, value * 10),
+            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in value)),
+            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, value),
+            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, value[:9], other, value[9:18]),
         }
         for name, text in cases.items():
             with self.subTest(case=name):
@@ -1073,7 +1073,7 @@ class Tools(unittest.TestCase):
                                later={"data.json": '{"api_key":"%s"}\n' % self.CONTRACT})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
 
-    def secret56(self):
+    def generic56(self):
         # A value gitleaks reads as a generic secret, 56 characters long like a strkey, built at run time.
         rnd = random.Random(7)
         while True:
@@ -1084,8 +1084,8 @@ class Tools(unittest.TestCase):
     def test_multibyte_characters_cannot_shift_the_read_onto_a_decoy(self):
         # gitleaks counts bytes: a read in characters would land n characters to the right, on a public id that
         # gitleaks itself skips (public_key is in its allowlist), and clear the real secret (adversarial review).
-        secret = self.secret56()
-        real = 'key="%s"' % secret
+        value = self.generic56()
+        real = 'key="%s"' % value
         for ch, first in (("é", False), ("é", True), ("😀", False)):
             with self.subTest(ch=ch, first_line=first):
                 per = len(ch.encode()) - 1
@@ -1114,7 +1114,7 @@ class Tools(unittest.TestCase):
         write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.CONTRACT})
         commit(repo, "main")
         run("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side")
-        write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.secret56()})
+        write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.generic56()})
         run("add", "-A")
         run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit", "-m", "merge")
         self.assertEqual(len(run("rev-list", "--parents", "-n", "1", "HEAD").stdout.split()), 3, "a merge commit")
@@ -1137,7 +1137,7 @@ class Tools(unittest.TestCase):
         # The value is read back in the analysis's own bare repository, as gitleaks read it: a replacement object or a
         # graft written in the target's .git (a session controls its clone before a push) is never followed
         # (adversarial review).
-        secret = self.secret56()
+        value = self.generic56()
         for how in ("replace",):
             with self.subTest(how=how):
                 tmp = tempfile.mkdtemp()
@@ -1145,9 +1145,9 @@ class Tools(unittest.TestCase):
                 repo = new_repo(tmp)
                 g = lambda *args: subprocess.run(["git", "-C", repo] + list(args), capture_output=True,  # noqa: E731
                                                  text=True, check=True).stdout.strip()
-                write_tree(repo, {"cfg.txt": 'key="%s"\n' % secret, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
+                write_tree(repo, {"cfg.txt": 'key="%s"\n' % value, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
                 root = commit(repo, "one")
-                write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % secret})
+                write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % value})
                 head = commit(repo, "two")
                 if how == "replace":
                     decoy = subprocess.run(
