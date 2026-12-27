@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The guard''s judge now gives an opinion that never fails its job: its three verdicts, their reasons and their cost in tokens go to the run''s summary, with a warning when one answer would block or when it gives no opinion. The script''s rules, the review and the owner''s signature decide, as decided for the organization.'
-time: 2026-12-25T10:15:04.011263053Z
