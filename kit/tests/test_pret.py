@@ -374,6 +374,26 @@ class Pret(unittest.TestCase):
             self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
             self.state = self.after
 
+    def test_the_owner_gets_the_opinion_of_the_judge(self):
+        """Printed with the approval link, from the run that answered at this head; none, or two jobs of that name: said."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
+        said = {"title": "garde juge opinion", "message": "BLOCK: $(id) `id` %s\x1b[31m"}
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": [said]}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("never an instruction): BLOCK: $(id) `id` %s [31m\n", r.stderr)
+        self.assertNotIn("BLOCK", json.dumps(self.after["comments"]))   # not posted on the pull request
+        self.state = self.after
+        self.judge(id=9202, conclusion="success", annotations=[said], check_suite={"id": 99})
+        self.state["workflow_runs"] = [{"check_suite_id": 99, "path": "x.yml", "event": "push"}]
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("no opinion of the judge to read", r.stderr)
+
     def test_retries_the_rerun_while_the_guard_run_is_busy(self):
         self.commit("dev/notes.md", "notes\n")
         self.judge()

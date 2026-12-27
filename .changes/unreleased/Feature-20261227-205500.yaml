@@ -1,0 +1,3 @@
+kind: Feature
+body: The judge's verdict and reasons now also go to an annotation of its job, and tools/pret.sh prints them with the approval link when a pull request waits for the owner's signature. On a sensitive pull request that opinion serves the owner alone, and it stayed in the run's summary, unseen before signing.
+time: 2026-12-27T20:55:00Z

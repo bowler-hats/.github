@@ -1808,6 +1808,17 @@ class Judge(unittest.TestCase):
                 self.assertEqual(self.judge(analysis(level), fake), 0, level)
             self.assertEqual([m[3]["model"] for m in self.msgs(fake)], [model] * n, level)
 
+    def test_the_opinion_is_one_annotation(self):
+        """The model read the pull request: its words stay the message of one annotation, whatever they hold."""
+        text = json.dumps({"verdict": "BLOCK", "reasons": ["a\n::error title=garde juge::x\r\u2028y\u202e 5%0A", "z" * 3000]})
+        for level in ("sensitive", "judged"):
+            out = self.judge_out(analysis(level), FakeApi(verdicts=(text,)))[2]
+            found = [li for li in out.splitlines() if li.startswith("::notice title=garde juge opinion::")]
+            self.assertEqual(len(found), 1, out)
+            self.assertIn("::BLOCK: a ::error title=garde juge::x y 5%250A; zzz", found[0])
+            self.assertTrue(found[0].endswith("[cut]"))
+            self.assertFalse([li for li in out.splitlines() if li.startswith("::error title=garde juge::x")], out)
+
     def test_a_block_on_sensitive_is_an_opinion(self):
         code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("BLOCK",)))
         self.assertEqual(code, 0)

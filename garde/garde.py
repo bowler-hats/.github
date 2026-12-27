@@ -3059,6 +3059,13 @@ def asked_before(ev):
     return None
 
 
+def one_line(text, limit=1500):
+    """A model's words as the message of a workflow command: one line of printable characters, so that they cannot start
+    another command."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return (text if len(text) <= limit else text[:limit] + " [cut]").replace("%", "%25")
+
+
 def judge(a, ev, target, garde_dir=None):
     """The judge (ORG-6.8, GH-100), one answer (JUDGE_BY_LEVEL, GH-97). On a sensitive pull request, an opinion of the
     strongest model only: the owner signs it anyway (verrou). On a judged one, an answer of a cheaper model: a PASS and
@@ -3121,13 +3128,14 @@ def judge(a, ev, target, garde_dir=None):
             return needs_signature(a, garde_dir, ev, "the judge gave no verdict (%s)" % type(e).__name__)
         print("::warning title=garde juge::no opinion on this %s change" % a.level)
         return 0
-    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
-             usage_line(verdicts)]
+    lines, said = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
+                   usage_line(verdicts)], []
     for v in verdicts:
         reasons = v.get("reasons")
         reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
-        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
-    summary("\n".join(lines))
+        said += ["%s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
+    summary("\n".join(lines + ["- " + s for s in said]))
+    print("::notice title=garde juge opinion::" + one_line(" / ".join(said)))   # tools/pret.sh hands it to the owner
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")
