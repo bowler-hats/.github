@@ -901,7 +901,7 @@ class Tools(unittest.TestCase):
         run("checkout", "-q", "-")
         write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.CONTRACT})
         commit(repo, "main")
-        run("merge", "-q", "side")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side")
         write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.secret56()})
         run("add", "-A")
         run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit", "-m", "merge")
