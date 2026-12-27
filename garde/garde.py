@@ -5,10 +5,11 @@ Modes (first argument):
   garde   tools (gitleaks on the whole history, actionlint, zizmor without ignores), weakenings, dependencies (G10,
           network), core of the guard;
           prints the level of the pull request (ordinary, judged, sensitive); exit 1 when something blocks.
-  juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
-          federation), their cost in the summary. Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1
-          on an objection or no verdict until the owner signs the head; an outage or a spent credit gives no opinion,
-          a warning, exit 0. Not asked on a draft (red when judged).
+  juge    judged and sensitive pull requests, once ready: one review by the Claude API (claude-opus-5-6 on a sensitive
+          change, claude-sonnet-5-6 on a judged one; workload identity federation), their cost in the summary.
+          Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1 on an objection or no verdict until the
+          owner signs the head; an outage or a spent credit gives no opinion, a warning, exit 0. Not asked on a draft
+          (red when judged).
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
@@ -2828,15 +2829,17 @@ def anthropic_token():
 JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict", "reasons"],
                 "properties": {"verdict": {"type": "string", "enum": ["PASS", "BLOCK"]},
                                "reasons": {"type": "array", "items": {"type": "string"}}}}
-# The judge's models think before they answer (adaptive thinking, always on for claude-opus-5-5) and that thinking
+# The judge's models think before they answer (adaptive thinking, always on for both) and that thinking
 # counts against max_tokens: 1024 left two answers of three without text on a 60 KB change. Room for the thinking, the
 # answer held to JUDGE_SCHEMA, its effort set, and the stop reason read before the answer. Not streamed: an answer
 # arrives whole, so a call may last minutes; one that runs out of time fails as a refusal does, never as an outage that
-# a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
-# (the first, then two together), three minutes each, plus the reads before them (pull request, identity token, its
-# exchange: two minutes each at most), make twelve minutes, within the job's 15 (ubuntu-slim's own limit) with the
-# tools' install; a retry after an outage (GH-100) starts only when the first try ended within two minutes. A job
-# stopped at its limit turns red, without the annotation that asks for the owner: rerun it.
+# a judged change would let pass (the pull request's text could make the judge think until then). One call (two in a row
+# when JUDGE_BY_LEVEL asks for more than one answer: the first, then the others together), three minutes each, plus the
+# reads before them (pull request, identity token, its exchange: two minutes each at most), make twelve minutes at
+# most, within the job's 15
+# (ubuntu-slim's own limit) with the tools' install; a retry after an outage (GH-100) starts only when the first try
+# ended within two minutes. A job stopped at its limit turns red, without the annotation that asks for the owner: rerun
+# it.
 JUDGE_MAX_TOKENS = 32000
 JUDGE_EFFORT = "medium"
 JUDGE_TIMEOUT = 180
@@ -2846,11 +2849,13 @@ class JudgeTimeout(RuntimeError):
     pass
 
 
-def ask_judge(token, payload, model):
+def ask_judge(token, payload, model, cache=True):
+    text = {"type": "text", "text": payload}
+    if cache:   # a cache write costs more than the input it stores: only worth it when other answers read it
+        text["cache_control"] = {"type": "ephemeral"}
     body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": JUDGE_SYSTEM,
             "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": payload, "cache_control": {"type": "ephemeral"}}]}]}
+            "messages": [{"role": "user", "content": [text]}]}
     try:
         out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
                   {"anthropic-version": "2026-10-21"}, JUDGE_TIMEOUT)[0]
@@ -2866,13 +2871,17 @@ def ask_judge(token, payload, model):
         if isinstance(e.reason, (TimeoutError, socket.timeout)):
             raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
         raise
+    # The answer is read only at end_turn, from its last text block (an earlier one may hold unfinished JSON): any
+    # other stop (cut, refused, off its schema, the context window, one the API adds later) is no verdict.
     stop = out.get("stop_reason")
-    if stop in ("max_tokens", "refusal"):
+    if stop != "end_turn":
         detail = out.get("stop_details") or {}
-        why = "answer cut at max_tokens" if stop == "max_tokens" else "refused (%s)" % (
-            detail.get("category") or "no category")
+        why = {"max_tokens": "answer cut at max_tokens", "schema_enforcement_failed": "answer off its schema",
+               "refusal": "refused (%s)" % (detail.get("category") or "no category")}.get(stop) or \
+            "stopped (%s)" % (stop or "no stop reason")
         return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why], "usage": out.get("usage") or {}}
-    text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
+    texts = [c.get("text", "") for c in out.get("content", []) if c.get("type") == "text"]
+    text = texts[-1] if texts else ""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         verdict = json.loads(m.group(0)) if m else {}
@@ -2881,7 +2890,7 @@ def ask_judge(token, payload, model):
     if isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str):
         verdict["verdict"] = verdict["verdict"].upper()   # structured outputs do not hold an enum's case
     if not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "BLOCK"):
-        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])],
+        return {"verdict": "BLOCK", "reasons": ["unreadable answer: %s" % text[:200]],
                 "usage": out.get("usage") or {}}
     verdict["usage"] = out.get("usage") or {}
     return verdict
@@ -2940,10 +2949,25 @@ def retry_wait(e):
     return min(max(JUDGE_RETRY_WAIT, after), JUDGE_RETRY_MAX)
 
 
-def ask_three(payload, model, clock=None, sleep=None):
-    """The answers, up to three, every one received kept across a retry: a BLOCK received stands whatever fails after
-    it, and three PASS are needed to pass. NoOpinion when no BLOCK came and an outage outlasted one retry, or the
-    credit is spent. A timeout, a refused request or any other failure is raised as it is (an objection)."""
+# The judge's model and number of answers by level (GH-97): its credit is 30 $ a month for every repository of the
+# organization. One answer each: the strongest model on a sensitive change, an opinion for the owner who signs it
+# anyway (GARDE_JUDGE_MODEL replaces it there), a cheaper one on a judged change, whose PASS lets it through. Three
+# answers caught none of twelve faults planted among real pull requests that one missed, either model (GH-97); a
+# number above one is still served (the first answer, then the others together, with a shared prompt cache). Estimated
+# from 15 days of the organization's pull requests, projected to about 20 repositories (about 220 judged and 30
+# sensitive runs a month, 13,000 tokens each, at the prices of December 2026: 4 and 20 $ per million tokens in and out
+# for claude-opus-5-6, 2 and 10 $ for claude-sonnet-5-6): 9 to 17 $ a month, against 48 to 92 $ for three answers of
+# claude-opus-5-6 on every run; sensitive changes include the largest ones (over JUDGE_LIMIT), so the upper end is
+# likelier. The "cost:" line of each run tells whether it holds; once the credit is spent, judged changes pass on a
+# warning (credit_spent).
+JUDGE_BY_LEVEL = {"sensitive": ("claude-opus-5-6", 1), "judged": ("claude-sonnet-5-6", 1)}
+
+
+def ask_answers(payload, model, clock=None, sleep=None, answers=1):
+    """The answers, up to `answers` (JUDGE_BY_LEVEL: one on every level), every one received kept across a
+    retry: a BLOCK received stands whatever fails after it, and as many PASS as answers are needed to pass. NoOpinion
+    when no BLOCK came and an outage outlasted one retry, or the credit is spent. A timeout, a refused request or any
+    other failure is raised as it is (an objection)."""
     clock, sleep = clock or __import__("time").monotonic, sleep or __import__("time").sleep
     began, got = clock(), []
     for attempt in (1, 2):
@@ -2951,10 +2975,10 @@ def ask_three(payload, model, clock=None, sleep=None):
         try:
             token = anthropic_token()
             if not got:
-                got.append(ask_judge(token, payload, model))
-            if got[0]["verdict"] != "BLOCK":
-                with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(3 - len(got))]
+                got.append(ask_judge(token, payload, model, cache=answers > 1))
+            if got[0]["verdict"] != "BLOCK" and len(got) < answers:
+                with concurrent.futures.ThreadPoolExecutor(answers - len(got)) as pool:
+                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(answers - len(got))]
                 for f in futures:
                     try:
                         got.append(f.result())
@@ -2976,7 +3000,8 @@ def ask_three(payload, model, clock=None, sleep=None):
             raise error
         wait = retry_wait(error)
         if attempt == 2 or wait is None or clock() - began > JUDGE_RETRY_WITHIN:
-            raise NoOpinion("outage (%s), %d answer(s) of 3, none a BLOCK" % (str(error)[:200], len(got))) from error
+            raise NoOpinion("outage (%s), %d answer(s) of %d, none a BLOCK" % (str(error)[:200], len(got), answers)) \
+                from error
         summary("juge: outage (%s), asked again in %d s" % (str(error)[:200], wait))
         sleep(wait)
     raise AssertionError("unreachable")
@@ -3035,12 +3060,13 @@ def asked_before(ev):
 
 
 def judge(a, ev, target, garde_dir=None):
-    """The judge (ORG-6.8, GH-100). On a sensitive pull request, an opinion only: the owner signs it anyway (verrou).
-    On a judged one, three answers of the model: all PASS and the job passes; a BLOCK, an answer cut, refused or
-    unreadable, a timeout or a refused request turns it red until the owner signs its head, as for a sensitive one
-    (the signature, once found, is read before the model is asked again). An outage that outlasts one retry, or a
-    spent credit, gives no opinion: the job passes with a warning, said in the summary. A judged draft is not asked
-    and is red: a green from before the pull request was ready must not stand once it is."""
+    """The judge (ORG-6.8, GH-100), one answer (JUDGE_BY_LEVEL, GH-97). On a sensitive pull request, an opinion of the
+    strongest model only: the owner signs it anyway (verrou). On a judged one, an answer of a cheaper model: a PASS and
+    the job passes; a BLOCK, an answer cut, refused or unreadable, a timeout or a refused request turns it red until the
+    owner signs its head, as for a sensitive one (the signature, once found, is read before the model is asked again).
+    An outage that outlasts one retry, or a spent credit, gives no opinion: the job passes with a warning, said in the
+    summary. A judged draft is not asked and is red: a green from before the pull request was ready must not stand once
+    it is."""
     gh = os.environ.get("GH_TOKEN", "")
     garde_dir = garde_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if a.level == "ordinary":
@@ -3080,9 +3106,11 @@ def judge(a, ev, target, garde_dir=None):
             summary("juge: not asked again (%s)" % why)
             return needs_signature(a, garde_dir, ev, "the judge is asked once per head (%s)" % why)
     payload = judge_payload(a, target, ev["base"], ev["head"])
-    model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
+    model, answers = JUDGE_BY_LEVEL[a.level]
+    if not judged:
+        model = os.environ.get("GARDE_JUDGE_MODEL") or model
     try:
-        verdicts = ask_three(payload, model)
+        verdicts = ask_answers(payload, model, answers=answers)
     except NoOpinion as e:
         summary("juge: no opinion, %s" % e)
         print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
