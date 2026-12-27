@@ -1,3 +1,0 @@
-kind: Feature
-body: The guard's check-chain rule (G6) now allows a condition whose parts joined by && are each allowed alone, or that excludes only the schedule event, since such a condition cannot skip a pull request's check. A top-level ||, a variable or any other event stays blocked.
-time: 2026-12-25T10:10:50.078621101Z

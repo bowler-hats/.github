@@ -1,3 +1,0 @@
-kind: Fix
-body: The plugin's secret scan before a push works in a shallow clone, the default of cloud sessions, where it refused every push with "gitleaks did not run". It now reads the pushed commits down to the clone's shallow boundary; any other scan still refuses a shallow clone and says to run git fetch --unshallow.
-time: 2026-12-27T00:40:00.000000000Z
