@@ -104,6 +104,55 @@ class VersionCheck(unittest.TestCase):
         r = self.check()
         self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
 
+    def test_no_common_history_with_the_base(self):
+        """GH-96: git refuses to compare, which used to read as nothing changed."""
+        git(self.d, "checkout", "-q", "--orphan", "work2")
+        commit(self.d, "unrelated", {"app.txt": "other\n"})
+        self.assertFails(self.check(), "shares no history")
+        self.assertFails(self.check("--squashed"), "shares no history")
+
+    def test_a_failed_comparison_is_not_an_empty_one(self):
+        """GH-96: any other error of git diff fails too."""
+        self.feature()
+        tree = git(self.d, "rev-parse", "HEAD^{tree}")
+        os.remove(os.path.join(self.d, ".git", "objects", tree[:2], tree[2:]))
+        self.assertFails(self.check(), "cannot compare")
+
+    def test_a_file_of_the_base_git_cannot_read_is_not_an_absent_one(self):
+        """GH-96: an unreadable CHANGELOG.md read as no version (any number is above), an unreadable tools/pret.conf as
+        the starter kit's, wider."""
+        git(self.d, "checkout", "-q", "main")
+        write(self.d, {"CHANGELOG.md": "# Changelog\n\n## v1.0.0 (2026-12-01)\nOne.\n",
+                       "tools/pret.conf": "NOT_DELIVERED='^dev/'\n"})
+        commit(self.d, "base")
+        self.base = git(self.d, "rev-parse", "HEAD")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## v0.5.0 (2026-12-02)\nLower.\n",
+                                 ".changes/v0.5.0.md": "Lower.\n", "app.txt": "x\n",
+                                 "tools/pret.conf": "NOT_DELIVERED='^doc/'\n"})
+        self.assertFails(self.check("--squashed"), "is not above v1.0.0")
+        for path in ("CHANGELOG.md", "tools/pret.conf"):
+            blob = git(self.d, "rev-parse", self.base + ":" + path)
+            loose = os.path.join(self.d, ".git", "objects", blob[:2], blob[2:])
+            os.rename(loose, loose + ".away")
+            self.assertFails(self.check("--squashed"), "cannot read " + path)
+            os.rename(loose + ".away", loose)
+
+    def test_unreadable_fragments_are_not_absent_ones(self):
+        """GH-96: a folder of fragments git cannot list, the same as in the base so that git diff never opens it."""
+        git(self.d, "checkout", "-q", "main")
+        commit(self.d, "base", {"CHANGELOG.md": "# Changelog\n\n## v1.0.0 (2026-12-01)\nOne.\n",
+                                "tools/pret.conf": "NOT_DELIVERED='^dev/'\n",
+                                ".changes/unreleased/.gitkeep": "", ".changes/unreleased/Fix-1.yaml": "kind: Fix\n"})
+        self.base = git(self.d, "rev-parse", "HEAD")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## v1.0.1 (2026-12-02)\nTwo.\n",
+                                 ".changes/v1.0.1.md": "Two.\n", "app.txt": "x\n"})
+        self.assertFails(self.check("--squashed"), "fragments left")
+        tree = git(self.d, "rev-parse", "HEAD:.changes/unreleased")
+        os.remove(os.path.join(self.d, ".git", "objects", tree[:2], tree[2:]))
+        self.assertFails(self.check("--squashed"), "cannot read .changes/unreleased")
+
     def test_version_without_delivered_change(self):
         commit(self.d, "notes", {"CHANGELOG.md": "# Changelog\n\n## v9.0.0 (2026-12-09)\nTyped.\n"})
         self.assertFails(self.check(), "but no delivered path does")
