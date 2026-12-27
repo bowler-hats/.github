@@ -1,0 +1,10 @@
+why: 'GH-83. A hosted label is read exactly as GitHub lists it: `Ubuntu-Slim`, in another case, is not on the list and counts as a self-hosted runner (stricter, never looser).'
+patch:
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  extra:\n    runs-on: Ubuntu-Slim\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo\n  check:\n"
+expect:
+  level: sensitive
+  blocks: []

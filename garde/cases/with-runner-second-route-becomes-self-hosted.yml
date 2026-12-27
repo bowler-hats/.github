@@ -1,0 +1,13 @@
+why: 'GH-32. Public: the called file has two jobs on two inputs; one already gets a self-hosted label, the change sends the second job to it too (a direct runs-on would be a new capability of job b)'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      ra:\n        type: string\n        default: ''\n      rb:\n        type: string\n        default: ''\npermissions:\
+    \ {}\njobs:\n  a:\n    runs-on: ${{ fromJSON(inputs.ra) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo a\n  b:\n    runs-on: ${{ fromJSON(inputs.rb)\
+    \ }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo b\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      ra: '[\"\
+    self-hosted\"]'\n      rb: '\"ubuntu-24.04\"'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      ra: '[\"\
+    self-hosted\"]'\n      rb: '[\"self-hosted\"]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

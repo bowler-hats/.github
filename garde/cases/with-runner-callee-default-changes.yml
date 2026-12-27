@@ -1,0 +1,12 @@
+why: 'GH-32. Only the default of the runner input changes, to a self-hosted label: every call that relies on it gets that runner.'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on:\
+    \ ${{ fromJSON(inputs.runner) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n  check:\n    runs-on:\
+    \ ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '[\"self-hosted\"]'\npermissions: {}\njobs:\n  work:\n    runs-on:\
+    \ ${{ fromJSON(inputs.runner) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo work\n"
+expect:
+  level: sensitive
+  blocks: []

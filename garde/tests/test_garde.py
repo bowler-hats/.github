@@ -199,6 +199,74 @@ class AttackCases(unittest.TestCase):
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
 
 
+class SharedPins(unittest.TestCase):
+    """GH-32: with the guard's whole history, a shared workflow is read at the commit it is pinned to (git objects,
+    checked by their hash): a bump on main stays ordinary, and a commit whose file routes another input is read as it
+    is. A pin the guard's objects do not hold (a fork's commit) is never read from its copy: the call is opaque."""
+
+    WF = ("on:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\n"
+          "      where:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n"
+          "    runs-on: ${{ fromJSON(inputs.%s) }}\n    timeout-minutes: 5\n    permissions: {}\n    steps:\n"
+          "      - run: echo\n")
+    CI = ("name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n"
+          "    uses: bowler-hats/.github/.github/workflows/version.yml@%s\n    permissions:\n      contents: read\n"
+          "    with:\n      runner: '\"ubuntu-24.04\"'\n      where: docker\n  check:\n    runs-on: ubuntu-24.04\n"
+          "    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n")
+
+    def level(self, tmp, base_pin, head_pin, gd):
+        repo = new_repo(tmp)
+        write_tree(repo, {".github/workflows/ci.yml": self.CI % base_pin})
+        base = commit(repo, "base")
+        write_tree(repo, {".github/workflows/ci.yml": self.CI % head_pin})
+        head = commit(repo, "head")
+        return garde.analyse(repo, base, head, "example/example", REPO_ID, gd, TODAY, None).level
+
+    def test_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            run(gd, "git", "init", "-q", "-b", "main")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner"})
+            one = commit(gd, "one")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner" + "# two\n"})
+            two = commit(gd, "two")
+            run(gd, "git", "checkout", "-q", "-b", "fork", one)
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "where"})   # routes the input given as docker
+            fork = commit(gd, "fork")
+            run(gd, "git", "checkout", "-q", "main")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner"})
+            unknown = "0123456789abcdef0123456789abcdef01234567"   # not in the guard's objects: read from its copy
+            for name, head_pin, want in (("bump on main", two, "ordinary"), ("fork commit", fork, "sensitive"),
+                                         ("pin not held", unknown, "sensitive")):
+                with self.subTest(name), tempfile.TemporaryDirectory() as t2:
+                    self.assertEqual(self.level(t2, one, head_pin, gd), want)
+
+    def test_full_checkout_accepted(self):
+        """garde.yml may check the guard out with its whole history (fetch-depth: 0), the shallow form still passes."""
+        with open(os.path.join(ROOT, ".github", "workflows", "garde.yml"), encoding="utf-8") as f:
+            text = f.read()
+        full = text.replace("          path: .garde\n", "          path: .garde\n          fetch-depth: 0\n")
+        self.assertEqual(full.count("path: .garde\n          fetch-depth: 0\n"), 3)
+        with open(os.path.join(ROOT, "garde", "garde.py"), encoding="utf-8") as f:
+            script = f.read()
+
+        class Head:
+            def __init__(self, wf):
+                self.files = {".github/workflows/garde.yml": wf, "garde/garde.py": script}
+
+            def read(self, path):
+                return self.files.get(path)
+        for t in (text, full, full.replace("fetch-depth: 0", "fetch-depth: 2", 1)):
+            a = garde.Analysis()
+            garde.noyau(a, Head(t))
+            self.assertEqual([b for b in a.blocks if "checkout" in b[1]] == [], "fetch-depth: 2" not in t, a.blocks)
+        # GH-83: the guard's own jobs run on a listed GitHub-hosted ubuntu label, not a look-alike
+        label = re.search(r"runs-on: (\S+)", text).group(1)
+        for other, ok in (("ubuntu-custom", False), ("ubuntu-slim", True), ("ubuntu-24.04", True)):
+            a = garde.Analysis()
+            garde.noyau(a, Head(text.replace("runs-on: " + label, "runs-on: " + other, 1)))
+            self.assertEqual([b for b in a.blocks if "runs-on" in b[1]] == [], ok, (other, a.blocks))
+
+
 class Timeouts(unittest.TestCase):
     """G13 is called by main, apart from analyse(): the command the plugin's hook runs before a push must block too."""
 

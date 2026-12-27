@@ -1,0 +1,13 @@
+why: 'GH-32, a limit: same called workflow, a change of what the call gives is sensitive in a public repository.'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      versions:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ matrix.os\
+    \ }}\n    strategy:\n      matrix:\n        os: [ubuntu-24.04, windows-2025]\n        node: ${{ fromJSON(inputs.versions) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n\
+    \      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      versions:\
+    \ '[20]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      versions:\
+    \ '[20, 22]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

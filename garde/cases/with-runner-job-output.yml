@@ -1,0 +1,44 @@
+why: 'GH-32. The input reaches runs-on through another job''s output: a flow the guard does not follow, so every input counts.'
+base:
+  .github/workflows/reusable.yml: |
+    name: reusable
+    on:
+      workflow_call:
+        inputs:
+          where:
+            type: string
+            default: ''
+    permissions: {}
+    jobs:
+      pick:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        permissions: {}
+        outputs:
+          r: ${{ steps.p.outputs.r }}
+        steps:
+          - id: p
+            run: echo "r=$WHERE" >> "$GITHUB_OUTPUT"
+            env:
+              WHERE: ${{ inputs.where }}
+      work:
+        runs-on: ${{ needs.pick.outputs.r }}
+        needs: pick
+        timeout-minutes: 10
+        permissions:
+          contents: read
+        steps:
+          - run: echo work
+base_patch:
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      where: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - "      where: '\"ubuntu-24.04\"'\n  check:\n"
+    - "      where: docker\n  check:\n"
+expect:
+  level: sensitive
+  blocks: []

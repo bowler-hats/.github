@@ -1,0 +1,13 @@
+why: 'GH-32. with: written through a YAML anchor is read as YAML reads it.'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ inputs.runner\
+    \ }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner:\
+    \ ubuntu-24.04\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions: {}\n    env: &w\n      runner: docker\n   \
+    \ steps:\n      - run: echo\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with: *w\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n\
+    \    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

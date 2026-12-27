@@ -1,0 +1,13 @@
+why: GH-32. Spaces inside a JSON runner value do not count as a change.
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner)\
+    \ }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner:\
+    \ '[\"self-hosted\", \"docker\"]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner:\
+    \ '[\"self-hosted\",\"docker\"]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: ordinary
+  blocks: []
+private: true

@@ -1,0 +1,10 @@
+why: 'GH-83. A self-hosted runner labelled like a hosted one (`ubuntu-custom`) is not on GitHub''s list of hosted labels: a new capability in a public repository.'
+patch:
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  extra:\n    runs-on: ubuntu-custom\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo\n  check:\n"
+expect:
+  level: sensitive
+  blocks: []

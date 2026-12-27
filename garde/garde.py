@@ -108,8 +108,16 @@ EXCEPTION_DAYS_MAX = 30
 # Lockfiles of formats G10 does not read: adding one is judged.
 OTHER_LOCKFILES = ("yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "poetry.lock", "uv.lock", "Pipfile.lock",
                    "Gemfile.lock", "go.sum", "composer.lock", "deno.lock")
-# GitHub-hosted runner labels; any other runs-on (custom label, group) routes the job to a self-hosted runner.
-HOSTED_LABEL = re.compile(r"^(ubuntu|windows|macos)-[\w.-]+$")
+# GitHub-hosted runner labels, exactly as GitHub's reference lists them for standard runners (GH-83: a pattern such as
+# `ubuntu-*` let a self-hosted runner labelled `ubuntu-custom` pass for a hosted one). Any other runs-on (a custom label,
+# a group, a larger runner, whose name the organization chooses) counts as a self-hosted runner. A label GitHub adds
+# later counts as self-hosted until it is listed here: a stricter level, never a looser one.
+HOSTED_LABELS = frozenset({
+    "ubuntu-latest", "ubuntu-slim", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04",
+    "ubuntu-22.04-arm", "ubuntu-24.04-arm", "ubuntu-26.04-arm",
+    "windows-latest", "windows-2022", "windows-2025", "windows-2025-vs2026", "windows-11-arm", "windows-11-vs2026-arm",
+    "macos-latest", "macos-15", "macos-15-intel", "macos-26", "macos-26-intel", "xcode-27",
+})
 
 
 # ---------------------------------------------------------------- git objects of the target, read as data
@@ -264,7 +272,7 @@ def secret_refs(*parts):
 def hosted(runs_on):
     """runs-on names only GitHub-hosted labels."""
     labels = runs_on if isinstance(runs_on, list) else [runs_on]
-    return bool(labels) and all(isinstance(x, str) and HOSTED_LABEL.match(x) for x in labels)
+    return bool(labels) and all(isinstance(x, str) and x in HOSTED_LABELS for x in labels)
 
 
 def job_caps(wf, job):
@@ -289,6 +297,99 @@ def job_caps(wf, job):
 
 
 RUNNER_CAPS = {"computed runs-on", "self-hosted runs-on"}
+
+# GH-32: a runner passed to a reusable workflow through `with:`. The only flow read is the plain one, a runs-on that is
+# exactly one input (`${{ inputs.x }}` or `${{ fromJSON(inputs.x) }}`), whose value, given or the input's default, is
+# read as a runs-on. Any other computed runs-on in the called file, a workflow it calls in turn, a called file that
+# cannot be read, or read from another commit than the pinned one: the call counts as a computed runs-on.
+OPAQUE = "opaque"
+PLAIN_RUNNER = re.compile(r"^\$\{\{\s*(?:fromjson\(\s*inputs\.([a-z_][\w-]*)\s*\)|inputs\.([a-z_][\w-]*))\s*\}\}$", re.I)
+
+
+def runner_routes(called):
+    """{input (lower case): default} of the inputs a reusable workflow uses as a plain runs-on, or OPAQUE."""
+    if not isinstance(called, dict):
+        return OPAQUE
+    on = triggers(called).get("workflow_call")
+    declared = on.get("inputs") if isinstance(on, dict) and isinstance(on.get("inputs"), dict) else {}
+    defaults = {str(k).lower(): (v.get("default") if isinstance(v, dict) else None) for k, v in declared.items()}
+    routes = {}
+    for cjob in jobs_of(called).values():
+        if not isinstance(cjob, dict):
+            continue
+        if "uses" in cjob:
+            return OPAQUE   # a workflow called in turn: not followed
+        runs_on = cjob.get("runs-on")
+        if "${{" not in norm(runs_on):
+            if "runs-on" in cjob and not hosted(runs_on):
+                routes["@literal"] = (["self-hosted"], False)   # the call itself sends the caller's run there
+            continue
+        m = PLAIN_RUNNER.match(runs_on.strip()) if isinstance(runs_on, str) else None
+        if not m:
+            return OPAQUE
+        name = (m.group(1) or m.group(2)).lower()
+        if name in routes and routes[name][1] != bool(m.group(1)):
+            return OPAQUE   # one input read both as JSON and as a label
+        routes[name] = (defaults.get(name), bool(m.group(1)))
+    return routes
+
+
+def runner_value_caps(value, decoded=True):
+    """Capability of a runner given as an input value: none given, an expression, or labels (a JSON string or list,
+    as fromJSON reads it, or a bare label) that are not all GitHub-hosted."""
+    if value is None:
+        return {"computed runs-on"}
+    text = norm(value)
+    if "${{" in text:
+        return {"computed runs-on"}
+    labels = value
+    if isinstance(value, str) and decoded:
+        try:
+            labels = json.loads(value)
+        except ValueError:
+            labels = value.strip()
+    elif isinstance(value, str):
+        labels = value   # `${{ inputs.x }}`: the whole text is one label
+    return set() if hosted(labels) else {"self-hosted runs-on"}
+
+
+def runner_value(value):
+    """A runner value compared as fromJSON reads it (spaces in a JSON string do not count)."""
+    if isinstance(value, str):
+        try:
+            return json.dumps(json.loads(value), sort_keys=True)
+        except ValueError:
+            return value.strip()
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def opaque(reached):
+    return isinstance(reached, tuple) and len(reached) == 3 and reached[0] == "opaque"
+
+
+def call_runner(job, tree, garde_dir):
+    """GH-32: the runner a job passes through `with:` to the reusable workflow it calls, read as a runs-on. Returns
+    (caps, what reaches the runs-on, compared between the two sides)."""
+    if not isinstance(job, dict) or not isinstance(job.get("uses"), str):
+        return set(), None
+    found = called_file(job["uses"].strip(), tree, garde_dir) if garde_dir else None
+    exact = found is not None and found[0] is not None and found[2]
+    routes = runner_routes(load_yaml(found[0])) if exact else OPAQUE
+    given = job.get("with") if isinstance(job.get("with"), dict) else {}
+    if routes == OPAQUE:
+        return {("*", "computed runs-on")}, ("opaque", job["uses"].strip(), runner_value(given))
+    lower = {}
+    for key, value in given.items():
+        if str(key).lower() in lower:
+            return {("*", "computed runs-on")}, ("opaque", job["uses"].strip(), runner_value(given))  # keys differing in case
+        lower[str(key).lower()] = value
+    caps, reached = set(), []
+    for name, default in sorted(routes.items()):
+        default, decoded = default
+        value = default if name == "@literal" else lower.get(name, default)
+        caps |= {(name, c) for c in runner_value_caps(value, decoded)}
+        reached.append((name, runner_value(value)))
+    return caps, tuple(reached)
 
 
 def rights(caps):
@@ -549,6 +650,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
     reusable_calls(a, base, head, garde_dir)
+    call_runners(a, base, head, garde_dir)
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
@@ -648,6 +750,47 @@ def called_file(uses, head, garde_dir):
         with open(os.path.join(garde_dir, path), encoding="utf-8") as f:
             text = f.read()
     return text, "the guard's copy%s (%s not in its objects)" % (own, ref[:12]), False
+
+
+def call_runners(a, base, head, garde_dir):
+    """GH-32: a runner passed to a reusable workflow through `with:` counts as a runs-on of the calling job, read
+    against the called file of each side; every call is read, so a change of the called file alone counts too."""
+    for path in workflow_files(head):
+        hw = load_yaml(head.read(path))
+        if not isinstance(hw, dict):
+            continue
+        bw = load_yaml(base.read(path)) if path in base.paths else {}
+        bj = jobs_of(bw) if isinstance(bw, dict) else {}
+        for name, hjob in jobs_of(hw).items():
+            if not isinstance(hjob, dict) or not isinstance(hjob.get("uses"), str):
+                continue
+            hcaps, hgiven = call_runner(hjob, head, garde_dir)
+            bcaps, bgiven = call_runner(bj.get(name), base, garde_dir)
+            new = hcaps - bcaps
+            repin = (a.renovate and opaque(hgiven) and opaque(bgiven) and hgiven[2] == bgiven[2]
+                     and hgiven[1] != bgiven[1] and hgiven[1].split("@")[0] == bgiven[1].split("@")[0])
+            if not new and repin:
+                # Renovate moves an unreadable called workflow to another pin, same file, same inputs: judged (its
+                # delay and the judge read the bump). Anyone else re-pinning an unreadable call gets a new computed
+                # runner: a pin a fork's commit could fill is not waved through.
+                a.raise_to("judged", "%s job %s: called workflow re-pinned by Renovate, neither pin readable" %
+                           (path, name), path)
+                continue
+            if (not new and opaque(hgiven) and opaque(bgiven) and hgiven[1:] != bgiven[1:]):
+                new = {("*", "computed runs-on")}
+            new = {c for _, c in new}   # what it gives a runner that cannot be read changes: as a new one
+            if (new and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
+                    and "workflow_call" not in triggers(hw)):
+                a.raise_to("judged", "%s job %s: new runner choice %s through the called workflow's inputs "
+                           "(private repository)" % (path, name, ", ".join(sorted(new))), path)
+                a.rights_changed = True
+            elif new:
+                a.raise_to("sensitive", "%s job %s: new capability %s through the called workflow's inputs" %
+                           (path, name, ", ".join(sorted(new))), path)
+                a.rights_changed = True
+            elif hcaps and hgiven != bgiven:
+                a.raise_to("judged", "%s job %s: the runner it passes to the called workflow changes" % (path, name),
+                           path)
 
 
 def reusable_calls(a, base, head, garde_dir):
@@ -1930,6 +2073,9 @@ STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}
 TARGET_CHECKOUT = {"path": "target", "fetch-depth": 0, "persist-credentials": False}
+# The guard's own files with their whole history (GH-32: a shared workflow pinned at a commit of main is read at that
+# commit); accepted beside the shallow form until garde.yml moves to it, a pull request of its own.
+OWN_CHECKOUT_FULL = dict(OWN_CHECKOUT, **{"fetch-depth": 0})
 FORBIDDEN_KEYS = {"if", "continue-on-error", "defaults", "shell", "working-directory", "container", "services",
                   "strategy"}
 SCRIPT_MARKERS = ["--no-ignores", "--ignore-gitleaks-allow", "-config-file", "--collect=all", "--strict-collection"]
@@ -1979,7 +2125,8 @@ def noyau(a, head):
         extra = set(job) - {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
         if extra:
             bad("job %s: unexpected keys %s" % (name, sorted(extra)))
-        if not re.fullmatch(r"ubuntu-[\w.-]+", str(job.get("runs-on", ""))):
+        if not (isinstance(job.get("runs-on"), str) and job["runs-on"].startswith("ubuntu-") and
+                job["runs-on"] in HOSTED_LABELS):
             bad("job %s: runs-on must be a GitHub-hosted ubuntu label" % name)
         if job.get("permissions") != JOB_PERMISSIONS[name]:
             bad("job %s: permissions must be %s" % (name, JOB_PERMISSIONS[name]))
@@ -1990,9 +2137,11 @@ def noyau(a, head):
         src, own, tgt, rest = steps[0], steps[1], steps[2], steps[3:]
         if src.get("id") != "src" or src.get("run") != SRC_RUN or set(src) - {"name", "id", "run"}:
             bad("job %s: first step must be the source check, exactly" % name)
-        for st, want, what in ((own, OWN_CHECKOUT, "the guard's own files"), (tgt, TARGET_CHECKOUT, "the target")):
+        for st, wants, what in ((own, (OWN_CHECKOUT, OWN_CHECKOUT_FULL), "the guard's own files"),
+                                (tgt, (TARGET_CHECKOUT,), "the target")):
+            want = wants[-1]
             if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(st.get("uses", ""))) or \
-                    st.get("with") != want or set(st) - {"name", "uses", "with"}:
+                    st.get("with") not in wants or set(st) - {"name", "uses", "with"}:
                 bad("job %s: checkout of %s must be exactly %s, pinned by commit" % (name, what, want))
         for st, cmd in zip(rest, JOB_RUNS[name], strict=True):
             if st.get("run") != cmd or set(st) - {"name", "run", "env"}:
