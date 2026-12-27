@@ -1,0 +1,3 @@
+kind: Feature
+body: On a judged pull request, an objection or no verdict of the judge now waits for the owner's signed approval of the head, as a sensitive pull request does, and the judge passes once that line is on the pull request; an outage is asked again once, and an outage that lasts or a spent credit gives a warning only. The approval page lists these pull requests too, and tools/pret.sh stops on them with exit 3 as on the lock.
+time: 2026-12-27T18:35:14.191069185Z
