@@ -851,8 +851,64 @@ class Tools(unittest.TestCase):
 
     def test_a_secret_beside_a_public_id_on_one_line_stays_blocked(self):
         blocks, said = self.g1('{"token_in":"%s","api_key":"%s"}\n' % (self.CONTRACT, fake_token()))
-        self.assertEqual(blocks, ["G1"])
-        self.assertEqual(len(said), 1, "the public id passes, the secret does not")
+        self.assertEqual(blocks, ["G1", "G1"], "the secret, and the public id with a value in its reach (GH-107)")
+        self.assertEqual(said, [])
+        blocks, said = self.g1('{"token_in":"%s",\n "pool": "main", "fee": 30,\n "api_key":"%s"}\n' % (
+            self.CONTRACT, fake_token()))
+        self.assertEqual((blocks, len(said)), (["G1"], 1), "out of its reach, the public id passes")
+
+    def strkey_with(self, word):
+        # An account id with `word` among its last characters, its checksum right (the checksum takes the last four).
+        rnd = random.Random(word)
+        while True:
+            text = list(base64.b32encode(bytes([48]) + rnd.randbytes(32) + b"\0\0").decode())
+            text[44:44 + len(word)] = word
+            raw = base64.b32decode("".join(text))[:33]
+            value = self.strkey(raw[0], raw[1:])
+            if word in value and garde.stellar_public(value):
+                return value
+
+    def test_what_follows_a_public_id_is_read_too(self):
+        """GH-107: a public id passes only when nothing that could be a value follows it within reach; otherwise the
+        finding stands, as before the rule."""
+        secret, other = self.secret56(), self.strkey(48, bytes(range(1, 33)))
+        word = self.strkey_with("KEY")
+        cases = {
+            "word inside": '{"key":"%s","%s"}\n' % (word, secret),
+            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, secret),
+            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, secret),
+            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, secret),
+            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, secret),
+            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, secret * 10),
+            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in secret)),
+            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, secret),
+            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, secret[:9], other, secret[9:18]),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                blocks, said = self.g1(text, path="cfg.txt")
+                self.assertEqual((set(blocks), said), ({"G1"}, []))
+        for name, text in (("list", '{"token_a": "%s", "token_b": "%s"}\n' % (self.CONTRACT, other)),
+                           ("env", "NETWORK=main\nISSUER_KEY=%s\n" % other),
+                           ("EVM", 'token: "%s" # pool\n' % self.EIP55)):
+            with self.subTest(case=name):
+                blocks, said = self.g1(text, path="cfg.txt")
+                self.assertEqual(blocks, [])
+                self.assertTrue(said)
+
+    def test_public_id_alone(self):
+        ok = b'x="' + self.CONTRACT.encode() + b'"\n'
+        end = ok.index(b'"', 3)
+        self.assertTrue(garde.public_id_alone(ok, end))
+        for tail in (b'" abcdefghijkl', b'"\xc3\xa9', b'" %', b'" \\', b'" +', b'" /', b'A"', b'" abc\xe2\x84\xaa',
+                     b'"' + b" " * 38 + b"abcdefghijkl", b'" aaaaaaaaaaaaaaaa', b'" 0123456789abcdef'):
+            with self.subTest(tail=tail):
+                self.assertFalse(garde.public_id_alone(ok[:end] + tail, end))
+        for tail in (b'"' + b" " * 40 + b"abcdefghijkl", b'" 30329293696, "2026-11-29T15:02:53Z", token_amount_in',
+                     b'", "' + self.EIP55.encode() + b'", "' + self.CONTRACT.encode() + b'"]'):
+            with self.subTest(tail=tail):
+                self.assertTrue(garde.public_id_alone(ok[:end] + tail, end))
+        self.assertFalse(garde.public_id_alone(ok, len(ok) + 1))
 
     def test_a_rewritten_line_is_not_read_back(self):
         # The value is read from the commit the finding names, never from the checkout: a later commit that puts a

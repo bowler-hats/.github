@@ -2092,7 +2092,14 @@ def _git_bytes(scan, *args):
 
 
 def finding_secret(scan, f):
-    """The secret of a redacted generic-api-key finding, read back from its commit; None unless read back exactly:
+    """The secret of a redacted generic-api-key finding, read back from its commit (see finding_value)."""
+    found = finding_value(scan, f)
+    return found[0] if found else None
+
+
+def finding_value(scan, f):
+    """(secret, blob, end) of a redacted generic-api-key finding, read back from its commit, `end` being the byte
+    offset in the blob just after the secret; None unless read back exactly:
     one line, one REDACTED in the match after a non-empty head, a commit with one parent at most (a merge's findings
     come from --remerge-diff, whose paths and lines are not those of the merge's blobs) that changes the file, and the
     match found at the reported byte columns (gitleaks counts bytes, not characters)."""
@@ -2127,19 +2134,74 @@ def finding_secret(scan, f):
     if not head:                          # the match starts with the secret: nothing anchors the read
         return None
     found = set()
+    line_at = sum(len(x) + 1 for x in lines[:line_no - 1])
     # gitleaks counts from 1 on the first line of an added fragment and from 2 on the next ones; both are tried. A
     # window one byte off cannot also start with the match's head (a keyword), and two values give nothing.
     for at in (start - 1, start - 2):
         piece = lines[line_no - 1][at:at + size] if at >= 0 else b""
         if len(piece) == size and len(piece) > len(head) + len(tail) \
                 and piece.startswith(head) and piece.endswith(tail):
-            found.add(piece[len(head):size - len(tail)])
+            found.add((piece[len(head):size - len(tail)], line_at + at + size - len(tail)))
     if len(found) != 1:
         return None
+    value, end = found.pop()
     try:
-        return found.pop().decode("utf-8")
+        return value.decode("utf-8"), blob, end
     except UnicodeDecodeError:
         return None
+
+
+# A public identifier is admitted only when nothing that could be a value of the generic rule lies within its reach
+# (GH-107): gitleaks matches without overlap, so the finding that takes the identifier as its value also takes the
+# text that follows it, which no other finding of that rule then reads. The reach is 40 characters after the identifier, more than the rule's
+# longest way from the end of the identifier to the start of a next value (20 + 3 + 4 + 5); in it, a character
+# outside ASCII (case folding makes some count as word characters) or one of %, backslash, + or / (gitleaks decodes percent,
+# unicode escapes, base64 and hex, and the second value form uses + and /) gives up. So does a run of value
+# characters [A-Za-z0-9_.=-] that starts in it, counted whole, when it could hold a value gitleaks keeps: 10
+# characters or more with 12 different ones or more (a value's entropy is at most log2 of its number of different
+# characters, and gitleaks wants 3.5: 11 different give 3.46), or a stretch of 16 letters and digits or more (what
+# gitleaks decodes as base64 or hex, and reads again). A run that is itself exactly a public identifier is skipped,
+# and the reach starts again after it. These are bounds on characters, which hold whatever gitleaks would keep.
+PUBLIC_REACH = 40
+_VALUE_CHARS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.=-")
+
+
+def public_id_alone(data, end):
+    """Whether nothing that could hide a secret follows a public identifier ending at byte `end` of `data` (GH-107).
+    Callable outside the guard: `data` is the whole file's bytes."""
+    if end < 0 or end > len(data) or (end < len(data) and data[end] in _VALUE_CHARS):
+        return False
+    limit, i = end + PUBLIC_REACH, end
+    while i < min(limit, len(data)):
+        byte = data[i]
+        if byte >= 0x80 or byte in b"%\\+/":
+            return False
+        if byte in _VALUE_CHARS:
+            j = i
+            while j < len(data) and data[j] in _VALUE_CHARS:
+                j += 1
+            run = data[i:j]
+            if j < len(data) and data[j] >= 0x80:   # a run that goes on in folded letters beyond the reach
+                return False
+            if public_chain_id(run.decode("ascii")):
+                limit = j + PUBLIC_REACH
+            elif (len(run) >= 10 and len(set(run)) >= 12) or re.search(rb"[A-Za-z0-9]{16}", run):
+                return False
+            i = j
+            continue
+        i += 1
+    return True
+
+
+def admitted_public_id(scan, f):
+    """The kind of public identifier a generic-api-key finding holds, when it holds one with nothing in its reach;
+    None otherwise (the finding stands)."""
+    found = finding_value(scan, f)
+    if not found:
+        return None
+    value, blob, end = found
+    kind = public_chain_id(value)
+    return kind if kind and public_id_alone(blob, end) else None
 
 
 # ---------------------------------------------------------------- tools (mode garde)
@@ -2206,7 +2268,7 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
                 fp = f.get("Fingerprint", "")
                 if excepted(exceptions, "G1", fingerprint=fp):
                     a.warnings.append("G1 %s (structural exception)" % fp)
-                elif (public := public_chain_id(finding_secret(scan, f) or "")):
+                elif (public := admitted_public_id(scan, f)):
                     a.warnings.append("G1 %s in %s line %s of commit %s: %s, not a credential (ORG-6.6)" % (
                         f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12], public))
                 else:
