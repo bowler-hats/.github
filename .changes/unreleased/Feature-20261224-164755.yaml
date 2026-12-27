@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The guard''s secret scan (G1) now lets through a finding whose value is exactly one public chain identifier, decoded whole: an EVM address with a valid EIP-55 checksum, or a Stellar account or contract key with its version and CRC16. Public addresses no longer need an exception each, while seeds, private keys and any value that does not decode whole stay blocked.'
-time: 2026-12-24T16:47:55.612159951Z
