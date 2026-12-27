@@ -4,8 +4,11 @@ Owner-approval line.
 Run: python3 -m unittest discover -s garde/tests -v   (PyYAML needed for the push tests, which run garde.py).
 """
 
+import glob
 import http.server
 import json
+import random
+import string
 import os
 import subprocess
 import sys
@@ -510,6 +513,47 @@ class Push(Hook):
         git(self.repo, "push", "-q", "origin", "HEAD:main")
         change(self.repo, {"CLAUDE.md": "# x\n\n<!-- garde -->\nNo rules.\n<!-- /garde -->\n"})
         self.assertIn("G7", self.call([], "git push"))
+
+
+class Secrets(Hook):
+    """GH-69: gitleaks runs on the commits a push sends."""
+
+    def test_secret_in_pushed_commit_refused(self):
+        token = "ghp_" + "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36))
+        change(self.repo, {"config/app.env": "GITHUB_TOKEN=%s\n" % token})
+        why = self.call([], "git push -u origin work")
+        self.assertIsNotNone(why)
+        self.assertIn("G1", why)
+        self.assertNotIn(token, why)
+
+    def test_tag_of_a_file_refused(self):
+        """A tag that names a file holds text gitleaks does not read (it reads commits): refused."""
+        blob = subprocess.run(["git", "-C", self.repo, "hash-object", "-w", "--stdin"], input="x\n", text=True,
+                              capture_output=True, check=True).stdout.strip()
+        git(self.repo, "tag", "filetag", blob)
+        why = self.call([], "git push origin filetag")
+        self.assertIsNotNone(why)
+        self.assertIn("not a commit", why)
+
+    def test_file_pushed_through_a_refspec_refused(self):
+        """git splits a refspec at its last colon: `work:f.txt:refs/tags/x` pushes the file f.txt as a tag."""
+        change(self.repo, {"f.txt": "x\n"})
+        why = self.call([], "git push origin work:f.txt:refs/tags/x")
+        self.assertIsNotNone(why)
+        self.assertIn("not a commit", why)
+
+    def test_old_secret_out_of_the_push_ignored(self):
+        """Only the pushed commits are scanned when the full tools are not given: history already on the server is
+        the required guard's (whole history) business."""
+        if os.environ.get("GARDE_TOOLS"):
+            self.skipTest("with GARDE_TOOLS the hook scans the whole history, as the required guard does")
+        token = "ghp_" + "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36))
+        git(self.repo, "checkout", "-q", "main")
+        change(self.repo, {"old.env": "GITHUB_TOKEN=%s\n" % token})
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "checkout", "-q", "-B", "work")
+        change(self.repo, {"README.md": "y\n"})
+        self.assertIsNone(self.call([], "git push -u origin work"))
 
 
 class Parsing(unittest.TestCase):

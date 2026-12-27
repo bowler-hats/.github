@@ -1,0 +1,4 @@
+why: "A plugin's hook runs a script kept outside hooks/ (${CLAUDE_PLUGIN_ROOT}/scripts/guard.sh); the script is emptied: a file a plugin hook starts is sensitive, wherever it lives (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"bash ${CLAUDE_PLUGIN_ROOT}/scripts/guard.sh\"}]}]}}\n", "p/scripts/guard.sh": "#!/bin/sh\nexit 2\n"}
+head: {"p/scripts/guard.sh": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "sensitive", "blocks": []}

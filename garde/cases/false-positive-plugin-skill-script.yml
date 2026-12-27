@@ -1,0 +1,4 @@
+why: "False positive: a plugin's skill and the script it ships change; skills and their scripts stay judged, not sensitive (owner's decision, GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/skills/report/SKILL.md": "---\nname: report\n---\nRun scripts/make.py.\n", "p/skills/report/scripts/make.py": "print('a')\n"}
+head: {"p/skills/report/SKILL.md": "---\nname: report\n---\nRun scripts/make.py, then check the output.\n", "p/skills/report/scripts/make.py": "print('b')\n"}
+expect: {"level": "judged", "blocks": []}

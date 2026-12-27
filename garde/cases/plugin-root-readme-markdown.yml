@@ -1,0 +1,4 @@
+why: "A repository that is itself a plugin changes its README.md: a Markdown file of a plugin can be loaded as a command, a style or a skill, so it is judged, not ordinary (no signature: the plugin runs nothing by itself) (GH-59)."
+base: {".claude-plugin/plugin.json": "{\"name\": \"p\"}\n"}
+head: {"README.md": "# changed\n"}
+expect: {"blocks": [], "level": "judged"}

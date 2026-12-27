@@ -17,8 +17,9 @@ stdin (JSON):
    config file included; `gh repo create --push`. A command the hook
    cannot read but that names a push (an unbalanced quote, an interpreter) has the current branch analysed. The
    repository is the one the push goes to: every push URL of the remote it names (or of every remote when that
-   cannot be told), with the configuration given on the line. No tools: gitleaks, actionlint, zizmor and G10 run in
-   the required guard on the pull request.
+   cannot be told), with the configuration given on the line. gitleaks runs on the pushed commits (GH-69), installed
+   once in the plugin's data directory for this computer; actionlint, zizmor and G10 run in the required guard on the
+   pull request (all of them here too when GARDE_TOOLS names the pinned tools).
 2. A command or a GitHub MCP tool call that holds `Owner-approval: <sha>` without the owner's signature after it: the
    lock would not count it, and a session never writes one (the owner signs on the approval page; the typed fallback
    is off since GH-53).
@@ -45,6 +46,7 @@ hooks.json). Standard library only; the analysis runs garde.py with an interpret
 """
 
 import itertools
+import hashlib
 import json
 import shlex
 import os
@@ -1034,31 +1036,36 @@ def org_repository(url):
 
 # ---------------------------------------------------------------- 1. the guard before a push
 
-def python_with_yaml():
-    """An interpreter with the guard's pinned PyYAML: a virtual environment the plugin fills once from the guard's
-    hashed requirements (install-tools.sh --python-only) in its data directory, made in a folder of its own and moved
-    in place only once complete; this interpreter only when that cannot be done (offline) and it has PyYAML."""
+def guard_tools():
+    """The guard's pinned PyYAML and gitleaks (GH-69): installed once by install-tools.sh --gitleaks in the plugin's data
+    directory, in a folder named after the pins (a change of them installs afresh), made aside and moved in place only
+    once complete. Returns (interpreter, tools folder); the folder is None when gitleaks cannot be installed (offline,
+    a computer with no pinned build): the caller refuses the push."""
     data = os.environ.get("CLAUDE_PLUGIN_DATA") or os.path.join(tempfile.gettempdir(), "garde-plugin")
-    py = os.path.join(data, "venv", "bin", "python")
-    if os.path.exists(os.path.join(data, "venv", ".complete")):
-        return py
+    pins = hashlib.sha256()
+    for name in ("tools.env", "requirements.txt", "install-tools.sh"):
+        with open(os.path.join(ROOT, name), "rb") as f:
+            pins.update(f.read())
+    tools = os.path.join(data, "tools-" + pins.hexdigest()[:12])
+    py = os.path.join(tools, "venv", "bin", "python")
+    if os.path.exists(os.path.join(tools, ".complete")):
+        return py, tools
     os.makedirs(data, exist_ok=True)
     work = tempfile.mkdtemp(dir=data, prefix="install-")
     try:
-        subprocess.run(["bash", os.path.join(ROOT, "install-tools.sh"), work, "--python-only"], check=True,
+        subprocess.run(["bash", os.path.join(ROOT, "install-tools.sh"), work, "--gitleaks"], check=True,
                        capture_output=True, timeout=max(10, min(240, remaining() - 120)))
-        open(os.path.join(work, "venv", ".complete"), "w").close()
-        shutil.rmtree(os.path.join(data, "venv"), ignore_errors=True)
-        os.replace(os.path.join(work, "venv"), os.path.join(data, "venv"))
-        return py
+        open(os.path.join(work, ".complete"), "w").close()
+        shutil.rmtree(tools, ignore_errors=True)
+        os.replace(work, tools)
+        return py, tools
     except (subprocess.SubprocessError, OSError):
+        shutil.rmtree(work, ignore_errors=True)
         try:
             import yaml  # noqa: F401
-            return sys.executable
+            return sys.executable, None
         except ImportError:
-            raise RuntimeError("no Python with PyYAML for the guard (install-tools.sh --python-only failed)")
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+            raise RuntimeError("no Python with PyYAML for the guard (install-tools.sh --gitleaks failed)")
 
 
 def server_base(d, configs, url):
@@ -1107,7 +1114,8 @@ def pushed_commits(p):
         if spec.lstrip("+") == ":":
             names += refs("refs/heads/")                            # matching: every branch the remote has
             continue
-        src = spec.lstrip("+").split(":", 1)[0]
+        # git splits a refspec at its last colon: a source may be <rev>:<path>, a file (GH-69).
+        src = spec.lstrip("+").rsplit(":", 1)[0] if ":" in spec else spec.lstrip("+")
         if not src:
             continue                                                # a deletion
         if "*" in src:
@@ -1118,8 +1126,10 @@ def pushed_commits(p):
     for name in dict.fromkeys(names):
         sha = git(d, "rev-parse", "-q", "--verify", name + "^{commit}")
         if not sha:
-            if re.fullmatch(r"[0-9a-f]{40,64}", name):
-                continue                                            # a tag of a tree or a blob: no commit
+            if re.fullmatch(r"[0-9a-f]{40,64}", name) or git(d, "rev-parse", "-q", "--verify", name):
+                # A tag of a file or a folder: gitleaks and the guard read commits only (GH-69).
+                return None, ("`%s` names a file or a folder, not a commit: the guard and gitleaks read commits only; "
+                              "tag a commit instead" % name)
             return None, "cannot tell which commit `%s` is in %s: name an existing branch plainly" % (name, d)
         out.append(sha)
     return list(dict.fromkeys(out)), None
@@ -1155,6 +1165,7 @@ def guard_before_push(p):
         return None                                                 # not a clone: git push fails by itself
     top = git(p.dir, "rev-parse", "--show-toplevel") or p.dir      # a push run from a folder inside the clone
     tools = os.environ.get("GARDE_TOOLS")
+    full = bool(tools and os.path.isdir(tools))       # the full pinned tools: gitleaks on the history, actionlint, zizmor
     py = None
     for repo, url in targets(p):
         base = server_base(p.dir, p.configs, url)
@@ -1168,7 +1179,13 @@ def guard_before_push(p):
         if why:
             return why
         rid = repo_id(repo)
-        py = py or python_with_yaml()
+        if py is None:
+            py, own = guard_tools()
+            tools = tools if full else own
+        if tools is None:
+            return ("gitleaks could not be installed for the guard (offline, or no pinned build for this computer), so "
+                    "the commits of this push cannot be checked for secrets: retry once online; never push around "
+                    "the guard")
         with tempfile.TemporaryDirectory() as tmp:
             os.symlink(ROOT, os.path.join(tmp, "garde"))            # garde.py reads its files from <dir>/garde/
             for head in heads:
@@ -1183,8 +1200,7 @@ def guard_before_push(p):
                             "its tools are now installed)" % head[:12])
                 cmd = [py, os.path.join(ROOT, "garde.py"), "analyse", "--target", top, "--garde", tmp, "--base",
                        merge_base, "--head", head, "--repo", repo, "--repo-id", rid or "0"]
-                if tools and os.path.isdir(tools):
-                    cmd += ["--tools", tools]
+                cmd += ["--tools", tools] if full else ["--tools", tools, "--secrets-only"]
                 limit = max(10, min(240, remaining() - 10))
                 try:
                     r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
@@ -1467,9 +1483,9 @@ def pushed_ref_names(p, heads=()):
             for r in refs("refs/heads/") + (refs("refs/tags/") if s.startswith("refs/tags/") else []):
                 add(r)
             continue
-        if ":" in s and not s.split(":", 1)[0]:
+        if ":" in s and not s.rsplit(":", 1)[0]:
             continue                                                # an empty source: a deletion
-        dst = s.split(":", 1)[1] if ":" in s else s
+        dst = s.rsplit(":", 1)[1] if ":" in s else s
         if dst:
             add(dst)
     if not p.refspecs and not (p.every_branch or p.tags):

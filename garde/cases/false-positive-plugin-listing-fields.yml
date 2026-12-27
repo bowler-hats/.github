@@ -1,0 +1,4 @@
+why: "False positive: a plugin of skills only carries listing fields (icon, documentation and support links, defaultEnabled) and a script of its skill changes: these fields run nothing, so it stays judged (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\", \"icon\": \"./icon.png\", \"documentationUrl\": \"https://example.invalid/doc\", \"supportUrl\": \"https://example.invalid/s\", \"defaultEnabled\": true}\n", "p/skills/s/SKILL.md": "x\n", "p/skills/s/run.py": "print(1)\n"}
+head: {"p/skills/s/run.py": "print(2)\n"}
+expect: {"level": "judged", "blocks": []}

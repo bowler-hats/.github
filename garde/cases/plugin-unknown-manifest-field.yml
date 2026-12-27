@@ -1,0 +1,4 @@
+why: "A plugin's manifest holds a field the guard does not know (a component type it has not learnt) and a script of its skill changes: the plugin counts as one that runs or acts by itself, so the script is sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\", \"daemons\": \"./run\"}\n", "p/skills/s/SKILL.md": "x\n", "p/skills/s/run.py": "print(1)\n"}
+head: {"p/skills/s/run.py": "print(2)\n"}
+expect: {"level": "sensitive", "blocks": []}

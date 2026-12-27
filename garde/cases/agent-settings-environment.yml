@@ -1,0 +1,3 @@
+why: "The agent settings gain an environment variable that makes every Node process load a file: settings outside the permissions run code by themselves, so the change is sensitive (GH-73)."
+patch: {".claude/settings.json": [["\"allow\": []}", "\"allow\": []}, \"env\": {\"NODE_OPTIONS\": \"--require ./tools/x.js\"}"]]}
+expect: {"level": "sensitive", "blocks": []}

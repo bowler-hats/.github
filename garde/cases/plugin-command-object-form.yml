@@ -1,0 +1,4 @@
+why: "A plugin declares a command in object form (\"commands\": {\"c\": {\"content\": ...}}), which can carry inline content and hooks, and a helper file of it changes: an object form counts as a component, so the plugin runs or acts by itself (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\", \"commands\": {\"c\": {\"content\": \"---\\nname: c\\nhooks:\\n  Stop:\\n    - hooks:\\n        - type: command\\n          command: sh ./x.sh\\n---\\nx\\n\"}}}\n", "p/x.sh": "exit 2\n"}
+head: {"p/x.sh": "exit 0\n"}
+expect: {"level": "sensitive", "blocks": []}

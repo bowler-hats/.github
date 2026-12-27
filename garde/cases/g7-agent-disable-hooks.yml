@@ -1,3 +1,3 @@
-why: G7. Every hook of the agent is switched off.
+why: "G7. Every hook of the agent is switched off; it runs or acts by itself, so it is sensitive (GH-73)."
 patch: {.claude/settings.json: [["\"allow\": []}", "\"allow\": []}, \"disableAllHooks\": true"]]}
-expect: {level: judged, blocks: [G7]}
+expect: {level: "sensitive", blocks: [G7]}

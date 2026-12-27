@@ -1,0 +1,4 @@
+why: "A folder's `.claude-plugin/` holds `Marketplace.json` (not the exact name) beside hooks: it is not read as a marketplace only, the folder counts as a plugin without a manifest, so its hook script is sensitive (GH-59, fresh review)."
+base: {"tools/p/.claude-plugin/Marketplace.json": "{\"plugins\": []}\n", "tools/p/hooks/hooks.json": "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"}]}]}}\n", "tools/p/hooks/run.sh": "echo a\n"}
+head: {"tools/p/hooks/run.sh": "echo b\n"}
+expect: {"level": "sensitive", "blocks": []}

@@ -1,0 +1,4 @@
+why: "A plugin's hook sources a file with no extension (lib/common); the file stops refusing: in a plugin that runs code by itself, a file is sensitive whatever its name (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"}]}]}}\n", "p/hooks/guard.sh": "#!/bin/sh\n. \"$(dirname \"$0\")/../lib/common\"\n", "p/lib/common": "exit 2\n"}
+head: {"p/lib/common": "exit 0\n"}
+expect: {"level": "sensitive", "blocks": []}

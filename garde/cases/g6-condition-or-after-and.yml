@@ -1,0 +1,3 @@
+why: "G6 (GH-72). `&&` binds tighter than `||`: `a && b || c` is not the parts a and b || c, so a top-level `||` is never split, and `== 'pull_request'` skips the check on every pull request."
+patch: {.github/workflows/ci.yml: [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    if: github.event_name == 'pull_request' && github.event_name != 'pull_request' || !github.event.pull_request.draft\n    runs-on: ubuntu-24.04\n"]]}
+expect: {level: judged, blocks: [G6]}

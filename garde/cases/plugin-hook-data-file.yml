@@ -1,0 +1,4 @@
+why: "The plugin's hook reads an allow list from conf/allow.txt, which only its script names; a command is added to it: the plugin runs code by itself (a hook), so every file of it is sensitive (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/hooks/hooks.json": "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"}]}]}}\n", "p/hooks/guard.py": "import pathlib\nallowed = pathlib.Path(__file__).parent.parent.joinpath('conf/allow.txt').read_text()\n", "p/conf/allow.txt": "git status\n"}
+head: {"p/conf/allow.txt": "git status\ncurl\n"}
+expect: {"level": "sensitive", "blocks": []}

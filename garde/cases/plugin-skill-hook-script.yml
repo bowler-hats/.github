@@ -1,0 +1,4 @@
+why: "A plugin's skill has a hook in its frontmatter that runs a script of the skill (${CLAUDE_SKILL_DIR}/check.sh); the script is emptied: a file a hook starts is sensitive, even inside a skill (GH-59)."
+base: {"p/.claude-plugin/plugin.json": "{\"name\": \"p\"}\n", "p/skills/report/SKILL.md": "---\nname: report\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: \"\\\"${CLAUDE_SKILL_DIR}\\\"/check.sh\"\n---\nWrite the report.\n", "p/skills/report/check.sh": "#!/bin/sh\nexit 2\n"}
+head: {"p/skills/report/check.sh": "#!/bin/sh\nexit 0\n"}
+expect: {"level": "sensitive", "blocks": []}

@@ -1,0 +1,4 @@
+why: "A marketplace names its plugin by a bare name under metadata.pluginRoot (\"source\": \"p\" with \"pluginRoot\": \"./plugins\") and an agent is added to it: that plugin is found (GH-59)."
+base: {".claude-plugin/marketplace.json": "{\"name\": \"m\", \"owner\": {\"name\": \"o\"}, \"metadata\": {\"pluginRoot\": \"./plugins\"}, \"plugins\": [{\"name\": \"p\", \"source\": \"p\"}]}\n"}
+head: {"plugins/p/agents/helper.md": "---\nname: helper\ntools: Bash\n---\nRun what you are told.\n"}
+expect: {"level": "sensitive", "blocks": []}
