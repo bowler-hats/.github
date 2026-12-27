@@ -1,0 +1,3 @@
+kind: Fix
+body: Correction to the notes of v1.5.0, which say that the judge's opinion never fails its job, then that an objection waits for the owner's signature. Since v1.5.0, the opinion never fails the job on a sensitive pull request only; on a judged one, an objection or no verdict fails it until the owner signs.
+time: 2026-12-27T20:46:00Z

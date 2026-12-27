@@ -3070,8 +3070,9 @@ def judge(a, ev, target, garde_dir=None):
         if pr.get("draft") or (judged and ev.get("draft") and run_attempt() == 1):
             summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready%s" % (
                 a.level, ": a judged draft stays red until then" if judged else " for its opinion"))
-            if judged:
-                print("::error title=garde juge::judged draft: not asked yet; rerun this job once it is ready")
+            # tools/pret.sh reads this annotation: it reruns the judge that says so, and no other.
+            print("::%s title=garde juge::%s draft: not asked yet; rerun this job once it is ready" % (
+                "error" if judged else "notice", a.level))
             return 1 if judged else 0
     if judged:
         why = asked_before(ev)

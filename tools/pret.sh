@@ -12,8 +12,8 @@
 #   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
 #      (a fragment in .changes/unreleased is then required);
 #   4. pushes (only when the head changed) and marks the pull request ready;
-#   5. when this run marked it ready: reruns the guard's judge that started while it was a draft (not asked on a
-#      draft: ORG-6.8, GH-100);
+#   5. reruns, once, the guard's judge that did not ask the model because the pull request was a draft (it says so in
+#      its annotation); a judge that answered on this head is never rerun (ORG-6.8, GH-100);
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
 #      it through the API at that exact head, the pull request's body as commit message. In a public repository, the
 #      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
@@ -404,20 +404,8 @@ approval_link() {
   fi
 }
 
-# 5. The judge gives its opinion on a ready pull request only and does not start again by itself: a judge of this
-# head that started before this run marked it ready runs again once its workflow run is over, whatever it gave (on a
-# draft it passes without asking the model, ORG-6.8).
 stale=""
 draft_rerun=""
-rerun_judge() {
-  local ids id
-  [ -n "$ready_at" ] || return 0
-  ids=$(runs | jq -r --arg t "$ready_at" '.check_runs[]
-          | select(.name == "juge" and .started_at < $t) | .id') ||
-    die "cannot read the checks of $head"
-  for id in $ids; do rerun_job "$id"; done
-}
-
 # Reruns the guard's judge (job $1) once its workflow run is over, and counts its old run as stale.
 rerun_job() {
   local id=$1 until run out
@@ -436,16 +424,21 @@ rerun_job() {
   stale="$stale $id"
 }
 
-# What the latest failed juge of the head says in its annotation (GH-100): "owner" when it asks for the owner's
-# signature, "draft <id>" when it ran on a judged draft without asking the model, nothing otherwise.
+# What the latest juge of the head says, once completed: "owner" when it asks for the owner's signature (GH-100),
+# "draft <id>" when it did not ask the model because the pull request was a draft (red when judged, green when
+# sensitive), nothing otherwise: it answered, or had nothing to judge. A red one that says nothing (a failure before
+# asking) counts as "draft" when it started before this run marked the pull request ready.
 judge_says() {
-  local id notes
-  id=$(jq -r '[.check_runs[] | select(.name == "juge" and .app.slug == "github-actions")] | max_by(.id) | .id // empty' <<<"$1")
-  [ -n "$id" ] || return 0
+  local job id notes
+  job=$(jq -c '[.check_runs[] | select(.name == "juge" and .app.slug == "github-actions")] | max_by(.id) // empty
+               | select(.status == "completed" and (.stale | not))' <<<"$1")
+  [ -n "$job" ] || return 0
+  id=$(jq -r .id <<<"$job")
   notes=$(api "repos/$repo/check-runs/$id/annotations?per_page=50") || die "cannot read the annotations of check run $id"
   if jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' <<<"$notes" >/dev/null; then
     echo owner
-  elif jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | startswith("judged draft: not asked yet")))' <<<"$notes" >/dev/null; then
+  elif jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("^(judged|sensitive) draft: not asked yet")))' <<<"$notes" >/dev/null ||
+       jq -e --arg t "$ready_at" '.conclusion == "failure" and $t != "" and .started_at < $t' <<<"$job" >/dev/null; then
     echo "draft $id"
   fi
 }
@@ -501,21 +494,23 @@ wait_checks() {
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
     # The guard's jobs that wait for the owner's signature: verrou (sensitive), juge (judged, GH-100).
     case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
-    # A red juge waits for the owner only when it says so (its annotation). One that ran on the judged draft without
-    # asking the model (its run may have started, or read the pull request, before this run marked it ready) is rerun
-    # once, now that it is ready: the guard asks the model on that rerun. Any other red juge (a failure before asking)
+    # 5. A juge that did not ask the model because the pull request was a draft is rerun once, now that it is ready:
+    # the guard asks on that rerun. One that answered on this head is never rerun, whatever it gave: the guard asks
+    # once per head and would want the owner's signature instead (GH-100).
+    says=""
+    if [ -z "$draft_rerun" ] || [[ " $owner " == *" juge "* ]]; then says=$(judge_says "$data"); fi
+    if [ -n "$says" ] && [ "$says" != owner ] && [ -z "$draft_rerun" ] && [ "$(pr | jq -r .draft)" = false ]; then
+      draft_rerun=1
+      rerun_job "${says#draft }"
+      sleep "$PRET_WAIT"
+      continue
+    fi
+    # A red juge waits for the owner only when it says so (its annotation). Any other one (a failure before asking)
     # stops here: read its summary.
     if [[ " $owner " == *" juge "* ]]; then
-      says=$(judge_says "$data")
       case "$says" in
         owner) ;;
         "draft "*)
-          if [ -z "$draft_rerun" ] && [ "$(pr | jq -r .draft)" = false ]; then
-            draft_rerun=1
-            rerun_job "${says#draft }"
-            sleep "$PRET_WAIT"
-            continue
-          fi
           stop "the job juge ran on a draft and was not asked: the pull request must be ready when it reruns (on a judged pull request, a later rerun asks for the owner's signature instead of the model)" 4 ;;
         *) stop "the job juge failed before asking the judge (read its summary); on a judged pull request, its rerun asks for the owner's signature instead of the model" 4 ;;
       esac
@@ -537,7 +532,6 @@ for round in 1 2 3; do
   wait_turn
   update_and_release
   push_ready
-  rerun_judge
   wait_checks
   # The commit message is the pull request's body, read now (it may have been edited while the checks ran): without
   # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer

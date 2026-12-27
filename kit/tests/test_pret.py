@@ -297,7 +297,7 @@ class Pret(unittest.TestCase):
 
     def judge(self, **kw):
         run = {"id": 202, "name": "juge", "status": "completed", "conclusion": "failure", "started_at": OLD,
-               "completed_at": OLD}
+               "completed_at": OLD, "app": {"slug": "github-actions"}}
         run.update(kw)
         self.state["check_runs"].append(run)
 
@@ -327,12 +327,52 @@ class Pret(unittest.TestCase):
         self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
 
     def test_reruns_a_judge_that_passed_on_the_draft(self):
-        # On a draft the judge passes without asking the model (ORG-6.8): its opinion comes from the rerun.
+        # On a sensitive draft the judge passes without asking the model (ORG-6.8), and says so: its opinion comes from
+        # the rerun, asked before the owner is.
         self.commit("dev/notes.md", "notes\n")
-        self.judge(conclusion="success")
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
+
+    NOT_ASKED = [{"title": "garde juge", "annotation_level": "notice",
+                  "message": "sensitive draft: not asked yet; rerun this job once it is ready"}]
+
+    def test_a_judge_that_answered_is_never_rerun(self):
+        """GH-100: a run that stops on a red check turns the pull request back into a draft; once the check is green,
+        the next run marks it ready again and merges on the judge's answer at that head. A rerun would be a third
+        attempt, which the guard refuses to ask: it would want a signature although the judge had passed."""
+        self.commit("dev/notes.md", "notes\n")
+        self.judge()   # not asked on the draft
+        self.state["check_runs"][0].update(conclusion="failure")
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": []}
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        self.state = self.after
+        self.state["check_runs"] = [c for c in self.state["check_runs"] if c["name"] != "juge"]
+        self.judge(id=1202, conclusion="success")   # asked by hand once ready, or by an earlier run
+        self.state["check_runs"][0].update(conclusion="success")
+        mark = len(self.calls())
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+        self.assertFalse([c for c in self.calls()[mark:] if c[-1].endswith("/rerun")])
+
+    def test_the_opinion_on_a_sensitive_pull_request_comes_before_the_owner(self):
+        """The judge not asked on the sensitive draft is rerun although verrou is red; back to draft for the signature,
+        the next run does not ask it again."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": []}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for reruns in (1, 1):
+            r = self.run_pret(PRET_TIMEOUT="20")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
+            self.state = self.after
 
     def test_retries_the_rerun_while_the_guard_run_is_busy(self):
         self.commit("dev/notes.md", "notes\n")
@@ -354,6 +394,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
         self.state["complete_as"] = "success"
+        self.state["check_runs"][-1]["annotations"] = self.NOT_ASKED
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())

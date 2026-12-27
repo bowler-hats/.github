@@ -1756,8 +1756,8 @@ class Judge(unittest.TestCase):
             self.assertEqual(code, want, level)
             self.assertIn("draft", said)
             self.assertEqual(self.msgs(fake), [], "no API credit on a draft")
-        self.assertIn("::error title=garde juge::judged draft", out if want else self.judge_out(
-            analysis("judged"), FakeApi(draft=True))[2])
+            # The words tools/pret.sh reads to rerun the job.
+            self.assertIn("::%s title=garde juge::%s draft: not asked yet" % ("error" if want else "notice", level), out)
 
     def test_three_passes(self):
         fake = FakeApi()
