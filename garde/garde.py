@@ -2730,8 +2730,9 @@ def asked_before(ev):
     the run (its action and the pull request's draft state then) and counts its attempts (GITHUB_RUN_ATTEMPT, set by
     the runner): the judge is asked on the first attempt of a run started by a ready pull request, or on the second of
     one started by a draft (the rerun once it is ready, as tools/pret.sh does). Any other attempt, or a run started by
-    reopening the pull request, could draw the model again until it passes: the owner signs instead. A new commit
-    starts a new run, and the judge reads the whole pull request again."""
+    reopening the pull request, could draw the model again until it passes: the owner signs instead. The count is the
+    run's: a rerun of garde or verrou also spends an attempt. A new commit, a force-push back or a new pull request on
+    the same head starts a new run that asks again, each kept on the pull request's timeline (README, residual risks)."""
     attempt = run_attempt()
     if attempt is None:
         return "unreadable run attempt"
@@ -2901,14 +2902,16 @@ def main_modes(argv=None):
 
 def main_juge(argv):
     """Mode juge: a failure before the judge is asked (event, analysis, the owner's comments) cannot tell what the
-    pull request is, so it fails the job (GH-100), said in the summary: rerun it."""
+    pull request is, so it fails the job (GH-100), said in the summary: rerun it (on a judged pull request, the
+    attempt that asks is spent: the rerun waits for the owner's signature)."""
     try:
         return main_modes(argv)
     except (Exception, SystemExit) as e:  # noqa: BLE001 - said, then red
         if isinstance(e, SystemExit) and e.code in (0, None):
             return 0
         try:
-            summary("juge: failure before asking (%s: %s); rerun this job" % (type(e).__name__, str(e)[:300]))
+            summary("juge: failure before asking (%s: %s); rerun this job (on a judged pull request, the rerun asks for "
+                    "the owner's signature instead of the model)" % (type(e).__name__, str(e)[:300]))
         except Exception:  # noqa: BLE001
             pass
         print("::error title=garde juge::failure before asking: %s" % type(e).__name__)

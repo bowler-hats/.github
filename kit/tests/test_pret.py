@@ -403,9 +403,16 @@ class Pret(unittest.TestCase):
                                          "started_at": "2999-01-01T00:00:00Z", "completed_at": OLD,
                                          "annotations": draft, "app": {"slug": "github-actions"}})
         start = json.loads(json.dumps(self.state))
-        r = self.run_pret()
+        r = self.run_pret(PRET_TIMEOUT="20")  # ran on the draft: rerun once, now ready, and the rerun decides
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/304/rerun"], self.calls())
+        self.state = json.loads(json.dumps(start))
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "failure"}  # still says draft: no loop
+        mark = len(self.calls())
+        r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 4, r.stderr)
-        self.assertIn("without asking for the owner's signature", r.stderr)
+        self.assertIn("ran on a draft and was not asked", r.stderr)
+        self.assertEqual(len([c for c in self.calls()[mark:] if c[-1].endswith("/rerun")]), 1)
         self.state = start
         self.state["check_runs"][-1]["annotations"] = asks
         self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}

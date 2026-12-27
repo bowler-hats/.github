@@ -408,41 +408,51 @@ approval_link() {
 # head that started before this run marked it ready runs again once its workflow run is over, whatever it gave (on a
 # draft it passes without asking the model, ORG-6.8).
 stale=""
+draft_rerun=""
 rerun_judge() {
-  local until ids id run out
+  local ids id
   [ -n "$ready_at" ] || return 0
   ids=$(runs | jq -r --arg t "$ready_at" '.check_runs[]
           | select(.name == "juge" and .started_at < $t) | .id') ||
     die "cannot read the checks of $head"
-  for id in $ids; do
-    until=$(deadline)
-    while :; do
-      run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
-      if [ "$(jq -r .status <<<"$run")" = completed ]; then
-        if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
-        # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
-        case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
-      fi
-      over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
-      sleep "$PRET_WAIT"
-    done
-    say "reran the guard's judge (job $id)"
-    stale="$stale $id"
-  done
+  for id in $ids; do rerun_job "$id"; done
 }
 
-# Whether the latest failed juge of the head asks for the owner's signature (GH-100), told by its annotation.
-judge_asks_owner() {
-  local id
+# Reruns the guard's judge (job $1) once its workflow run is over, and counts its old run as stale.
+rerun_job() {
+  local id=$1 until run out
+  until=$(deadline)
+  while :; do
+    run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
+    if [ "$(jq -r .status <<<"$run")" = completed ]; then
+      if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
+      # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
+      case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
+    fi
+    over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
+    sleep "$PRET_WAIT"
+  done
+  say "reran the guard's judge (job $id)"
+  stale="$stale $id"
+}
+
+# What the latest failed juge of the head says in its annotation (GH-100): "owner" when it asks for the owner's
+# signature, "draft <id>" when it ran on a judged draft without asking the model, nothing otherwise.
+judge_says() {
+  local id notes
   id=$(jq -r '[.check_runs[] | select(.name == "juge" and .app.slug == "github-actions")] | max_by(.id) | .id // empty' <<<"$1")
-  [ -n "$id" ] || return 1
-  api "repos/$repo/check-runs/$id/annotations?per_page=50" |
-    jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' >/dev/null
+  [ -n "$id" ] || return 0
+  notes=$(api "repos/$repo/check-runs/$id/annotations?per_page=50") || die "cannot read the annotations of check run $id"
+  if jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' <<<"$notes" >/dev/null; then
+    echo owner
+  elif jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | startswith("judged draft: not asked yet")))' <<<"$notes" >/dev/null; then
+    echo "draft $id"
+  fi
 }
 
 # 6. Every check of the head, the required ones present, then the merge at that head.
 wait_checks() {
-  local until data wf pending failed state missing name owner
+  local until data wf pending failed state missing name owner says
   until=$(deadline)
   sleep "$PRET_SETTLE" # checks of a new head take a few seconds to appear
   while :; do
@@ -491,10 +501,24 @@ wait_checks() {
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
     # The guard's jobs that wait for the owner's signature: verrou (sensitive), juge (judged, GH-100).
     case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
-    # A red juge waits for the owner only when it says so (its annotation); a judged draft not asked yet, or a failure
-    # before asking, is rerun instead.
-    if [[ " $owner " == *" juge "* ]] && ! judge_asks_owner "$data"; then
-      stop "the job juge failed without asking for the owner's signature (a judged draft not asked yet, or a failure before asking: read its summary); rerun the job juge once the pull request is ready, then run this script again" 4
+    # A red juge waits for the owner only when it says so (its annotation). One that ran on the judged draft without
+    # asking the model (its run may have started, or read the pull request, before this run marked it ready) is rerun
+    # once, now that it is ready: the guard asks the model on that rerun. Any other red juge (a failure before asking)
+    # stops here: read its summary.
+    if [[ " $owner " == *" juge "* ]]; then
+      says=$(judge_says "$data")
+      case "$says" in
+        owner) ;;
+        "draft "*)
+          if [ -z "$draft_rerun" ] && [ "$(pr | jq -r .draft)" = false ]; then
+            draft_rerun=1
+            rerun_job "${says#draft }"
+            sleep "$PRET_WAIT"
+            continue
+          fi
+          stop "the job juge ran on a draft and was not asked: the pull request must be ready when it reruns (on a judged pull request, a later rerun asks for the owner's signature instead of the model)" 4 ;;
+        *) stop "the job juge failed before asking the judge (read its summary); on a judged pull request, its rerun asks for the owner's signature instead of the model" 4 ;;
+      esac
     fi
     if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then

@@ -1440,7 +1440,9 @@ class Judge(unittest.TestCase):
     def judge(self, a, fake, env=JUDGE_ENV, **kw):
         return self.judge_out(a, fake, env, **kw)[0]
 
-    def judge_out(self, a, fake, env=JUDGE_ENV, passkeys=None, page="https://approve.example/"):
+    def judge_out(self, a, fake, env=JUDGE_ENV, passkeys=None, page="https://approve.example/", attempt="1"):
+        """The run's attempt is 1 unless given: the suite gives the same result when its own CI job is rerun."""
+        env = dict(env, GITHUB_RUN_ATTEMPT=attempt)
         said = []
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
@@ -1705,8 +1707,7 @@ class Judge(unittest.TestCase):
         fake = FakeApi(verdicts=("BLOCK",) + ("PASS",) * 6)
         self.assertEqual(self.judge(analysis("judged"), fake), 1)
         for attempt in ("2", "3"):
-            with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": attempt}):
-                code, said, out = self.judge_out(analysis("judged"), fake)
+            code, said, out = self.judge_out(analysis("judged"), fake, attempt=attempt)
             self.assertEqual(code, 1, attempt)
             self.assertIn("not asked again (attempt %s of a run started by a ready pull request)" % attempt, said)
             self.assertIn("needs the owner's approval of its head commit", out)
@@ -1714,8 +1715,7 @@ class Judge(unittest.TestCase):
         key = Passkey()
         ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
         fake.comments = [ok]
-        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "4"}):
-            self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry]), 0)
+        self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry], attempt="4"), 0)
 
     def test_asked_once_per_run(self):
         """A run started by a draft asks on its second attempt (the rerun once ready), never on a third; a run started
@@ -1726,17 +1726,15 @@ class Judge(unittest.TestCase):
         for change, attempt, want, asked in cases:
             with self.subTest(change=change, attempt=attempt):
                 fake = FakeApi()
-                with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": attempt}), \
-                        mock.patch.dict(EV, change):
-                    code, said, out = self.judge_out(analysis("judged"), fake)
+                with mock.patch.dict(EV, change):
+                    code, said, out = self.judge_out(analysis("judged"), fake, attempt=attempt)
                 self.assertEqual(code, want)
                 self.assertEqual(len(self.msgs(fake)), asked)
-        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}), mock.patch.dict(EV, {"draft": True}):
+        with mock.patch.dict(EV, {"draft": True}):
             code, said, out = self.judge_out(analysis("judged"), FakeApi())
         self.assertIn("::error title=garde juge::judged draft", out, "started on a draft: a rerun, not a signature")
         self.assertNotIn("owner's approval", out)
-        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "5"}):
-            self.assertEqual(self.judge(analysis("sensitive"), FakeApi()), 0)
+        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(), attempt="5"), 0)
 
     def test_retry_asks_only_the_missing_answers(self):
         fake = FakeApi(verdicts=("PASS", "PASS", "PASS"))
