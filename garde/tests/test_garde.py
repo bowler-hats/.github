@@ -1367,7 +1367,7 @@ def analysis(level, rights=False):
 
 
 EV = {"repo": "example/example", "repo_id": REPO_ID, "base": "HEAD", "head": "HEAD", "head_sha": "a" * 40,
-      "number": 5, "draft": False}
+      "number": 5, "draft": False, "action": "synchronize"}
 JUDGE_ENV = {"GARDE_FEDERATION_RULE_ID": "fdrl_1", "GARDE_ORGANIZATION_ID": "org", "GARDE_SERVICE_ACCOUNT_ID": "svac_1",
              "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "rt",
              "GH_TOKEN": "gh", "GITHUB_API_URL": "https://api.example"}
@@ -1698,6 +1698,45 @@ class Judge(unittest.TestCase):
                 code, said, out = self.judge_out(analysis("judged"), flaky)
             self.assertEqual(code, 1, order)
             self.assertIn("no verdict (JudgeTimeout)", said)
+
+    def test_an_objection_stands_on_a_rerun(self):
+        """GH-100: a BLOCK, then the job rerun on the same head: not asked again, still red until the owner signs; the
+        signed line then lets it pass."""
+        fake = FakeApi(verdicts=("BLOCK",) + ("PASS",) * 6)
+        self.assertEqual(self.judge(analysis("judged"), fake), 1)
+        for attempt in ("2", "3"):
+            with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": attempt}):
+                code, said, out = self.judge_out(analysis("judged"), fake)
+            self.assertEqual(code, 1, attempt)
+            self.assertIn("not asked again (attempt %s of a run started by a ready pull request)" % attempt, said)
+            self.assertIn("needs the owner's approval of its head commit", out)
+        self.assertEqual(len(self.msgs(fake)), 1, "the model is asked once")
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake.comments = [ok]
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "4"}):
+            self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry]), 0)
+
+    def test_asked_once_per_run(self):
+        """A run started by a draft asks on its second attempt (the rerun once ready), never on a third; a run started
+        by reopening the pull request does not ask; a sensitive pull request keeps its opinion on any attempt."""
+        cases = [({"draft": True}, "2", 0, 3), ({"draft": True}, "3", 1, 0), ({"draft": True}, "1", 1, 0),
+                 ({"action": "reopened"}, "1", 1, 0), ({"action": "edited"}, "1", 1, 0), ({}, "1", 0, 3),
+                 ({"action": "opened"}, "1", 0, 3)]
+        for change, attempt, want, asked in cases:
+            with self.subTest(change=change, attempt=attempt):
+                fake = FakeApi()
+                with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": attempt}), \
+                        mock.patch.dict(EV, change):
+                    code, said, out = self.judge_out(analysis("judged"), fake)
+                self.assertEqual(code, want)
+                self.assertEqual(len(self.msgs(fake)), asked)
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}), mock.patch.dict(EV, {"draft": True}):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertIn("::error title=garde juge::judged draft", out, "started on a draft: a rerun, not a signature")
+        self.assertNotIn("owner's approval", out)
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "5"}):
+            self.assertEqual(self.judge(analysis("sensitive"), FakeApi()), 0)
 
     def test_retry_asks_only_the_missing_answers(self):
         fake = FakeApi(verdicts=("PASS", "PASS", "PASS"))

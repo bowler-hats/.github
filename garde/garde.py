@@ -2432,11 +2432,12 @@ def event():
         mg = ev["merge_group"]
         m = re.search(r"/pr-(\d+)-", mg.get("head_ref", ""))
         return dict(repo=repo, repo_id=repo_id, base=mg["base_sha"], head="HEAD", head_sha=mg["head_sha"],
-                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private)
+                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private,
+                    action="merge_group")
     pr = ev["pull_request"]
     return dict(repo=repo, repo_id=repo_id, base=pr["base"]["sha"], head="HEAD", head_sha=pr["head"]["sha"],
                 number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"),
-                private=private)
+                private=private, action=ev.get("action") or "")
 
 
 def api(method, url, token, body=None, headers=None, timeout=120):
@@ -2717,6 +2718,31 @@ def needs_signature(a, garde_dir, ev, why):
     return 1
 
 
+def run_attempt():
+    try:
+        return int(os.environ.get("GITHUB_RUN_ATTEMPT") or "1")
+    except ValueError:
+        return None
+
+
+def asked_before(ev):
+    """Why the judge may already have answered on this head, or None (GH-100). A rerun keeps the event that started
+    the run (its action and the pull request's draft state then) and counts its attempts (GITHUB_RUN_ATTEMPT, set by
+    the runner): the judge is asked on the first attempt of a run started by a ready pull request, or on the second of
+    one started by a draft (the rerun once it is ready, as tools/pret.sh does). Any other attempt, or a run started by
+    reopening the pull request, could draw the model again until it passes: the owner signs instead. A new commit
+    starts a new run, and the judge reads the whole pull request again."""
+    attempt = run_attempt()
+    if attempt is None:
+        return "unreadable run attempt"
+    action = ev.get("action", "")
+    if action not in ("opened", "synchronize", "merge_group"):
+        return "run started by a %r event" % action
+    if attempt != (2 if ev.get("draft") else 1):
+        return "attempt %d of a run started by a %s pull request" % (attempt, "draft" if ev.get("draft") else "ready")
+    return None
+
+
 def judge(a, ev, target, garde_dir=None):
     """The judge (ORG-6.8, GH-100). On a sensitive pull request, an opinion only: the owner signs it anyway (verrou).
     On a judged one, three answers of the model: all PASS and the job passes; a BLOCK, an answer cut, refused or
@@ -2741,12 +2767,19 @@ def judge(a, ev, target, garde_dir=None):
             return 0
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
-        if pr.get("draft"):
+        # A run started by a draft is not asked on its first attempt, even if the pull request is ready by now: its
+        # rerun asks (asked_before).
+        if pr.get("draft") or (judged and ev.get("draft") and run_attempt() == 1):
             summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready%s" % (
                 a.level, ": a judged draft stays red until then" if judged else " for its opinion"))
             if judged:
                 print("::error title=garde juge::judged draft: not asked yet; rerun this job once it is ready")
             return 1 if judged else 0
+    if judged:
+        why = asked_before(ev)
+        if why:
+            summary("juge: not asked again (%s)" % why)
+            return needs_signature(a, garde_dir, ev, "the judge is asked once per head (%s)" % why)
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
     try:
