@@ -1,3 +1,0 @@
-kind: Fix
-body: tools/pret.sh reruns the guard's judge only when it was not asked because the pull request was a draft, as its annotation says. It used to rerun one that had already passed on the same head, after a stop on a red check, and the guard then asked for the owner's signature.
-time: 2026-12-27T20:45:00Z

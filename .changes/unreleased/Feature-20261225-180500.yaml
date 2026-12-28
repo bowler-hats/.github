@@ -1,3 +1,0 @@
-kind: Feature
-body: The weekly image scan can read an image's latest tag instead of the version of the latest release (input latest). A repository whose releases do not all rebuild their image can now use it, since its latest release may have no image of its own.
-time: 2026-12-25T18:05:00.000000000Z

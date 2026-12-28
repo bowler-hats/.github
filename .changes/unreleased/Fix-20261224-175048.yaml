@@ -1,3 +1,0 @@
-kind: Fix
-body: The shared version check now also runs when a repository's check is started by hand or on a schedule, against the default branch, or against the parent commit when the default branch already holds the commit. It refused those runs before, so its job always failed.
-time: 2026-12-24T17:50:48.3863274Z
