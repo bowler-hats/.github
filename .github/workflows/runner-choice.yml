@@ -75,11 +75,13 @@ jobs:
           # Each read is bounded (two tries, 20 s in all, Retry-After included), and no pause starts past the deadline:
           # the job ends well inside its timeout, which would fail it instead of falling back.
           for ((i = 1; i <= READS; i++)); do
-            n=$(curl -fsS --max-time 10 --retry 1 --retry-max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
+            if ! n=$(curl -fsS --max-time 10 --retry 1 --retry-max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
                   -H "Accept: application/vnd.github+json" "$API/orgs/$ORG/actions/runners?per_page=100" \
                 | jq -e '[.runners[] | select(.status == "online" and any(.labels[]; .name == "docker"))] | length') \
-              && [[ $n =~ ^[0-9]+$ ]] \
-              || { echo "::warning::runners unreadable (RUNNER_STATUS_TOKEN expired, refused or not approved?): GitHub's runner"; choose "$FALLBACK"; }
+                || ! [[ $n =~ ^[0-9]+$ ]]; then
+              echo "::warning::runners unreadable (RUNNER_STATUS_TOKEN expired, refused or not approved?): GitHub's runner"
+              choose "$FALLBACK"
+            fi
             if (( n > 0 )); then choose "$RUNNER"; fi
             (( i < READS )) || break
             (( SECONDS + PAUSE + 25 < DEADLINE )) || { echo "::warning::no time left to read again"; break; }
