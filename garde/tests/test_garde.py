@@ -676,6 +676,55 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+def two_jobs(yml):
+    """garde.yml in the two-job form of GH-92: verrou removed, juge running juge-verrou with the union of rights."""
+    out = yml[:yml.index("  verrou:")]
+    out = out.replace("      pull-requests: read\n      id-token: write\n",
+                      "      pull-requests: read\n      issues: read\n      id-token: write\n", 1)
+    assert out.count("garde.py juge --target") == 1
+    return out.replace("garde.py juge --target", "garde.py juge-verrou --target")
+
+
+class OneJobJudgeAndLock(unittest.TestCase):
+    """GH-92: G11 accepts garde.yml with the judge and the lock in one job, exactly, beside the three-job form."""
+
+    def core(self, yml):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            files = own_files()
+            write_tree(repo, files)
+            base = commit(repo, "base")
+            write_tree(repo, {".github/workflows/garde.yml": yml(files[".github/workflows/garde.yml"])})
+            head = commit(repo, "head")
+            a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
+            return [b for b in a.blocks if b[0] == "G11"]
+
+    def test_the_two_job_form_passes(self):
+        self.assertEqual(self.core(two_jobs), [])
+
+    def test_departures_block(self):
+        cases = {
+            "the judge alone, no lock": lambda y: two_jobs(y).replace("juge-verrou --target", "juge --target"),
+            "the lock alone, no judge": lambda y: two_jobs(y).replace("juge-verrou --target", "verrou --target"),
+            "without issues: read": lambda y: two_jobs(y).replace("      issues: read\n", "", 1),
+            "without id-token": lambda y: two_jobs(y).replace("      id-token: write\n", "", 1),
+            "a right more": lambda y: two_jobs(y).replace("      issues: read\n", "      issues: write\n", 1),
+            "juge-verrou in the three-job form": lambda y: y.replace("garde.py juge --target",
+                                                                     "garde.py juge-verrou --target"),
+            "three-job form with the union of rights": lambda y: y.replace(
+                "      pull-requests: read\n      id-token: write\n",
+                "      pull-requests: read\n      issues: read\n      id-token: write\n", 1),
+            "garde and verrou only": lambda y: y[:y.index("  juge:")] + y[y.index("  verrou:"):],
+            "a condition on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    if: false\n", 1),
+            "needs on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    needs: garde\n", 1),
+            "a job named as another": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    name: verrou\n", 1),
+            "a job name in the three-job form": lambda y: y.replace("  garde:\n", "  garde:\n    name: garde\n", 1),
+        }
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(self.core(change), name)
+
+
 class TreePrefetch(unittest.TestCase):
     """GH-59: files read in one batch are the same text as files read one by one."""
 

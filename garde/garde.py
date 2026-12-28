@@ -2109,6 +2109,14 @@ JOB_RUNS = {
              PY + "juge --target target --garde .garde"],
     "verrou": ['bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only',
                PY + "verrou --target target --garde .garde"]}
+# GH-92: the judge and the lock in one job, which computes the level itself (no third-party tool runs there, unlike in
+# garde): two jobs a head instead of three. Accepted beside the three-job form, exactly, so that garde.yml can move to it
+# in a pull request of its own, which brings the mode juge-verrou too: until then that command does not exist and the
+# job fails. Its rights are the union of the two jobs' rights; neither form may mix with the other.
+JOB_PERMISSIONS_2 = {"garde": JOB_PERMISSIONS["garde"],
+                     "juge": {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write"}}
+JOB_RUNS_2 = {"garde": JOB_RUNS["garde"],
+              "juge": [JOB_RUNS["juge"][0], PY + "juge-verrou --target target --garde .garde"]}
 STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
@@ -2162,19 +2170,23 @@ def noyau(a, head):
         if k in FORBIDDEN_KEYS:
             bad("key %s not allowed in garde.yml (at jobs%s)" % (k, where))
     jobs = jobs_of(wf)
-    if set(jobs) != set(JOB_PERMISSIONS):
-        bad("jobs must be garde, juge and verrou, found %s" % sorted(jobs))
+    permissions, runs = JOB_PERMISSIONS, JOB_RUNS
+    if set(jobs) == set(JOB_PERMISSIONS_2):
+        permissions, runs = JOB_PERMISSIONS_2, JOB_RUNS_2
+    elif set(jobs) != set(JOB_PERMISSIONS):
+        bad("jobs must be garde, juge and verrou, or garde and juge (GH-92), found %s" % sorted(jobs))
     for name, job in jobs.items():
-        if not isinstance(job, dict) or name not in JOB_PERMISSIONS:
+        if not isinstance(job, dict) or name not in permissions:
             continue
-        extra = set(job) - {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
+        # No job name: a job named as another would mislead the tools that read check runs by name.
+        extra = set(job) - {"runs-on", "timeout-minutes", "permissions", "steps"}
         if extra:
             bad("job %s: unexpected keys %s" % (name, sorted(extra)))
         if not (isinstance(job.get("runs-on"), str) and job["runs-on"].startswith("ubuntu-") and
                 job["runs-on"] in HOSTED_LABELS):
             bad("job %s: runs-on must be a GitHub-hosted ubuntu label" % name)
-        if job.get("permissions") != JOB_PERMISSIONS[name]:
-            bad("job %s: permissions must be %s" % (name, JOB_PERMISSIONS[name]))
+        if job.get("permissions") != permissions[name]:
+            bad("job %s: permissions must be %s" % (name, permissions[name]))
         steps = [st if isinstance(st, dict) else {} for st in job.get("steps") or []]
         if len(steps) != 5:
             bad("job %s: must have exactly 5 steps" % name)
@@ -2188,7 +2200,7 @@ def noyau(a, head):
             if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(st.get("uses", ""))) or \
                     st.get("with") not in wants or set(st) - {"name", "uses", "with"}:
                 bad("job %s: checkout of %s must be exactly %s, pinned by commit" % (name, what, want))
-        for st, cmd in zip(rest, JOB_RUNS[name], strict=True):
+        for st, cmd in zip(rest, runs[name], strict=True):
             if st.get("run") != cmd or set(st) - {"name", "run", "env"}:
                 bad("job %s: step must run exactly %s" % (name, cmd))
             env = st.get("env") or {}
