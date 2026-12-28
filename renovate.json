@@ -34,6 +34,15 @@
       ],
       "groupName": "guard pins",
       "automerge": false
+    },
+    {
+      "description": "actionlint apart from the other pins: raising it comes with a review of garde/config/actionlint.yaml (the messages it ignores), so Renovate proposes it only once it is asked for on the dashboard.",
+      "matchPackageNames": [
+        "rhysd/actionlint"
+      ],
+      "groupName": "actionlint",
+      "dependencyDashboardApproval": true,
+      "automerge": false
     }
   ]
 }
