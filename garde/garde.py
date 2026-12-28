@@ -991,6 +991,19 @@ def needs(job):
     return set(map(str, [n] if isinstance(n, str) else n))
 
 
+RUNNER_CHOICE = re.compile(r"^bowler-hats/\.github/\.github/workflows/runner-choice\.yml@[0-9a-f]{40}\Z")
+
+
+def tested_needs(jobs, job):
+    """The needs of a job but the organization's runner choices (GH-94), which test nothing: a job that runs whatever
+    they gave (on its fallback runner) hides no failure. A runner choice that has needs of its own counts, since it
+    would hide theirs."""
+    def chooses(n):
+        j = jobs.get(n)
+        return isinstance(j, dict) and RUNNER_CHOICE.match(str(j.get("uses", ""))) and not needs(j)
+    return {n for n in needs(job) if not chooses(n)}
+
+
 def chain(jobs, name, seen=None):
     """A job and every job it needs, transitively."""
     seen = set() if seen is None else seen
@@ -1164,11 +1177,13 @@ def check_job(a, base, head):
                 a.block("G6", "%s: condition %r on %s" % (path, cond, what))
             if "defaults" in hj and norm(hj.get("defaults")) != norm(bj.get("defaults")):
                 a.block("G6", "%s: defaults on %s (a shell can replace every command)" % (path, what))
-            # always() on a job with needs runs it whatever they gave: it must then read their results.
-            reads = re.search(r"needs\.(\*|[\w-]+)\.result|contains\(\s*needs\.\*\.result", norm(hj.get("steps")))
+            # always() on a job with needs runs it whatever they gave: it must then read their results (the runner
+            # choice's alone says nothing of the others).
+            read = set(re.findall(r"needs\.(\*|[\w-]+)\.result", norm(hj.get("steps"))))
+            reads = "*" in read or read - (needs(hj) - tested_needs(hjobs, hj))
             if cond is not None and check_if_allowed(cond) and runs_whatever(cond) and \
-                    (str(cond).strip() != str(bj.get("if", "")).strip() or needs(hj) - needs(bj)) and needs(hj) and \
-                    not reads:
+                    (str(cond).strip() != str(bj.get("if", "")).strip() or
+                     tested_needs(hjobs, hj) - tested_needs(bjobs, bj)) and tested_needs(hjobs, hj) and not reads:
                 a.block("G6", "%s: %s runs whatever its needs gave (%s) without reading their results" %
                         (path, what, cond))
             if "${{" in norm(hj.get("strategy")) and norm(hj.get("strategy")) != norm(bj.get("strategy")):

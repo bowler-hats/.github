@@ -1,0 +1,3 @@
+kind: Fix
+body: The guard no longer blocks a job of the check chain that runs whatever the organization's runner choice gave, on its fallback runner, as this repository's README shows it. The runner choice, pinned by commit and without needs of its own, tests nothing, so its failure hides none; any other need must still have its result read.
+time: 2026-12-28T09:15:00.000000000Z

@@ -1,0 +1,3 @@
+why: "The organization's common check, called the same way, is a test: only the runner choice may fail unread."
+patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  runner:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@0000000000000000000000000000000000000000 # v1.0.0\n    permissions: {}\n  check:\n    needs: [runner]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "sensitive", "blocks": ["G6"]}

@@ -1,0 +1,4 @@
+why: "The runner choice called by branch, not by commit: what it runs is not fixed, so it is not taken for the runner choice."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  runner:\n    uses: bowler-hats/.github/.github/workflows/runner-choice.yml@main # v1.0.0\n    permissions: {}\n  build:\n    needs: [runner]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "sensitive", "blocks": ["G6"]}
