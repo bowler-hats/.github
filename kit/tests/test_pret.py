@@ -326,12 +326,13 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
 
-    def test_keeps_a_judge_that_passed(self):
+    def test_reruns_a_judge_that_passed_on_the_draft(self):
+        # On a draft the judge passes without asking the model (ORG-6.8): its opinion comes from the rerun.
         self.commit("dev/notes.md", "notes\n")
         self.judge(conclusion="success")
-        r = self.run_pret()
+        r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
     def test_retries_the_rerun_while_the_guard_run_is_busy(self):
         self.commit("dev/notes.md", "notes\n")
@@ -349,19 +350,19 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
-    def test_keeps_a_judge_that_passes_once_finished(self):
+    def test_reruns_a_judge_that_passes_once_finished(self):
         self.commit("dev/notes.md", "notes\n")
         self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
         self.state["complete_as"] = "success"
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
 
     def test_does_not_rerun_a_judge_started_once_ready(self):
         self.commit("dev/notes.md", "notes\n")
         self.judge(started_at="2999-01-01T00:00:00Z")  # started after this run marked the pull request ready
         r = self.run_pret()
-        self.assertEqual(r.returncode, 4)
+        self.assertEqual(r.returncode, 4)  # red without asking for the owner (no annotation saying so): rerun it
         self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
 
     def test_waits_for_a_required_check_skipped_on_the_draft(self):
@@ -389,6 +390,42 @@ class Pret(unittest.TestCase):
         self.assertIn("the approval link for head", r.stderr)
         self.assertNotIn("merged", self.after)
         self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_stops_on_a_judged_pull_request_the_judge_objects_to(self):
+        """GH-100: a failed juge waits for the owner's signature as a failed verrou does (exit 3, back to draft); with
+        another failed check it is a failure (exit 4)."""
+        self.commit("dev/notes.md", "notes\n")
+        asks = [{"title": "garde juge", "annotation_level": "failure", "message": "judged pull request: the judge "
+                 "objects; it needs the owner's approval of its head commit"}]
+        draft = [{"title": "garde juge", "annotation_level": "failure",
+                  "message": "judged draft: not asked yet; rerun this job once it is ready"}]
+        self.state["check_runs"].append({"id": 304, "name": "juge", "status": "completed", "conclusion": "failure",
+                                         "started_at": "2999-01-01T00:00:00Z", "completed_at": OLD,
+                                         "annotations": draft, "app": {"slug": "github-actions"}})
+        start = json.loads(json.dumps(self.state))
+        r = self.run_pret(PRET_TIMEOUT="20")  # ran on the draft: rerun once, now ready, and the rerun decides
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/304/rerun"], self.calls())
+        self.state = json.loads(json.dumps(start))
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "failure"}  # still says draft: no loop
+        mark = len(self.calls())
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("ran on a draft and was not asked", r.stderr)
+        self.assertEqual(len([c for c in self.calls()[mark:] if c[-1].endswith("/rerun")]), 1)
+        self.state = start
+        self.state["check_runs"][-1]["annotations"] = asks
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("juge failed", r.stderr)
+        self.assertIn("The guard waits for the owner's signature", json.dumps(self.after["comments"]))
+        self.assertIn("rerun the job juge", r.stderr)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        self.state = self.after
+        self.state["check_runs"][0].update(conclusion="failure")
+        r = self.run_pret()
+        self.assertEqual(r.returncode, 4, r.stderr)
 
     PAGE = "https://approve.example/"
 

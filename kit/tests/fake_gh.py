@@ -138,6 +138,11 @@ if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", rout
                 del w["complete_after"]
     save()
     out({"total_count": len(state.get("workflow_runs", [])), "workflow_runs": state.get("workflow_runs", [])})
+if method == "GET" and re.fullmatch(r"check-runs/\d+/annotations\?.*", route):
+    for r in state["check_runs"]:
+        if str(r["id"]) == route.split("/")[1]:
+            out(r.get("annotations", []))
+    sys.exit("fake gh: no check run " + route)
 if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
     for r in state["check_runs"]:
         if str(r["id"]) == route.split("/")[1]:

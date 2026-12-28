@@ -7,8 +7,9 @@ set -euo pipefail
 dir=$1
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$dir"
-python3 -m venv "$dir/venv"
-"$dir/venv/bin/python" -m pip install --disable-pip-version-check --quiet --no-deps --only-binary :all: \
+# -I: neither the PYTHON* variables, the user's site-packages nor a module in the current folder load (GH-86)
+python3 -I -m venv "$dir/venv"
+"$dir/venv/bin/python" -I -m pip install --disable-pip-version-check --quiet --no-deps --only-binary :all: \
   --require-hashes -r "$here/requirements.txt"
 [ "${2:-}" = "--python-only" ] && exit 0
 # shellcheck source=garde/tools.env

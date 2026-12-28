@@ -6,8 +6,9 @@ Modes (first argument):
           network), core of the guard;
           prints the level of the pull request (ordinary, judged, sensitive); exit 1 when something blocks.
   juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
-          federation); a draft waits (exit 1); an outage (network, 5xx, 429) fails only a sensitive change or a job
-          that holds rights, any other failure fails.
+          federation), their cost in the summary. Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1
+          on an objection or no verdict until the owner signs the head; an outage or a spent credit gives no opinion,
+          a warning, exit 0. Not asked on a draft (red when judged).
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
@@ -19,6 +20,7 @@ that started it. Standard library and PyYAML only.
 """
 
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import difflib
@@ -474,7 +476,7 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
-        self.rights_changed = False
+        self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
         if LEVELS.index(level) > LEVELS.index(self.level):
@@ -756,8 +758,8 @@ def compare_workflows(a, base, head, exceptions):
             if (new and new <= RUNNER_CAPS and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
                     and "workflow_call" not in triggers(hw)):
                 # A runner choice grants no right (rule 3): in a private repository, on a workflow without a risky
-                # trigger, moving a job to the organization's own runners and back is judged, never waved through:
-                # an outage of the judge fails it, and a job that holds rights says so. A reusable workflow stays
+                # trigger, moving a job to the organization's own runners and back is judged, never waved through,
+                # and a job that holds rights says so. A reusable workflow stays
                 # sensitive: its callers' triggers, which may be risky, are not read here.
                 a.raise_to("judged", "%s job %s: new runner choice %s (private repository)" %
                            (path, name, ", ".join(sorted(new))), path)
@@ -811,10 +813,91 @@ def chain(jobs, name, seen=None):
     return seen
 
 
+SAFE_EVENT_NE = re.compile(r"^github\.event_name\s*!=\s*'([\w-]+)'$")
+# Events whose runs never report a check on a pull request's head or merge-queue commit: a schedule runs on the
+# default branch. Any other event (push, workflow_dispatch...) can run the same workflow on that commit, and a check
+# its condition skips there reports success, so `github.event_name != 'push'` is not safe (GH-72). Expressions
+# compare strings without case, so the event is compared in lower case.
+SAFE_SKIP_EVENTS = {"schedule"}
+
+
+def _atoms(cond):
+    """Top-level && parts of a condition, outer ${{ }} and parentheses removed; None if it cannot be split (an
+    unbalanced parenthesis or quote, a top-level ||)."""
+    c = str(cond).strip()
+    if c.startswith("${{") and c.endswith("}}"):
+        c = c[3:-2].strip()
+    parts, depth, cur, i = [], 0, "", 0
+    while i < len(c):
+        ch = c[i]
+        if ch in "'\"":
+            j = c.find(ch, i + 1)
+            if j < 0:
+                return None
+            cur += c[i:j + 1]
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        if depth == 0 and c.startswith("||", i):
+            return None                     # && binds tighter than ||: a top-level || cannot be split on &&
+        if depth == 0 and c.startswith("&&", i):
+            parts.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    if depth:
+        return None
+    parts.append(cur)
+    out = []
+    for p in parts:
+        p = p.strip()
+        while p.startswith("(") and p.endswith(")") and _balanced(p[1:-1]):
+            p = p[1:-1].strip()
+        out.append(p)
+    return out
+
+
+def _balanced(t):
+    d = 0
+    for ch in t:
+        d += ch == "("
+        d -= ch == ")"
+        if d < 0:
+            return False
+    return d == 0
+
+
+def check_if_allowed(cond):
+    """G6: a condition is safe on the check chain when every top-level && part is always(), !cancelled(), a draft
+    skip, or github.event_name != '<event>' for an event that never runs on a pull request's commit (GH-72)."""
+    if str(cond).strip() in CHECK_IF_ALLOWED:
+        return True
+    atoms = _atoms(cond)
+    if not atoms:
+        return False
+    for a_ in atoms:
+        m = SAFE_EVENT_NE.match(a_)
+        if a_ in CHECK_IF_ALLOWED or (m and m.group(1).lower() in SAFE_SKIP_EVENTS):
+            continue
+        return False
+    return True
+
+
+def runs_whatever(cond):
+    atoms = _atoms(cond) or []
+    return any(x in ("always()", "!cancelled()") for x in atoms)
+
+
 def can_skip_or_pass(job):
     """What lets a job be skipped or pass without its steps succeeding: its own condition, continue-on-error."""
     why = []
-    if "if" in job and str(job["if"]).strip() not in CHECK_IF_ALLOWED:
+    if "if" in job and not check_if_allowed(job["if"]):
         why.append("condition %r" % job["if"])
     if job.get("continue-on-error") not in (None, False):
         why.append("continue-on-error")
@@ -860,7 +943,7 @@ def check_job(a, base, head):
         a.block("G6", "several jobs named check (%s): a decoy can pass in place of the real one" %
                 ", ".join("%s job %s" % (p, n) for p, _, n, _ in hl))
     def judged(reason, path):
-        # A judged change of the check chain fails on a judge outage, like a job that holds rights.
+        # A judged change of the check chain counts as one that touches rights (rights_changed, in the report).
         a.raise_to("judged", reason, path)
         a.rights_changed = True
     for path, name in computed:
@@ -888,13 +971,13 @@ def check_job(a, base, head):
                 a.block("G6", "%s: continue-on-error on %s" % (path, what))
             cond = hj.get("if")
             if cond is not None and str(cond).strip() != str(bj.get("if", "")).strip() and \
-                    str(cond).strip() not in CHECK_IF_ALLOWED:
+                    not check_if_allowed(cond):
                 a.block("G6", "%s: condition %r on %s" % (path, cond, what))
             if "defaults" in hj and norm(hj.get("defaults")) != norm(bj.get("defaults")):
                 a.block("G6", "%s: defaults on %s (a shell can replace every command)" % (path, what))
             # always() on a job with needs runs it whatever they gave: it must then read their results.
             reads = re.search(r"needs\.(\*|[\w-]+)\.result|contains\(\s*needs\.\*\.result", norm(hj.get("steps")))
-            if cond is not None and str(cond).strip() in CHECK_IF_ALLOWED and "draft" not in str(cond) and \
+            if cond is not None and check_if_allowed(cond) and runs_whatever(cond) and \
                     (str(cond).strip() != str(bj.get("if", "")).strip() or needs(hj) - needs(bj)) and needs(hj) and \
                     not reads:
                 a.block("G6", "%s: %s runs whatever its needs gave (%s) without reading their results" %
@@ -916,7 +999,7 @@ def check_job(a, base, head):
                     a.block("G6", "%s: BASH_ENV written to GITHUB_ENV in %s" % (path, what))
                 if "shell" in st:
                     a.block("G6", "%s: shell %r on a step of %s" % (path, st["shell"], what))
-                if "if" in st and str(st["if"]).strip() not in CHECK_IF_ALLOWED:
+                if "if" in st and not check_if_allowed(st["if"]):
                     if jn == name:
                         a.block("G6", "%s: condition %r on a step of %s" % (path, st["if"], what))
                     else:
@@ -1627,16 +1710,16 @@ def instructions(a, base, head, changed, garde_dir):
             continue
         if ht is None:
             a.raise_to("judged", "%s: agent instructions removed" % path, path)
-            a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+            a.rights_changed = True  # instructions steer the agent
             continue
         if GARDE_BLOCK.sub("", bt or "") != GARDE_BLOCK.sub("", ht):
             a.raise_to("judged", "%s: prose changed" % path, path)
-            a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+            a.rights_changed = True  # instructions steer the agent
         bblocks, hblocks = GARDE_BLOCK.findall(bt or ""), GARDE_BLOCK.findall(ht)
         if model is None:
             if bblocks != hblocks:
                 a.raise_to("judged", "%s: <!-- garde --> block changed" % path, path)
-                a.rights_changed = True  # an outage of the judge fails: instructions steer the agent
+                a.rights_changed = True  # instructions steer the agent
         elif (bblocks or hblocks) and (len(hblocks) != 1 or hblocks[0].strip() != model):
             a.block("G7", "%s: the file must hold exactly one <!-- garde --> block, equal to garde/claude-block.md"
                     % path)
@@ -1666,7 +1749,7 @@ def pin_names(path, text):
 
 def preset_relaxed(a, base, head):
     """This repository's Renovate preset, which every repository of the organization extends: any change is judged
-    (an outage of the judge fails, as for a job that holds rights); G7 holds it to the floor it gives the others: its
+    (as a change to a job that holds rights); G7 holds it to the floor it gives the others: its
     top delay and the delay of its security fixes may not go down, no rule may add a shorter one, no setting may let
     pending versions through, and it may not be removed or made unreadable (GH-14)."""
     bt, ht = base.read(PRESET), head.read(PRESET)
@@ -1910,6 +1993,217 @@ def noyau(a, head):
         bad("garde.py lost GARDE_SOURCE or GARDE_REPO")
 
 
+# ---------------------------------------------------------------- G1 public identifiers of a chain (ORG-6.6)
+# A rule before a list (ORG-6.6): a gitleaks finding of the generic rule whose whole secret decodes as a public
+# identifier of a chain, its own checksum included, is not a credential. Only these formats, each fully decoded:
+# - an EVM address that carries its EIP-55 checksum: 0x + 40 hex in mixed case. A value all in lower or upper case
+#   carries no checksum and may be an old 40-hex token: it stays a finding;
+# - a Stellar public key or contract id (strkey): 56 base-32 characters, version byte 48 (account) or 16 (contract),
+#   35 bytes, CRC16-XModem right. A secret seed (version 144, S...) stays a finding.
+# What cannot be told apart stays a finding: 64 hex (a private key or a hash), 40 hex without 0x. The value is read
+# back from the commit (the report is redacted); when it cannot be read back exactly, the finding stays.
+_KECCAK_RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B,
+              0x0000000080000001, 0x8000000080008081, 0x8000000000008009, 0x000000000000008A, 0x0000000000000088,
+              0x0000000080008009, 0x000000008000000A, 0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+              0x8000000000008003, 0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+              0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008]
+_KECCAK_ROT = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
+
+
+def keccak256(data):
+    """Keccak-256 as Ethereum uses it (padding 0x01, not SHA3's 0x06); hashlib has only SHA3."""
+    m64 = (1 << 64) - 1
+    rot = lambda x, n: ((x << n) | (x >> (64 - n))) & m64 if n else x  # noqa: E731
+    rate = 136
+    msg = bytearray(data) + b"\x01"
+    msg += b"\x00" * (-len(msg) % rate)
+    msg[-1] |= 0x80
+    st = [[0] * 5 for _ in range(5)]
+    for off in range(0, len(msg), rate):
+        for i in range(rate // 8):
+            st[i % 5][i // 5] ^= int.from_bytes(msg[off + 8 * i:off + 8 * i + 8], "little")
+        for rc in _KECCAK_RC:
+            c = [st[x][0] ^ st[x][1] ^ st[x][2] ^ st[x][3] ^ st[x][4] for x in range(5)]
+            d = [c[(x - 1) % 5] ^ rot(c[(x + 1) % 5], 1) for x in range(5)]
+            st = [[st[x][y] ^ d[x] for y in range(5)] for x in range(5)]
+            b = [[0] * 5 for _ in range(5)]
+            for x in range(5):
+                for y in range(5):
+                    b[y][(2 * x + 3 * y) % 5] = rot(st[x][y], _KECCAK_ROT[x][y])
+            st = [[b[x][y] ^ ((~b[(x + 1) % 5][y]) & b[(x + 2) % 5][y]) for y in range(5)] for x in range(5)]
+            st[0][0] ^= rc
+    return b"".join(st[i % 5][i // 5].to_bytes(8, "little") for i in range(4))
+
+
+def evm_address(value):
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", value):
+        return None
+    body = value[2:]
+    letters = [ch for ch in body if ch.isalpha()]
+    if not letters or all(ch.islower() for ch in letters) or all(ch.isupper() for ch in letters):
+        return None                                  # no checksum carried: may be a 40-hex token
+    digest = keccak256(body.lower().encode("ascii")).hex()
+    for i, ch in enumerate(body):
+        if ch.isalpha() and (int(digest[i], 16) >= 8) != ch.isupper():
+            return None
+    return "EVM address (EIP-55 checksum)"
+
+
+def _crc16_xmodem(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+STELLAR_PUBLIC = {48: "Stellar account public key", 16: "Stellar contract id"}
+
+
+def stellar_public(value):
+    if not re.fullmatch(r"[A-Z2-7]{56}", value):
+        return None
+    try:
+        raw = base64.b32decode(value)
+    except (ValueError, TypeError):
+        return None
+    if len(raw) != 35 or raw[0] not in STELLAR_PUBLIC:
+        return None
+    if _crc16_xmodem(raw[:-2]).to_bytes(2, "little") != raw[-2:]:
+        return None
+    return STELLAR_PUBLIC[raw[0]]
+
+
+def public_chain_id(value):
+    return evm_address(value) or stellar_public(value)
+
+
+def _git_bytes(scan, *args):
+    """git in the analysis's own bare repository (`scan`: the objects gitleaks read, no grafts, no shallow file, no
+    refs/replace of the target), without the machine's configuration and with replacement objects off."""
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0",
+               GIT_NO_REPLACE_OBJECTS="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"):
+        env.pop(key, None)
+    r = subprocess.run(["git", "--no-replace-objects", "--git-dir", scan] + list(args), capture_output=True, env=env)
+    return r.stdout if r.returncode == 0 else None
+
+
+def finding_secret(scan, f):
+    """The secret of a redacted generic-api-key finding, read back from its commit (see finding_value)."""
+    found = finding_value(scan, f)
+    return found[0] if found else None
+
+
+def finding_value(scan, f):
+    """(secret, blob, end) of a redacted generic-api-key finding, read back from its commit, `end` being the byte
+    offset in the blob just after the secret; None unless read back exactly:
+    one line, one REDACTED in the match after a non-empty head, a commit with one parent at most (a merge's findings
+    come from --remerge-diff, whose paths and lines are not those of the merge's blobs) that changes the file, and the
+    match found at the reported byte columns (gitleaks counts bytes, not characters)."""
+    if f.get("RuleID") != "generic-api-key" or f.get("StartLine") != f.get("EndLine"):
+        return None
+    if any("decoded" in str(t) for t in f.get("Tags") or []):   # columns of the encoded text, match of the decoded
+        return None
+    parts = str(f.get("Match", "")).split("REDACTED")
+    if len(parts) != 2 or f.get("Secret") != "REDACTED":
+        return None
+    try:
+        line_no, start, end = int(f["StartLine"]), int(f["StartColumn"]), int(f["EndColumn"])
+        commit, path = str(f["Commit"]), str(f["File"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not path or "\n" in path:
+        return None
+    parents = _git_bytes(scan, "rev-list", "--parents", "-n", "1", commit)
+    if parents is None or len(parents.split()) > 2:
+        return None
+    changed = _git_bytes(scan, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit)
+    if changed is None or path.encode("utf-8") not in changed.split(b"\0"):
+        return None
+    blob = _git_bytes(scan, "cat-file", "blob", "%s:%s" % (commit, path))
+    if blob is None:
+        return None
+    lines = blob.split(b"\n")
+    if not 1 <= line_no <= len(lines):
+        return None
+    size = end - start + 1
+    head, tail = parts[0].encode("utf-8"), parts[1].encode("utf-8")
+    if not head:                          # the match starts with the secret: nothing anchors the read
+        return None
+    found = set()
+    line_at = sum(len(x) + 1 for x in lines[:line_no - 1])
+    # gitleaks counts from 1 on the first line of an added fragment and from 2 on the next ones; both are tried. A
+    # window one byte off cannot also start with the match's head (a keyword), and two values give nothing.
+    for at in (start - 1, start - 2):
+        piece = lines[line_no - 1][at:at + size] if at >= 0 else b""
+        if len(piece) == size and len(piece) > len(head) + len(tail) \
+                and piece.startswith(head) and piece.endswith(tail):
+            found.add((piece[len(head):size - len(tail)], line_at + at + size - len(tail)))
+    if len(found) != 1:
+        return None
+    value, end = found.pop()
+    try:
+        return value.decode("utf-8"), blob, end
+    except UnicodeDecodeError:
+        return None
+
+
+# A public identifier is admitted only when nothing that could be a value of the generic rule lies within its reach
+# (GH-107): gitleaks matches without overlap, so the finding that takes the identifier as its value also takes the
+# text that follows it, which no other finding of that rule then reads. The reach is 40 characters after the identifier, more than the rule's
+# longest way from the end of the identifier to the start of a next value (20 + 3 + 4 + 5); in it, a character
+# outside ASCII (case folding makes some count as word characters) or one of %, backslash, + or / (gitleaks decodes percent,
+# unicode escapes, base64 and hex, and the second value form uses + and /) gives up. So does a run of value
+# characters [A-Za-z0-9_.=-] that starts in it, counted whole, when it could hold a value gitleaks keeps: 10
+# characters or more with 12 different ones or more (a value's entropy is at most log2 of its number of different
+# characters, and gitleaks wants 3.5: 11 different give 3.46), or a stretch of 16 letters and digits or more (what
+# gitleaks decodes as base64 or hex, and reads again). A run that is itself exactly a public identifier is skipped,
+# and the reach starts again after it. These are bounds on characters, which hold whatever gitleaks would keep.
+PUBLIC_REACH = 40
+_VALUE_CHARS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.=-")
+
+
+def public_id_alone(data, end):
+    """Whether nothing that could hide a secret follows a public identifier ending at byte `end` of `data` (GH-107).
+    Callable outside the guard: `data` is the whole file's bytes."""
+    if end < 0 or end > len(data) or (end < len(data) and data[end] in _VALUE_CHARS):
+        return False
+    limit, i = end + PUBLIC_REACH, end
+    while i < min(limit, len(data)):
+        byte = data[i]
+        if byte >= 0x80 or byte in b"%\\+/":
+            return False
+        if byte in _VALUE_CHARS:
+            j = i
+            while j < len(data) and data[j] in _VALUE_CHARS:
+                j += 1
+            run = data[i:j]
+            if j < len(data) and data[j] >= 0x80:   # a run that goes on in folded letters beyond the reach
+                return False
+            if public_chain_id(run.decode("ascii")):
+                limit = j + PUBLIC_REACH
+            elif (len(run) >= 10 and len(set(run)) >= 12) or re.search(rb"[A-Za-z0-9]{16}", run):
+                return False
+            i = j
+            continue
+        i += 1
+    return True
+
+
+def admitted_public_id(scan, f):
+    """The kind of public identifier a generic-api-key finding holds, when it holds one with nothing in its reach;
+    None otherwise (the finding stands)."""
+    found = finding_value(scan, f)
+    if not found:
+        return None
+    value, blob, end = found
+    kind = public_chain_id(value)
+    return kind if kind and public_id_alone(blob, end) else None
+
+
 # ---------------------------------------------------------------- tools (mode garde)
 
 def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=None, secrets_only=False):
@@ -1938,8 +2232,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             # Only the commits after `since` (the plugin before a push).
             wants.append("+%s:refs/heads/since" % git(target, "rev-parse", "--verify", since + "^{commit}").strip())
             revs = "refs/heads/since..refs/heads/scan"
+        # The hook's scan before a push (secrets_only) takes a shallow clone as it is, the default of cloud sessions
+        # (GH-95): without --update-shallow the fetch refuses its commits ("shallow roots are not allowed"), exits 0
+        # with no ref, and the scan fails on a missing revision. The clone's shallow list only cuts the history below
+        # the pushed commits (a cut commit is read whole, and a server refuses a push that would update a shallow
+        # root). Every other scan, the required guard's full one included, still fails on a shallow clone.
+        shallow = ["--update-shallow"] if secrets_only else []
         git(scan, "-c", "protocol.version=2", "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags",
-            "--no-write-fetch-head", target, *wants)
+            "--no-write-fetch-head", *shallow, target, *wants)
         # git reads the objects themselves, without a commit-graph, a multi-pack index or replacements (GH-81).
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="2",
                    GIT_CONFIG_KEY_0="core.commitGraph", GIT_CONFIG_VALUE_0="false",
@@ -1957,7 +2257,10 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             # git failed under gitleaks: never a clean scan.
             r = subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr)
         if r.returncode or not os.path.exists(rep):
-            a.block("G1", "gitleaks did not run: %s" % r.stderr.strip()[:300])
+            hint = ""
+            if git(target, "rev-parse", "--is-shallow-repository").strip() == "true":
+                hint = " (a shallow clone: run `git fetch --unshallow`, then again)"
+            a.block("G1", "gitleaks did not run%s: %s" % (hint, r.stderr.strip()[:300]))
         else:
             with open(rep, encoding="utf-8") as f:
                 found = json.load(f)
@@ -1965,6 +2268,9 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
                 fp = f.get("Fingerprint", "")
                 if excepted(exceptions, "G1", fingerprint=fp):
                     a.warnings.append("G1 %s (structural exception)" % fp)
+                elif (public := admitted_public_id(scan, f)):
+                    a.warnings.append("G1 %s in %s line %s of commit %s: %s, not a credential (ORG-6.6)" % (
+                        f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12], public))
                 else:
                     a.block("G1", "secret %s in %s line %s of commit %s" % (
                         f.get("RuleID"), f.get("File"), f.get("StartLine"), f.get("Commit", "")[:12]))
@@ -2001,8 +2307,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
             key = (loc.get("symbolic") or {}).get("key") or {}
             where = (key.get("Local") or {}).get("verbatim_path", "?") if isinstance(key, dict) else "?"
             row = (((loc.get("concrete") or {}).get("location") or {}).get("start_point") or {}).get("row")
-            a.block("G3", "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
-                "severity"), where.replace(target + "/", ""), row + 1 if isinstance(row, int) else "?"))
+            rel = where.replace(target + "/", "")
+            text = "zizmor %s (%s) in %s line %s" % (f.get("ident"), (f.get("determinations") or {}).get(
+                "severity"), rel, row + 1 if isinstance(row, int) else "?")
+            # A structural exception names the audit and the workflow file, never a whole repository.
+            if excepted(exceptions, "G3", rule=f.get("ident"), path=rel):
+                a.warnings.append("G3 %s (structural exception)" % text)
+            else:
+                a.block("G3", text)
 
 
 # ---------------------------------------------------------------- G10 dependencies (mode garde, network)
@@ -2182,11 +2494,12 @@ def event():
         mg = ev["merge_group"]
         m = re.search(r"/pr-(\d+)-", mg.get("head_ref", ""))
         return dict(repo=repo, repo_id=repo_id, base=mg["base_sha"], head="HEAD", head_sha=mg["head_sha"],
-                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private)
+                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private,
+                    action="merge_group")
     pr = ev["pull_request"]
     return dict(repo=repo, repo_id=repo_id, base=pr["base"]["sha"], head="HEAD", head_sha=pr["head"]["sha"],
                 number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"),
-                private=private)
+                private=private, action=ev.get("action") or "")
 
 
 def api(method, url, token, body=None, headers=None, timeout=120):
@@ -2292,10 +2605,13 @@ JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["v
 # answer held to JUDGE_SCHEMA, its effort set, and the stop reason read before the answer. Not streamed: an answer
 # arrives whole, so a call may last minutes; one that runs out of time fails as a refusal does, never as an outage that
 # a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
-# (the first, then two together) stay within the job's 15 minutes.
+# (the first, then two together), three minutes each, plus the reads before them (pull request, identity token, its
+# exchange: two minutes each at most), make twelve minutes, within the job's 15 (ubuntu-slim's own limit) with the
+# tools' install; a retry after an outage (GH-100) starts only when the first try ended within two minutes. A job
+# stopped at its limit turns red, without the annotation that asks for the owner: rerun it.
 JUDGE_MAX_TOKENS = 32000
 JUDGE_EFFORT = "medium"
-JUDGE_TIMEOUT = 300
+JUDGE_TIMEOUT = 180
 
 
 class JudgeTimeout(RuntimeError):
@@ -2310,6 +2626,12 @@ def ask_judge(token, payload, model):
     try:
         out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
                   {"anthropic-version": "2026-10-21"}, JUDGE_TIMEOUT)[0]
+    except urllib.error.HTTPError as e:
+        try:
+            e.garde_error = (json.loads(e.read() or b"null") or {}).get("error") or {}
+        except Exception:  # noqa: BLE001 - an unreadable error body tells nothing more than its status
+            e.garde_error = {}
+        raise
     except (TimeoutError, socket.timeout) as e:
         raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
     except urllib.error.URLError as e:
@@ -2321,7 +2643,7 @@ def ask_judge(token, payload, model):
         detail = out.get("stop_details") or {}
         why = "answer cut at max_tokens" if stop == "max_tokens" else "refused (%s)" % (
             detail.get("category") or "no category")
-        return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why]}
+        return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why], "usage": out.get("usage") or {}}
     text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
     m = re.search(r"\{.*\}", text, re.S)
     try:
@@ -2331,45 +2653,221 @@ def ask_judge(token, payload, model):
     if isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str):
         verdict["verdict"] = verdict["verdict"].upper()   # structured outputs do not hold an enum's case
     if not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "BLOCK"):
-        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])]}
+        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])],
+                "usage": out.get("usage") or {}}
+    verdict["usage"] = out.get("usage") or {}
     return verdict
 
 
-def judge(a, ev, target):
+USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def usage_line(verdicts):
+    """The judge's cost, as the API counts it (tokens per kind, summed over its answers): prices change and live in
+    the Console, the tokens are what this run spent (ORG-6.8)."""
+    total = {k: 0 for k in USAGE_FIELDS}
+    for v in verdicts:
+        for k in USAGE_FIELDS:
+            n = (v.get("usage") or {}).get(k)
+            total[k] += n if isinstance(n, int) and n >= 0 else 0
+    return "cost: " + ", ".join("%s %d" % (k.replace("_input_tokens", "").replace("_tokens", ""), total[k])
+                                for k in USAGE_FIELDS)
+
+
+class NoOpinion(RuntimeError):
+    """The judge could not be asked: an outage of its API or its credit spent, never anything a pull request makes."""
+
+
+def credit_spent(e):
+    """The API's credit or spend limit is reached, by its documented answers: a 400 (or 402) whose message starts with
+    "You have reached your specified" (a spend limit set by the owner) or "Your credit balance is too low" (prepaid
+    credit spent), a 429 coded enforced_spend_limit_reached (the tier's cap): asking again changes nothing until the
+    limit resets or credit is added."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return False
+    err = getattr(e, "garde_error", None) or {}
+    msg = err.get("message") if isinstance(err.get("message"), str) else ""
+    code = (err.get("details") or {}).get("error_code") if isinstance(err.get("details"), dict) else None
+    return (e.code in (400, 402) and msg.startswith(("You have reached your specified", "Your credit balance is too low"))) \
+        or (e.code == 429 and code == "enforced_spend_limit_reached")
+
+
+# GH-100: the judge's outage is asked again once, after JUDGE_RETRY_WAIT seconds (or the API's retry-after, up to
+# JUDGE_RETRY_MAX), while the first try ended within JUDGE_RETRY_WITHIN seconds (two tries then fit the job's 15
+# minutes), and unless the API says not to (x-should-retry: false); a spent credit is not asked again.
+JUDGE_RETRY_WAIT = 30
+JUDGE_RETRY_MAX = 90
+JUDGE_RETRY_WITHIN = 120
+
+
+def retry_wait(e):
+    """Seconds to wait before asking again after the outage `e`, or None when the API says not to retry."""
+    headers = getattr(e, "headers", None) or {}
+    if str(headers.get("x-should-retry", "")).lower() == "false":
+        return None
+    try:
+        after = float(headers.get("retry-after") or 0)
+    except (TypeError, ValueError):
+        after = 0
+    return min(max(JUDGE_RETRY_WAIT, after), JUDGE_RETRY_MAX)
+
+
+def ask_three(payload, model, clock=None, sleep=None):
+    """The answers, up to three, every one received kept across a retry: a BLOCK received stands whatever fails after
+    it, and three PASS are needed to pass. NoOpinion when no BLOCK came and an outage outlasted one retry, or the
+    credit is spent. A timeout, a refused request or any other failure is raised as it is (an objection)."""
+    clock, sleep = clock or __import__("time").monotonic, sleep or __import__("time").sleep
+    began, got = clock(), []
+    for attempt in (1, 2):
+        errors = []
+        try:
+            token = anthropic_token()
+            if not got:
+                got.append(ask_judge(token, payload, model))
+            if got[0]["verdict"] != "BLOCK":
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(3 - len(got))]
+                for f in futures:
+                    try:
+                        got.append(f.result())
+                    except Exception as e:  # noqa: BLE001 - kept: the answers received still count
+                        errors.append(e)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+        if any(v["verdict"] == "BLOCK" for v in got) or not errors:
+            return got
+        # An error that may be the pull request's doing (a timeout, a refused request) is never hidden by an outage of
+        # another call of the same try: it decides first.
+        errors.sort(key=lambda e: 0 if isinstance(e, JudgeTimeout) else 2 if network_error(e) or credit_spent(e) else 1)
+        error = errors[0]
+        if isinstance(error, JudgeTimeout):
+            raise error
+        if credit_spent(error):
+            raise NoOpinion("credit or spend limit reached (%s)" % str(error)[:200]) from error
+        if not network_error(error):
+            raise error
+        wait = retry_wait(error)
+        if attempt == 2 or wait is None or clock() - began > JUDGE_RETRY_WITHIN:
+            raise NoOpinion("outage (%s), %d answer(s) of 3, none a BLOCK" % (str(error)[:200], len(got))) from error
+        summary("juge: outage (%s), asked again in %d s" % (str(error)[:200], wait))
+        sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def owner_comments(ev):
+    comments, page = [], 1
+    while True:
+        batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
+                       os.environ.get("GH_TOKEN", ""))[0]
+        comments += batch
+        if len(batch) < 100:
+            return comments
+        page += 1
+
+
+def needs_signature(a, garde_dir, ev, why):
+    """GH-100: the judged pull request waits for the owner's signature of its head, as a sensitive one does."""
+    who = approvers(garde_dir)
+    url = approval.link(who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    lines = ["juge: judged pull request, %s: it needs the owner's approval of head %s (GH-100)." % (
+        why, ev["head_sha"][:12]), ""]
+    lines += ["- the owner signs it on the approval page, at this head: <%s>;" % url] if url else \
+        ["- the approval page is not set (`page` of %s): no signed approval can be made yet;" % APPROVERS]
+    lines += ["- the session posts the line the page gives, unchanged, alone in a comment: "
+              "`Owner-approval: %s gA1...`;" % ev["head_sha"], "", "then rerun this job (juge)."]
+    summary("\n".join(lines))
+    print("::error title=garde juge::judged pull request: %s; it needs the owner's approval of its head commit" % why)
+    return 1
+
+
+def run_attempt():
+    try:
+        return int(os.environ.get("GITHUB_RUN_ATTEMPT") or "1")
+    except ValueError:
+        return None
+
+
+def asked_before(ev):
+    """Why the judge may already have answered on this head, or None (GH-100). A rerun keeps the event that started
+    the run (its action and the pull request's draft state then) and counts its attempts (GITHUB_RUN_ATTEMPT, set by
+    the runner): the judge is asked on the first attempt of a run started by a ready pull request, or on the second of
+    one started by a draft (the rerun once it is ready, as tools/pret.sh does). Any other attempt, or a run started by
+    reopening the pull request, could draw the model again until it passes: the owner signs instead. The count is the
+    run's: a rerun of garde or verrou also spends an attempt. A new commit, a force-push back or a new pull request on
+    the same head starts a new run that asks again, each kept on the pull request's timeline (README, residual risks)."""
+    attempt = run_attempt()
+    if attempt is None:
+        return "unreadable run attempt"
+    action = ev.get("action", "")
+    if action not in ("opened", "synchronize", "merge_group"):
+        return "run started by a %r event" % action
+    if attempt != (2 if ev.get("draft") else 1):
+        return "attempt %d of a run started by a %s pull request" % (attempt, "draft" if ev.get("draft") else "ready")
+    return None
+
+
+def judge(a, ev, target, garde_dir=None):
+    """The judge (ORG-6.8, GH-100). On a sensitive pull request, an opinion only: the owner signs it anyway (verrou).
+    On a judged one, three answers of the model: all PASS and the job passes; a BLOCK, an answer cut, refused or
+    unreadable, a timeout or a refused request turns it red until the owner signs its head, as for a sensitive one
+    (the signature, once found, is read before the model is asked again). An outage that outlasts one retry, or a
+    spent credit, gives no opinion: the job passes with a warning, said in the summary. A judged draft is not asked
+    and is red: a green from before the pull request was ready must not stand once it is."""
     gh = os.environ.get("GH_TOKEN", "")
+    garde_dir = garde_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
         return 0
+    judged = a.level == "judged"
+    if judged:
+        if ev["number"] is None:
+            summary("juge: judged change without a pull request number")
+            return 1
+        found, _ = approval.find(owner_comments(ev), approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"],
+                                 ev["head_sha"])
+        if found:
+            summary("juge: judged pull request approved by the owner for head %s, not asked again" % ev["head_sha"][:12])
+            return 0
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
-        if pr.get("draft"):
-            summary("juge: judgment pending, the pull request is a draft (%s). Rerun this job once it is ready." %
-                    a.level)
-            print("::error title=garde juge::judgment pending: draft pull request")
-            return 1
+        # A run started by a draft is not asked on its first attempt, even if the pull request is ready by now: its
+        # rerun asks (asked_before).
+        if pr.get("draft") or (judged and ev.get("draft") and run_attempt() == 1):
+            summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready%s" % (
+                a.level, ": a judged draft stays red until then" if judged else " for its opinion"))
+            if judged:
+                print("::error title=garde juge::judged draft: not asked yet; rerun this job once it is ready")
+            return 1 if judged else 0
+    if judged:
+        why = asked_before(ev)
+        if why:
+            summary("juge: not asked again (%s)" % why)
+            return needs_signature(a, garde_dir, ev, "the judge is asked once per head (%s)" % why)
     payload = judge_payload(a, target, ev["base"], ev["head"])
     model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
     try:
-        token = anthropic_token()
-        first = ask_judge(token, payload, model)
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            rest = list(pool.map(lambda _: ask_judge(token, payload, model), range(2)))
-    except Exception as e:  # noqa: BLE001 - an outage (network, 5xx, 429) or any other failure
-        outage = network_error(e)
-        hard = not outage or a.level == "sensitive" or a.rights_changed
-        summary("juge: %s (%s); %s" % ("outage" if outage else "failure", str(e)[:300],
-                                       "fails" if hard else "warning only (judged change without rights)"))
-        if hard:
-            print("::error title=garde juge::judge unavailable for a %s change" % a.level)
-        return 1 if hard else 0
-    verdicts = [first] + rest
-    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts))]
+        verdicts = ask_three(payload, model)
+    except NoOpinion as e:
+        summary("juge: no opinion, %s" % e)
+        print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
+        return 0
+    except Exception as e:  # noqa: BLE001 - a timeout, a refused request, any other failure
+        summary("juge: no verdict, %s (%s)" % (type(e).__name__, str(e)[:300]))
+        if judged:
+            return needs_signature(a, garde_dir, ev, "the judge gave no verdict (%s)" % type(e).__name__)
+        print("::warning title=garde juge::no opinion on this %s change" % a.level)
+        return 0
+    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
+             usage_line(verdicts)]
     for v in verdicts:
-        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, v.get("reasons", []))))]
+        reasons = v.get("reasons")
+        reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
+        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
     summary("\n".join(lines))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
-        print("::error title=garde juge::blocked by the judge")
-        return 1
+        if judged:
+            return needs_signature(a, garde_dir, ev, "the judge objects")
+        print("::warning title=garde juge::the judge would block: read its reasons in the summary before signing")
     return 0
 
 
@@ -2390,14 +2888,7 @@ def lock(a, ev, garde_dir):
     if ev["number"] is None:
         summary("verrou: sensitive change without a pull request number")
         return 1
-    comments, page = [], 1
-    while True:
-        batch = github("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (ev["repo"], ev["number"], page),
-                       os.environ.get("GH_TOKEN", ""))[0]
-        comments += batch
-        if len(batch) < 100:
-            break
-        page += 1
+    comments = owner_comments(ev)
     who = approvers(garde_dir)
     found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
     if found:
@@ -2422,7 +2913,7 @@ def lock(a, ev, garde_dir):
 
 # ---------------------------------------------------------------- entry point
 
-def main(argv=None):
+def main_modes(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("mode", choices=["garde", "juge", "verrou", "analyse"])
     p.add_argument("--target", required=True, help="checkout of the pull request (merge commit at HEAD)")
@@ -2467,8 +2958,33 @@ def main(argv=None):
         report(a, "garde")
         return 1 if a.blocks else 0
     if args.mode == "juge":
-        return judge(a, ev, args.target)
+        return judge(a, ev, args.target, args.garde)
     return lock(a, ev, args.garde)
+
+
+def main_juge(argv):
+    """Mode juge: a failure before the judge is asked (event, analysis, the owner's comments) cannot tell what the
+    pull request is, so it fails the job (GH-100), said in the summary: rerun it (on a judged pull request, the
+    attempt that asks is spent: the rerun waits for the owner's signature)."""
+    try:
+        return main_modes(argv)
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - said, then red
+        if isinstance(e, SystemExit) and e.code in (0, None):
+            return 0
+        try:
+            summary("juge: failure before asking (%s: %s); rerun this job (on a judged pull request, the rerun asks for "
+                    "the owner's signature instead of the model)" % (type(e).__name__, str(e)[:300]))
+        except Exception:  # noqa: BLE001
+            pass
+        print("::error title=garde juge::failure before asking: %s" % type(e).__name__)
+        return 1
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["juge"]:
+        return main_juge(argv)
+    return main_modes(argv)
 
 
 if __name__ == "__main__":

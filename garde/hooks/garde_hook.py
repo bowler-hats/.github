@@ -1036,6 +1036,12 @@ def org_repository(url):
 
 # ---------------------------------------------------------------- 1. the guard before a push
 
+def python_env():
+    """The environment for the Pythons the hook starts (the guard's analysis, the tools' installation): without the
+    PYTHON* variables, which could load a planted module and silence them (GH-86)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+
+
 def guard_tools():
     """The guard's pinned PyYAML and gitleaks (GH-69): installed once by install-tools.sh --gitleaks in the plugin's data
     directory, in a folder named after the pins (a change of them installs afresh), made aside and moved in place only
@@ -1054,7 +1060,7 @@ def guard_tools():
     work = tempfile.mkdtemp(dir=data, prefix="install-")
     try:
         subprocess.run(["bash", os.path.join(ROOT, "install-tools.sh"), work, "--gitleaks"], check=True,
-                       capture_output=True, timeout=max(10, min(240, remaining() - 120)))
+                       capture_output=True, timeout=max(10, min(240, remaining() - 120)), env=python_env(), cwd=work)
         open(os.path.join(work, ".complete"), "w").close()
         shutil.rmtree(tools, ignore_errors=True)
         os.replace(work, tools)
@@ -1198,12 +1204,12 @@ def guard_before_push(p):
                 if remaining() < 20:
                     return ("the guard ran out of time before analysing %s: push fewer branches at once (or retry, "
                             "its tools are now installed)" % head[:12])
-                cmd = [py, os.path.join(ROOT, "garde.py"), "analyse", "--target", top, "--garde", tmp, "--base",
+                cmd = [py, "-E", "-s", os.path.join(ROOT, "garde.py"), "analyse", "--target", top, "--garde", tmp, "--base",
                        merge_base, "--head", head, "--repo", repo, "--repo-id", rid or "0"]
                 cmd += ["--tools", tools] if full else ["--tools", tools, "--secrets-only"]
                 limit = max(10, min(240, remaining() - 10))
                 try:
-                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit, env=python_env())
                 except subprocess.TimeoutExpired:
                     return ("the guard's analysis of %s of %s did not finish within %d s, so this push is refused (a "
                             "timeout is never a pass): retry once; if it fails again, report it to the owner, never "

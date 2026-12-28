@@ -5,12 +5,13 @@ filled by garde/install-tools.sh, and are skipped without it, except in CI where
 """
 
 import concurrent.futures
+import base64
 import contextlib
 import datetime
 import glob
+import hashlib
 import io
 import json
-import hashlib
 import struct
 import os
 import re
@@ -58,7 +59,8 @@ def write_tree(repo, files):
 
 
 def commit(repo, message):
-    run(repo, "git", "add", "-A")
+    # not the ignore file of the computer that runs the tests: a personal one may leave a file of the case out
+    run(repo, "git", "-c", "core.excludesFile=/dev/null", "add", "-A")
     run(repo, "git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "--allow-empty", "-m", message)
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
@@ -493,6 +495,21 @@ class Core(unittest.TestCase):
         other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
         self.assertFalse(any(e.get("fingerprint") for e in other))
 
+    def test_zizmor_exception_names_the_audit_and_the_file(self):
+        """The comparison's app token (zizmor github-app): one structural G3 exception for that repository id, that
+        audit and that workflow file only, never another audit, file or repository."""
+        rid = 1491437120
+        valid, notes = garde.load_exceptions(ROOT, rid, TODAY)
+        self.assertEqual(notes, [])
+        g3 = [e for e in valid if e["control"] == "G3"]
+        self.assertEqual(len(g3), 1)
+        wf = ".github/workflows/controle.yml"
+        self.assertTrue(garde.excepted(valid, "G3", rule="github-app", path=wf))
+        self.assertFalse(garde.excepted(valid, "G3", rule="excessive-permissions", path=wf))
+        self.assertFalse(garde.excepted(valid, "G3", rule="github-app", path=".github/workflows/other.yml"))
+        other, _ = garde.load_exceptions(ROOT, rid + 1, TODAY)
+        self.assertFalse(garde.excepted(other, "G3", rule="github-app", path=wf))
+
 
 TOOLS = os.environ.get("GARDE_TOOLS")
 
@@ -670,11 +687,15 @@ class ChangedPaths(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         repo = new_repo(tmp)
-        for name in (b"h\xfe.sh", b"h\xff.sh"):
-            with open(os.path.join(repo.encode(), name), "w") as f:
-                f.write("echo\n")
-        head = commit(repo, "base")
-        with self.assertRaises(SystemExit):
+        base = commit(repo, "base")
+        # written as git objects, not files: macOS refuses such names on disk
+        def git(*args, data=b""):
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, input=data).stdout.strip()
+        blob = git("hash-object", "-w", "--stdin", data=b"echo\n")
+        tree = git("mktree", "-z", data=b"".join(b"100644 blob %s\t%s\0" % (blob, n) for n in (b"h\xfe.sh", b"h\xff.sh")))
+        head = git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit-tree", tree.decode(), "-p",
+                   base, "-m", "names").decode()
+        with self.assertRaisesRegex(SystemExit, "not valid UTF-8"):
             garde.Tree(repo, head)
 
 
@@ -747,6 +768,281 @@ class Tools(unittest.TestCase):
         self.assertEqual(a.blocks, [], a.blocks)
         a = self.analyse_tools({"config.py": "sample = '%s'\n" % other})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
+    # ORG-6.6: a public identifier of a chain, fully decoded with its checksum, is not a credential; anything that
+    # only looks like one stays a G1 block. Seeds and keys are built at run time: no such literal is stored here.
+    CONTRACT = "CCBNWP5L7ZSXA3DBWCMFAVKFVRW3ZHWO7B5J557W42O64DDZNPJP7VDS"   # public, deployed on Stellar's main network
+    EIP55 = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"                  # the first example of EIP-55
+
+    @staticmethod
+    def strkey(version, body):
+        raw = bytes([version]) + body
+        return base64.b32encode(raw + garde._crc16_xmodem(raw).to_bytes(2, "little")).decode()
+
+    def g1(self, text, path="data.json"):
+        a = self.analyse_tools({path: text})
+        return [b[0] for b in a.blocks], [w for w in a.warnings if "ORG-6.6" in w]
+
+    def test_public_chain_ids_pass_and_say_so(self):
+        account = self.strkey(48, bytes(range(32)))
+        for value, kind in ((self.CONTRACT, "contract"), (account, "account"), (self.EIP55, "EIP-55")):
+            with self.subTest(value=value[:8]):
+                blocks, said = self.g1('{"pool":"x","token_in":"%s"}\n' % value)
+                self.assertEqual(blocks, [])
+                self.assertEqual(len(said), 1, "gitleaks found it and the guard says why it passes")
+                self.assertIn(kind, said[0])
+
+    def test_on_a_later_line_too(self):
+        # gitleaks counts columns differently after the first line: the value is still read back exactly.
+        for value in (self.CONTRACT, self.EIP55):
+            with self.subTest(value=value[:8]):
+                blocks, said = self.g1('{\n  "x": 1,\n  "token_in": "%s"\n}\n' % value)
+                self.assertEqual((blocks, len(said)), ([], 1))
+        self.assertEqual(self.g1('{\n  "x": 1,\n  "api_key": "%s"\n}\n' % fake_token())[0], ["G1"])
+
+    # The comparison repository's read-only app token (zizmor github-app): its structural G3 exception, end to end.
+    APP_TOKEN_WF = (
+        "on:\n  schedule:\n    - cron: '0 6 * * *'\npermissions: {}\njobs:\n  controle:\n    runs-on: ubuntu-24.04\n"
+        "    permissions:\n      contents: read\n    steps:\n      - id: jeton\n"
+        "        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0\n"
+        "        with:\n          client-id: ${{ vars.LECTURE_CLIENT_ID }}\n"
+        "          private-key: ${{ secrets.LECTURE_PRIVATE_KEY }}\n          owner: bowler-hats\n"
+        "      - run: node scripts/controle.mjs\n        env:\n          GH_TOKEN: ${{ steps.jeton.outputs.token }}\n")
+
+    def g3(self, path, rid=1491437120, text=None):
+        exceptions, _ = garde.load_exceptions(ROOT, rid, TODAY)
+        a = self.analyse_tools({path: text or self.APP_TOKEN_WF}, exceptions=exceptions)
+        return [b for b in a.blocks if b[0] == "G3"], [w for w in a.warnings if w.startswith("G3")]
+
+    def test_app_token_exception_warns_in_its_file_only(self):
+        blocks, warned = self.g3(".github/workflows/controle.yml")
+        self.assertEqual(blocks, [])
+        self.assertTrue(warned and all("github-app" in w and "structural exception" in w for w in warned), warned)
+        for name, path, rid in (("other file", ".github/workflows/autre.yml", 1491437120),
+                                ("case", ".github/workflows/Controle.yml", 1491437120),
+                                ("other repository", ".github/workflows/controle.yml", 1491437121)):
+            with self.subTest(case=name):
+                blocks, warned = self.g3(path, rid)
+                self.assertTrue(blocks, name)
+                self.assertEqual(warned, [])
+
+    def test_app_token_exception_covers_no_other_audit(self):
+        bad = self.APP_TOKEN_WF.replace("run: node scripts/controle.mjs", "run: echo ${{ github.event.issue.title }}")
+        blocks, warned = self.g3(".github/workflows/controle.yml", text=bad)
+        self.assertTrue(blocks)
+        self.assertTrue(all("github-app" not in b[1] for b in blocks), blocks)
+
+    def test_lookalikes_stay_blocked(self):
+        seed = self.strkey(144, bytes(range(1, 33)))            # a Stellar secret seed, S...
+        muxed = self.strkey(96, bytes(range(40)))               # a muxed account, M...: not covered
+        broken = self.strkey(16, bytes(range(32)))[:-1] + "A"   # contract form, checksum broken
+        bad_sum = self.CONTRACT[:-1] + ("T" if self.CONTRACT[-1] != "T" else "U")
+        evm_lower = self.EIP55.lower()
+        evm_flipped = self.EIP55[:-1] + self.EIP55[-1].swapcase()
+        evm_key = "0x" + hashlib.sha256(b"k").hexdigest()          # 64 hex: a private key or a hash
+        hex40 = hashlib.sha1(b"k").hexdigest()                     # 40 hex without 0x
+        for name, value in (("seed", seed), ("muxed", muxed), ("broken", broken), ("checksum", bad_sum), ("lower", evm_lower),
+                            ("case", evm_flipped), ("evm key", evm_key), ("hex40", hex40),
+                            ("glued", self.CONTRACT + fake_token()[:12]), ("glued EVM", self.EIP55 + "9f3e"),
+                            ("prefix", "SK" + self.CONTRACT)):
+            with self.subTest(case=name):
+                blocks, said = self.g1('{"api_key":"%s"}\n' % value)
+                self.assertEqual((blocks, said), (["G1"], []))
+
+    def test_a_secret_beside_a_public_id_on_one_line_stays_blocked(self):
+        blocks, said = self.g1('{"token_in":"%s","api_key":"%s"}\n' % (self.CONTRACT, fake_token()))
+        self.assertEqual(blocks, ["G1", "G1"], "the secret, and the public id with a value in its reach (GH-107)")
+        self.assertEqual(said, [])
+        blocks, said = self.g1('{"token_in":"%s",\n "pool": "main", "fee": 30,\n "api_key":"%s"}\n' % (
+            self.CONTRACT, fake_token()))
+        self.assertEqual((blocks, len(said)), (["G1"], 1), "out of its reach, the public id passes")
+
+    def strkey_with(self, word):
+        # An account id with `word` among its last characters, its checksum right (the checksum takes the last four).
+        rnd = random.Random(word)
+        while True:
+            text = list(base64.b32encode(bytes([48]) + rnd.randbytes(32) + b"\0\0").decode())
+            text[44:44 + len(word)] = word
+            raw = base64.b32decode("".join(text))[:33]
+            value = self.strkey(raw[0], raw[1:])
+            if word in value and garde.stellar_public(value):
+                return value
+
+    def test_what_follows_a_public_id_is_read_too(self):
+        """GH-107: a public id passes only when nothing that could be a value follows it within reach; otherwise the
+        finding stands, as before the rule."""
+        secret, other = self.secret56(), self.strkey(48, bytes(range(1, 33)))
+        word = self.strkey_with("KEY")
+        cases = {
+            "word inside": '{"key":"%s","%s"}\n' % (word, secret),
+            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, secret),
+            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, secret),
+            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, secret),
+            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, secret),
+            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, secret * 10),
+            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in secret)),
+            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, secret),
+            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, secret[:9], other, secret[9:18]),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                blocks, said = self.g1(text, path="cfg.txt")
+                self.assertEqual((set(blocks), said), ({"G1"}, []))
+        for name, text in (("list", '{"token_a": "%s", "token_b": "%s"}\n' % (self.CONTRACT, other)),
+                           ("env", "NETWORK=main\nISSUER_KEY=%s\n" % other),
+                           ("EVM", 'token: "%s" # pool\n' % self.EIP55)):
+            with self.subTest(case=name):
+                blocks, said = self.g1(text, path="cfg.txt")
+                self.assertEqual(blocks, [])
+                self.assertTrue(said)
+
+    def test_public_id_alone(self):
+        ok = b'x="' + self.CONTRACT.encode() + b'"\n'
+        end = ok.index(b'"', 3)
+        self.assertTrue(garde.public_id_alone(ok, end))
+        for tail in (b'" abcdefghijkl', b'"\xc3\xa9', b'" %', b'" \\', b'" +', b'" /', b'A"', b'" abc\xe2\x84\xaa',
+                     b'"' + b" " * 38 + b"abcdefghijkl", b'" aaaaaaaaaaaaaaaa', b'" 0123456789abcdef'):
+            with self.subTest(tail=tail):
+                self.assertFalse(garde.public_id_alone(ok[:end] + tail, end))
+        for tail in (b'"' + b" " * 40 + b"abcdefghijkl", b'" 30329293696, "2026-11-29T15:02:53Z", token_amount_in',
+                     b'", "' + self.EIP55.encode() + b'", "' + self.CONTRACT.encode() + b'"]'):
+            with self.subTest(tail=tail):
+                self.assertTrue(garde.public_id_alone(ok[:end] + tail, end))
+        self.assertFalse(garde.public_id_alone(ok, len(ok) + 1))
+
+    def test_a_rewritten_line_is_not_read_back(self):
+        # The value is read from the commit the finding names, never from the checkout: a later commit that puts a
+        # public id at the same place does not clear an earlier secret.
+        a = self.analyse_tools({"data.json": '{"api_key":"%s"}\n' % fake_token()},
+                               later={"data.json": '{"api_key":"%s"}\n' % self.CONTRACT})
+        self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
+    def secret56(self):
+        # A value gitleaks reads as a generic secret, 56 characters long like a strkey, built at run time.
+        rnd = random.Random(7)
+        while True:
+            value = "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(56))
+            if self.g1('key="%s"\n' % value)[0] == ["G1"]:
+                return value
+
+    def test_multibyte_characters_cannot_shift_the_read_onto_a_decoy(self):
+        # gitleaks counts bytes: a read in characters would land n characters to the right, on a public id that
+        # gitleaks itself skips (public_key is in its allowlist), and clear the real secret (adversarial review).
+        secret = self.secret56()
+        real = 'key="%s"' % secret
+        for ch, first in (("é", False), ("é", True), ("😀", False)):
+            with self.subTest(ch=ch, first_line=first):
+                per = len(ch.encode()) - 1
+                n = (len(real) + 10) // per + 1
+                line = ch * n + real + " " * (n * per - len(real) - 7) + 'public_key="%s"' % self.CONTRACT
+                blocks, said = self.g1((line + "\n") if first else "{\n" + line + "\n}\n", path="cfg.txt")
+                self.assertEqual((blocks, said), (["G1"], []))
+
+    def test_an_accent_before_a_public_id_does_not_block_it(self):
+        blocks, said = self.g1('{\n"clé": 1, "token_in": "%s"\n}\n' % self.CONTRACT)
+        self.assertEqual((blocks, len(said)), ([], 1))
+
+    def test_a_merge_never_clears_a_finding(self, graft=False):
+        # --remerge-diff reports a merge's findings under b/<path>: the read must not open another file b/a.txt that
+        # holds a public id, nor any blob of the merge (adversarial review).
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        repo = new_repo(tmp)
+        write_tree(repo, {"a.txt": "l1\nl2\nl3\n"})
+        commit(repo, "one")
+        run = lambda *args: subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)  # noqa: E731
+        run("checkout", "-q", "-b", "side")
+        write_tree(repo, {"a.txt": "l1\nB\nl3\n"})
+        commit(repo, "side")
+        run("checkout", "-q", "-")
+        write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.CONTRACT})
+        commit(repo, "main")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side")
+        write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.secret56()})
+        run("add", "-A")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit", "-m", "merge")
+        self.assertEqual(len(run("rev-list", "--parents", "-n", "1", "HEAD").stdout.split()), 3, "a merge commit")
+        if graft:   # the target's .git says the merge has one parent, the root: b/a.txt would read as changed
+            merge, root = run("rev-parse", "HEAD").stdout.strip(), run("rev-list", "--max-parents=0", "HEAD").stdout.strip()
+            with open(os.path.join(repo, ".git", "info", "grafts"), "w") as f:
+                f.write("%s %s\n" % (merge, root))
+        a = garde.Analysis()
+        try:
+            garde.run_tools(a, repo, ROOT, TOOLS, [], secrets_only=True)
+        except SystemExit:  # the scan's fetch refuses a clone whose history does not match its objects (GH-81)
+            self.assertTrue(graft, "only a graft makes the fetch fail")
+            return
+        self.assertEqual(([b[0] for b in a.blocks], [w for w in a.warnings if "ORG-6.6" in w]), (["G1"], []))
+
+    def test_a_graft_cannot_turn_a_merge_into_a_plain_commit(self):
+        self.test_a_merge_never_clears_a_finding(graft=True)
+
+    def test_the_target_cannot_lie_about_its_objects(self):
+        # The value is read back in the analysis's own bare repository, as gitleaks read it: a replacement object or a
+        # graft written in the target's .git (a session controls its clone before a push) is never followed
+        # (adversarial review).
+        secret = self.secret56()
+        for how in ("replace",):
+            with self.subTest(how=how):
+                tmp = tempfile.mkdtemp()
+                self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+                repo = new_repo(tmp)
+                g = lambda *args: subprocess.run(["git", "-C", repo] + list(args), capture_output=True,  # noqa: E731
+                                                 text=True, check=True).stdout.strip()
+                write_tree(repo, {"cfg.txt": 'key="%s"\n' % secret, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
+                root = commit(repo, "one")
+                write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % secret})
+                head = commit(repo, "two")
+                if how == "replace":
+                    decoy = subprocess.run(
+                        ["git", "-C", repo, "hash-object", "-w", "--stdin"], input="x\n" + 'key="%s"\n' % self.CONTRACT,
+                        capture_output=True, text=True, check=True).stdout.strip()
+                    g("replace", g("rev-parse", head + ":cfg.txt"), decoy)
+                    g("replace", g("rev-parse", root + ":cfg.txt"), g("rev-parse", root + ":b/cfg.txt"))
+                else:
+                    with open(os.path.join(repo, ".git", "info", "grafts"), "w") as f:
+                        f.write(head + "\n")       # no parent: the read would see every file as changed
+                a = garde.Analysis()
+                garde.run_tools(a, repo, ROOT, TOOLS, [], secrets_only=True)
+                self.assertTrue([m for c, m in a.blocks if c == "G1" and " in cfg.txt " in m], a.blocks)
+                self.assertEqual([w for w in a.warnings if " in cfg.txt " in w], [])
+
+    def test_reader_fails_closed(self):
+        f = {"RuleID": "generic-api-key", "StartLine": 1, "EndLine": 1, "StartColumn": 1, "EndColumn": 5,
+             "Match": "REDACTED", "Secret": "REDACTED", "Commit": "0" * 40, "File": "nope"}
+        self.assertIsNone(garde.finding_secret(tempfile.gettempdir(), f))
+        self.assertIsNone(garde.finding_secret(tempfile.gettempdir(), dict(f, Tags=["decoded:base64"])))
+        for change in ({"RuleID": "aws-access-token"}, {"EndLine": 2}, {"Match": "a REDACTED b REDACTED"},
+                       {"Secret": "x"}):
+            with self.subTest(change=change):
+                self.assertIsNone(garde.finding_secret(tempfile.gettempdir(), dict(f, **change)))
+
+    def test_shallow_clone_scans_the_pushed_commits(self):
+        """The plugin's scan before a push, in a shallow clone (the default of cloud sessions): it runs, and still finds
+        a secret in the pushed commits."""
+        for text, want in (("hello\n", []), ('api_key = "%s"\n' % fake_token(), ["G1"])):
+            with self.subTest(secret=bool(want)):
+                tmp = tempfile.mkdtemp()
+                self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+                src = new_repo(os.path.join(tmp, "src"))
+                for i in range(3):
+                    write_tree(src, {"f%d.txt" % i: "x%d\n" % i})
+                    commit(src, "c%d" % i)
+                clone = os.path.join(tmp, "clone")
+                subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + src, clone], check=True)
+                since = subprocess.run(["git", "-C", clone, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                       check=True).stdout.strip()
+                write_tree(clone, {"new.txt": text})
+                commit(clone, "new")
+                a = garde.Analysis()
+                garde.run_tools(a, clone, ROOT, TOOLS, [], since=since, secrets_only=True)
+                self.assertEqual([b[0] for b in a.blocks], want, a.blocks)
+                self.assertFalse(any("did not run" in b[1] for b in a.blocks), a.blocks)
+                # The full scan (the required guard's, or the local analysis) still refuses a shallow clone, and says
+                # what to do.
+                full = garde.Analysis()
+                garde.run_tools(full, clone, ROOT, TOOLS, [], since=since)
+                self.assertTrue(any(b[0] == "G1" and "git fetch --unshallow" in b[1] for b in full.blocks), full.blocks)
 
     def test_two_scans_at_once_keep_their_own_result(self):
         """Two sessions of one machine share the plugin's tools: scans running at the same time each read their own
@@ -1127,7 +1423,7 @@ def analysis(level, rights=False):
 
 
 EV = {"repo": "example/example", "repo_id": REPO_ID, "base": "HEAD", "head": "HEAD", "head_sha": "a" * 40,
-      "number": 5, "draft": False}
+      "number": 5, "draft": False, "action": "synchronize"}
 JUDGE_ENV = {"GARDE_FEDERATION_RULE_ID": "fdrl_1", "GARDE_ORGANIZATION_ID": "org", "GARDE_SERVICE_ACCOUNT_ID": "svac_1",
              "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "rt",
              "GH_TOKEN": "gh", "GITHUB_API_URL": "https://api.example"}
@@ -1135,17 +1431,21 @@ JUDGE_ENV = {"GARDE_FEDERATION_RULE_ID": "fdrl_1", "GARDE_ORGANIZATION_ID": "org
 
 class FakeApi:
     def __init__(self, verdicts=("PASS", "PASS", "PASS"), draft=False, fail=None, comments=None, status=None,
-                 stops=None):
+                 stops=None, error=None, fails=None):
         self.verdicts, self.draft, self.fail, self.comments = list(verdicts), draft, fail, comments or []
         self.stops = list(stops or ["end_turn"] * len(self.verdicts))
-        self.status = status
+        self.status, self.error = status, error      # error: the API's error object, in the body of a refusal
+        self.fails = fails                           # how many calls fail before the API answers again (None: all)
         self.calls = []
 
     def __call__(self, method, url, token, body=None, headers=None, timeout=120):
         self.calls.append((method, url, token, body, headers))
-        if self.fail and self.fail in url:
+        if self.fail and self.fail in url and (self.fails is None or self.fails > 0):
+            if self.fails is not None:
+                self.fails -= 1
             if self.status:
-                raise garde.urllib.error.HTTPError(url, self.status, "refused", {}, None)
+                raw = json.dumps({"type": "error", "error": self.error}).encode() if self.error else b""
+                raise garde.urllib.error.HTTPError(url, self.status, "refused", {}, io.BytesIO(raw))
             raise garde.urllib.error.URLError("down")
         if url.startswith("https://api.example/repos/example/example/pulls/"):
             return {"draft": self.draft}, {}
@@ -1167,25 +1467,75 @@ class FakeApi:
         raise AssertionError(url)
 
 
+class SerialPool:
+    """A thread pool that runs its calls in order, for tests that depend on which call fails."""
+
+    def __init__(self, *a):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def submit(self, fn, *args):
+        f = concurrent.futures.Future()
+        try:
+            f.set_result(fn(*args))
+        except Exception as e:  # noqa: BLE001
+            f.set_exception(e)
+        return f
+
+
 class Judge(unittest.TestCase):
-    def judge(self, a, fake, env=JUDGE_ENV):
-        with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
-                mock.patch.object(garde, "summary", lambda t: None):
-            return garde.judge(a, EV, ".")
+    """ORG-6.8 and GH-100: on a sensitive pull request the judge gives an opinion and passes; on a judged one, an
+    objection or no verdict fails it until the owner signs the head, an outage (after one retry) or a spent credit
+    passes it with a warning. Verdicts, reasons and cost go to the summary."""
+
+    def judge(self, a, fake, env=JUDGE_ENV, **kw):
+        return self.judge_out(a, fake, env, **kw)[0]
+
+    def judge_out(self, a, fake, env=JUDGE_ENV, passkeys=None, page="https://approve.example/", attempt="1"):
+        """The run's attempt is 1 unless given: the suite gives the same result when its own CI job is rerun."""
+        env = dict(env, GITHUB_RUN_ATTEMPT=attempt)
+        said = []
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
+                json.dump({"logins": [], "page": page, "passkeys": passkeys or []}, f)
+            with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(garde, "judge_payload", lambda *x, **k: "diff"), \
+                    mock.patch.object(garde, "JUDGE_RETRY_WAIT", 0), \
+                    mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
+                code = garde.judge(a, EV, ".", gd)
+        return code, "\n".join(said), out.getvalue()
+
+    def msgs(self, fake):
+        return [c for c in fake.calls if c[1].endswith("/v1/messages")]
 
     def test_ordinary_not_judged(self):
         fake = FakeApi()
         self.assertEqual(self.judge(analysis("ordinary"), fake), 0)
         self.assertEqual(fake.calls, [])
 
-    def test_draft_waits(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(draft=True)), 1)
+    def test_draft_not_asked(self):
+        """A draft is not asked (no credit); a judged draft is red until it is ready and its judge is rerun, so that a
+        green from before it was ready never stands; a sensitive draft passes (the lock holds it)."""
+        for level, want in (("judged", 1), ("sensitive", 0)):
+            fake = FakeApi(draft=True)
+            code, said, out = self.judge_out(analysis(level), fake)
+            self.assertEqual(code, want, level)
+            self.assertIn("draft", said)
+            self.assertEqual(self.msgs(fake), [], "no API credit on a draft")
+        self.assertIn("::error title=garde juge::judged draft", out if want else self.judge_out(
+            analysis("judged"), FakeApi(draft=True))[2])
 
     def test_three_passes(self):
         fake = FakeApi()
         self.assertEqual(self.judge(analysis("judged"), fake), 0)
-        msgs = [c for c in fake.calls if c[1].endswith("/v1/messages")]
+        msgs = self.msgs(fake)
         self.assertEqual(len(msgs), 3)
         self.assertEqual(msgs[0][4], {"anthropic-version": "2026-10-21"})
         self.assertEqual(msgs[0][3]["model"], "claude-opus-5-5")
@@ -1197,13 +1547,107 @@ class Judge(unittest.TestCase):
         oidc = [c for c in fake.calls if c[1].startswith("https://token.example/")][0]
         self.assertTrue(oidc[1].endswith("&audience=https://api.anthropic.com"))
 
-    def test_one_block_blocks(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS"))), 1)
+    def test_a_block_on_sensitive_is_an_opinion(self):
+        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+        self.assertEqual(code, 0)
+        self.assertIn("PASS / BLOCK / PASS", said)
+        self.assertIn("::warning title=garde juge::the judge would block", out)
+        self.assertNotIn("::error", out)
+
+    def test_a_block_on_judged_needs_the_owner(self):
+        """GH-100: one BLOCK of three fails a judged pull request; the summary gives the approval link at its head."""
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+        self.assertEqual(code, 1)
+        self.assertIn("PASS / BLOCK / PASS", said)
+        self.assertIn("the judge objects", said)
+        self.assertIn("<https://approve.example/#v=1&repo=example/example&rid=%d&pr=5&sha=%s>" % (REPO_ID, "a" * 40),
+                      said)
+        self.assertIn("then rerun this job (juge)", said)
+        self.assertRegex(out, r"::error title=garde juge::judged pull request: the judge objects; it needs the owner's "
+                              r"approval of its head commit\n")
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("BLOCK",) * 3), page="")
+        self.assertEqual(code, 1)
+        self.assertIn("approval page is not set", said)
+
+    def test_signed_head_passes_without_asking(self):
+        """GH-100: once the owner's signed line for this head is on the pull request, the judge passes without asking
+        the model again; a line for another head, or a typed one, does not count."""
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake = FakeApi(verdicts=("BLOCK",) * 3, comments=[ok])
+        code, said, out = self.judge_out(analysis("judged"), fake, passkeys=[key.entry])
+        self.assertEqual(code, 0)
+        self.assertIn("approved by the owner", said)
+        self.assertEqual(self.msgs(fake), [])
+        other = comment("Owner-approval: %s %s" % ("b" * 40, key.sign(sha="b" * 40)), app="claude")
+        forged = comment("Owner-approval: %s gA1.AAAA.BBBB.CCCC.%s" % ("a" * 40, key.id), app="claude")
+        for c in (other, comment("Owner-approval: " + "a" * 40, "OWNER"), forged):
+            with self.subTest(body=c["body"][:60]):
+                fake = FakeApi(verdicts=("BLOCK",) * 3, comments=[c])
+                self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry]), 1)
+                self.assertEqual(len(self.msgs(fake)), 1, "asked; a first BLOCK is enough")
+
+    def test_signature_does_not_skip_a_sensitive_opinion(self):
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake = FakeApi(comments=[ok])
+        self.assertEqual(self.judge(analysis("sensitive"), fake, passkeys=[key.entry]), 0)
+        self.assertEqual(len(self.msgs(fake)), 3)
+
+    def test_reasons_of_any_shape_do_not_fail(self):
+        answers = iter([{"verdict": "BLOCK", "reasons": 5}, {"verdict": "PASS"}, {"verdict": "PASS", "reasons": ["a"]}])
+        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertEqual(code, 1)
+        self.assertIn("- BLOCK: 5", said)
+
+    def test_juge_mode_fails_before_asking(self):
+        """GH-100: a failure before the judge is asked cannot tell what the pull request is: red, said."""
+        said = []
+        out = io.StringIO()
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))), \
+                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(out):
+            code = garde.main(["juge", "--target", ".", "--garde", "."])
+        self.assertEqual(code, 1)
+        self.assertIn("failure before asking", "\n".join(said))
+        self.assertIn("::error title=garde juge::failure before asking: URLError", out.getvalue())
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=SystemExit("bad event"))), \
+                mock.patch.object(garde, "summary", said.append), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(garde.main(["juge", "--target", ".", "--garde", "."]), 1)
+
+    def test_other_modes_still_fail(self):
+        with mock.patch.object(garde, "event", mock.Mock(side_effect=garde.urllib.error.URLError("down"))):
+            with self.assertRaises(garde.urllib.error.URLError):
+                garde.main(["verrou", "--target", ".", "--garde", "."])
+
+    def test_cost_in_the_summary(self):
+        answers = iter([{"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 10, "output_tokens": 5,
+                                                                   "cache_read_input_tokens": 100}},
+                        {"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 12, "output_tokens": 7,
+                                                                   "cache_creation_input_tokens": 3}},
+                        {"verdict": "PASS", "reasons": ["x"], "usage": {"output_tokens": "9"}}])
+        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertEqual(code, 0)
+        self.assertIn("cost: input 22, cache_creation 3, cache_read 100, output 12", said)
+
+    def test_usage_kept_from_the_api(self):
+        fake = FakeApi(verdicts=("PASS",))
+        real = fake.__call__
+
+        def with_usage(method, url, token, body=None, headers=None, timeout=120):
+            out = real(method, url, token, body, headers)
+            if url.endswith("/v1/messages"):
+                out[0]["usage"] = {"input_tokens": 4, "output_tokens": 2}
+            return out
+        with mock.patch.object(garde, "api", with_usage):
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["usage"],
+                             {"input_tokens": 4, "output_tokens": 2})
 
     def test_room_to_think_and_a_schema(self):
         fake = FakeApi()
         self.judge(analysis("judged"), fake)
-        body = [c for c in fake.calls if c[1].endswith("/v1/messages")][0][3]
+        body = self.msgs(fake)[0][3]
         self.assertGreaterEqual(body["max_tokens"], 16000)
         fmt = body["output_config"]["format"]
         self.assertEqual(fmt["type"], "json_schema")
@@ -1216,21 +1660,30 @@ class Judge(unittest.TestCase):
             fake = FakeApi(verdicts=("PASS",), stops=(stop,))
             with mock.patch.object(garde, "api", fake):
                 v = garde.ask_judge("at", "diff", "claude-opus-5-5")
-            self.assertEqual(v, {"verdict": "BLOCK", "reasons": ["no verdict: " + why]}, stop)
+            self.assertEqual((v["verdict"], v["reasons"]), ("BLOCK", ["no verdict: " + why]), stop)
             self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 1, stop)
+            self.assertEqual(self.judge(analysis("sensitive"), FakeApi(stops=("end_turn", stop, "end_turn"))), 0)
 
-    def test_timeout_fails_even_a_judged_change(self):
-        """A long answer is not an outage: text of the pull request could make the judge think past the time limit."""
+    def test_timeout_is_an_objection(self):
+        """A long answer may be the pull request's doing (its text can make the model think until then): on a judged
+        pull request it needs the owner's signature, never asked again; on a sensitive one, a warning."""
         for err in (TimeoutError("timed out"), garde.urllib.error.URLError(garde.socket.timeout("timed out"))):
-            fake = FakeApi()
-            real = fake.__call__
+            for level, want in (("judged", 1), ("sensitive", 0)):
+                fake = FakeApi()
+                real = fake.__call__
+                asked = []
 
-            def slow(method, url, token, body=None, headers=None, timeout=120, err=err, real=real):
-                if url.endswith("/v1/messages"):
-                    self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
-                    raise err
-                return real(method, url, token, body, headers)
-            self.assertEqual(self.judge(analysis("judged"), slow), 1, err)
+                def slow(method, url, token, body=None, headers=None, timeout=120, err=err, real=real, asked=asked):
+                    if url.endswith("/v1/messages"):
+                        self.assertEqual(timeout, garde.JUDGE_TIMEOUT)
+                        asked.append(1)
+                        raise err
+                    return real(method, url, token, body, headers)
+                code, said, out = self.judge_out(analysis(level), slow)
+                self.assertEqual(code, want, (err, level))
+                self.assertEqual(len(asked), 1, "a timeout is not asked again")
+                if want:
+                    self.assertIn("no verdict (JudgeTimeout)", said)
 
     def test_verdict_case(self):
         fake = FakeApi(verdicts=('{"verdict": "Pass", "reasons": []}',))
@@ -1242,31 +1695,186 @@ class Judge(unittest.TestCase):
         with mock.patch.object(garde, "api", fake):
             self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
 
-    def test_unreadable_answer_blocks(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS"))), 1)
+    def test_unreadable_answer_is_an_objection(self):
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS")))
+        self.assertEqual(code, 1)
+        self.assertIn("unreadable answer", said)
 
-    def test_outage_warns_on_judged(self):
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic")), 0)
-
-    def test_outage_fails_on_sensitive(self):
-        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(fail="anthropic")), 1)
-
-    def test_outage_fails_on_rights(self):
-        self.assertEqual(self.judge(analysis("judged", rights=True), FakeApi(fail="anthropic")), 1)
-
-    def test_server_error_and_rate_limit_are_outages(self):
-        for status in (500, 503, 429):
+    def test_outage_retried_once_then_warns(self):
+        """GH-100: an outage (no answer, 5xx, 429) is asked again once; if it lasts, no opinion: a warning, the job
+        passes, on judged and sensitive alike."""
+        for a in (analysis("judged"), analysis("sensitive"), analysis("judged", rights=True)):
+            fake = FakeApi(fail="anthropic")
+            code, said, out = self.judge_out(a, fake)
+            self.assertEqual(code, 0)
+            self.assertIn("asked again", said)
+            self.assertIn("no opinion, outage", said)
+            self.assertIn("::warning title=garde juge::no opinion", out)
+            self.assertEqual(len([c for c in fake.calls if c[1].startswith("https://token.example/")]), 2, "one retry")
+        for status in (500, 503, 529, 429):
             self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 0, status)
 
-    def test_refused_request_fails(self):
-        for status in (400, 401, 403, 404):
-            self.assertEqual(self.judge(analysis("judged"), FakeApi(fail="anthropic", status=status)), 1, status)
+    def test_outage_that_clears_gives_the_verdict(self):
+        fake = FakeApi(fail="/v1/messages", fails=1, verdicts=("BLOCK",) * 3)
+        code, said, out = self.judge_out(analysis("judged"), fake)
+        self.assertEqual(code, 1, "the retry's verdict decides")
+        self.assertIn("asked again", said)
 
-    def test_not_configured_fails(self):
+    def test_a_block_stands_whatever_fails_after_it(self):
+        """A BLOCK received is never lost to a later outage: one BLOCK then outages, or one BLOCK among answers that a
+        retry completes, needs the owner."""
+        for verdicts in (("BLOCK",), ("PASS", "BLOCK")):
+            fake = FakeApi(verdicts=verdicts + ("PASS",) * 3)
+            real, n = fake.__call__, [0]
+
+            def flaky(method, url, token, body=None, headers=None, timeout=120, real=real, n=n, k=len(verdicts)):
+                if url.endswith("/v1/messages"):
+                    n[0] += 1
+                    if n[0] > k:
+                        raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
+                return real(method, url, token, body, headers)
+            code, said, out = self.judge_out(analysis("judged"), flaky)
+            self.assertEqual(code, 1, verdicts)
+            self.assertIn("the judge objects", said)
+
+    def test_a_timeout_is_never_hidden_by_an_outage(self):
+        """A timeout beside an outage in the same try decides, whatever order the calls end in."""
+        for order in ((529, "timeout"), ("timeout", 529)):
+            fake = FakeApi(verdicts=("PASS",) * 5)
+            real, n = fake.__call__, [0]
+
+            def flaky(method, url, token, body=None, headers=None, timeout=120, real=real, n=n, order=order):
+                if url.endswith("/v1/messages"):
+                    n[0] += 1
+                    if n[0] > 1:
+                        kind = order[(n[0] - 2) % 2]
+                        if kind == "timeout":
+                            raise TimeoutError("timed out")
+                        raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
+                return real(method, url, token, body, headers)
+            with mock.patch.object(garde.concurrent.futures, "ThreadPoolExecutor", SerialPool):
+                code, said, out = self.judge_out(analysis("judged"), flaky)
+            self.assertEqual(code, 1, order)
+            self.assertIn("no verdict (JudgeTimeout)", said)
+
+    def test_an_objection_stands_on_a_rerun(self):
+        """GH-100: a BLOCK, then the job rerun on the same head: not asked again, still red until the owner signs; the
+        signed line then lets it pass."""
+        fake = FakeApi(verdicts=("BLOCK",) + ("PASS",) * 6)
+        self.assertEqual(self.judge(analysis("judged"), fake), 1)
+        for attempt in ("2", "3"):
+            code, said, out = self.judge_out(analysis("judged"), fake, attempt=attempt)
+            self.assertEqual(code, 1, attempt)
+            self.assertIn("not asked again (attempt %s of a run started by a ready pull request)" % attempt, said)
+            self.assertIn("needs the owner's approval of its head commit", out)
+        self.assertEqual(len(self.msgs(fake)), 1, "the model is asked once")
+        key = Passkey()
+        ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
+        fake.comments = [ok]
+        self.assertEqual(self.judge(analysis("judged"), fake, passkeys=[key.entry], attempt="4"), 0)
+
+    def test_asked_once_per_run(self):
+        """A run started by a draft asks on its second attempt (the rerun once ready), never on a third; a run started
+        by reopening the pull request does not ask; a sensitive pull request keeps its opinion on any attempt."""
+        cases = [({"draft": True}, "2", 0, 3), ({"draft": True}, "3", 1, 0), ({"draft": True}, "1", 1, 0),
+                 ({"action": "reopened"}, "1", 1, 0), ({"action": "edited"}, "1", 1, 0), ({}, "1", 0, 3),
+                 ({"action": "opened"}, "1", 0, 3)]
+        for change, attempt, want, asked in cases:
+            with self.subTest(change=change, attempt=attempt):
+                fake = FakeApi()
+                with mock.patch.dict(EV, change):
+                    code, said, out = self.judge_out(analysis("judged"), fake, attempt=attempt)
+                self.assertEqual(code, want)
+                self.assertEqual(len(self.msgs(fake)), asked)
+        with mock.patch.dict(EV, {"draft": True}):
+            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        self.assertIn("::error title=garde juge::judged draft", out, "started on a draft: a rerun, not a signature")
+        self.assertNotIn("owner's approval", out)
+        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(), attempt="5"), 0)
+
+    def test_retry_asks_only_the_missing_answers(self):
+        fake = FakeApi(verdicts=("PASS", "PASS", "PASS"))
+        real, n = fake.__call__, [0]
+
+        def flaky(method, url, token, body=None, headers=None, timeout=120):
+            if url.endswith("/v1/messages"):
+                n[0] += 1
+                if n[0] == 2:
+                    raise garde.urllib.error.URLError("reset")
+            return real(method, url, token, body, headers)
+        code, said, out = self.judge_out(analysis("judged"), flaky)
+        self.assertEqual(code, 0)
+        self.assertEqual(n[0], 4, "two answers kept, one asked again")
+        self.assertIn("PASS / PASS / PASS", said)
+
+    def test_retry_wait_follows_the_api(self):
+        err = lambda h: garde.urllib.error.HTTPError("u", 429, "x", h, None)  # noqa: E731
+        self.assertEqual(garde.retry_wait(err({})), garde.JUDGE_RETRY_WAIT)
+        self.assertEqual(garde.retry_wait(err({"retry-after": "45"})), 45)
+        self.assertEqual(garde.retry_wait(err({"retry-after": "900"})), garde.JUDGE_RETRY_MAX)
+        self.assertIsNone(garde.retry_wait(err({"x-should-retry": "false"})))
+        fake = FakeApi(fail="/v1/messages", status=529)
+        with mock.patch.object(garde, "retry_wait", lambda e: None):
+            code, said, out = self.judge_out(analysis("judged"), fake)
+        self.assertEqual(code, 0)
+        self.assertNotIn("asked again", said)
+
+    def test_no_retry_after_a_slow_outage(self):
+        ticks = iter([0, garde.JUDGE_RETRY_WITHIN + 1])
+        fake = FakeApi(fail="anthropic")
+        with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
+                mock.patch.object(garde, "summary", lambda *x: None):
+            with self.assertRaises(garde.NoOpinion):
+                garde.ask_three("diff", "m", clock=lambda: next(ticks), sleep=self.fail)
+        self.assertEqual(len([c for c in fake.calls if c[1].startswith("https://token.example/")]), 1)
+
+    def test_spent_credit_warns_without_retry(self):
+        """The documented answers to a spent credit or spend limit give no opinion at once, never a signature."""
+        cases = [(400, {"type": "invalid_request_error", "message": "Your credit balance is too low to access the "
+                                                               "Anthropic API. Please go to Plans & Billing."}),
+                 (400, {"type": "invalid_request_error",
+                        "message": "You have reached your specified workspace API usage limits. You will regain access "
+                                   "on 2027-01-01 at 00:00 UTC."}),
+                 (400, {"type": "invalid_request_error", "message": "You have reached your specified API usage limits."}),
+                 (429, {"type": "rate_limit_error", "message": "You have reached your API usage limits",
+                        "details": {"error_code": "enforced_spend_limit_reached"}})]
+        for status, error in cases:
+            with self.subTest(status=status, error=error["message"][:40]):
+                fake = FakeApi(fail="/v1/messages", status=status, error=error)
+                code, said, out = self.judge_out(analysis("judged"), fake)
+                self.assertEqual(code, 0)
+                self.assertIn("no opinion, credit or spend limit reached", said)
+                self.assertNotIn("asked again", said)
+                self.assertEqual(len(self.msgs(fake)), 1)
+
+    def test_refused_request_is_an_objection(self):
+        """A refused request may be the pull request's doing (a change too large, a body the API refuses), and a 400
+        that is not the spend limit's says nothing of the credit: a judged pull request needs the owner."""
+        other = {"type": "invalid_request_error", "message": "prompt is too long: You have reached your specified"}
+        for status, error in ((400, None), (400, other), (401, None), (403, None), (404, None), (413, None)):
+            with self.subTest(status=status, error=error):
+                code, said, out = self.judge_out(analysis("judged"), FakeApi(fail="anthropic", status=status,
+                                                                              error=error))
+                self.assertEqual(code, 1)
+                self.assertIn("no verdict (HTTPError)", said)
+                self.assertEqual(self.judge(analysis("sensitive"), FakeApi(fail="anthropic", status=status)), 0)
+
+    def test_not_configured_needs_the_owner(self):
+        """Missing organization variables are no outage: a judged pull request needs the owner, loudly, until they
+        are set; a sensitive one gets a warning."""
         env = {k: "" for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID")}
         env.update(GH_TOKEN="gh", GITHUB_API_URL="https://api.example")
-        self.assertEqual(self.judge(analysis("judged"), FakeApi(), env), 1)
-        self.assertEqual(self.judge(analysis("sensitive"), FakeApi(), env), 1)
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(), env)
+        self.assertEqual(code, 1)
+        self.assertIn("judge not configured", said)
+        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(), env)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=garde juge::no opinion", out)
+
+    def test_github_outage_on_judged_is_red(self):
+        """The owner's comments cannot be read: the judge cannot tell whether the head is signed, so it does not pass."""
+        with self.assertRaises(garde.urllib.error.URLError):
+            self.judge(analysis("judged"), FakeApi(fail="/issues/"))
 
 
 class JudgePayload(unittest.TestCase):

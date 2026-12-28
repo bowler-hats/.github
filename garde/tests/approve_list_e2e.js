@@ -6,7 +6,7 @@ const { chromium } = require("playwright");
 const http = require("http"), fs = require("fs"), path = require("path"), assert = require("assert");
 const ROOT = path.resolve(process.argv[2]), OUT = process.argv[3];
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
-const SHA1 = "1".repeat(40), SHA2 = "2".repeat(40), SHA3 = "3".repeat(40);
+const SHA1 = "1".repeat(40), SHA2 = "2".repeat(40), SHA3 = "3".repeat(40), SHA4 = "4".repeat(40);
 const EVIL = "<img src=x onerror=alert(1)>";
 
 const server = http.createServer((req, res) => {
@@ -31,26 +31,37 @@ function api(mode, calls) {
       { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) });
     if (url.pathname === "/search/issues") {
       assert.match(url.searchParams.get("q"), /^org:bowler-hats is:pr is:open$/);
-      return json(200, { total_count: 3, items: [
+      return json(200, { total_count: 4, items: [
         { number: 33, repository_url: "https://api.github.com/repos/bowler-hats/.github" },
         { number: 4, repository_url: "https://api.github.com/repos/bowler-hats/demo" },
         { number: 9, repository_url: "https://api.github.com/repos/bowler-hats/demo" },
+        { number: 12, repository_url: "https://api.github.com/repos/bowler-hats/demo" },
         { number: 1, repository_url: "https://api.github.com/repos/someone-else/x" } ] });
     }
     if (url.pathname === "/repos/bowler-hats/.github/pulls")
       return json(200, [{ number: 33, title: EVIL, head: { sha: SHA1 }, base: { repo: { id: 1483780929 } } }]);
     if (url.pathname === "/repos/bowler-hats/demo/pulls")
       return json(200, [{ number: 4, title: "Waiting too", head: { sha: SHA2 }, base: { repo: { id: 55 } } },
-                        { number: 9, title: "Ordinary", head: { sha: SHA3 }, base: { repo: { id: 55 } } }]);
+                        { number: 9, title: "Judged draft", head: { sha: SHA3 }, base: { repo: { id: 55 } } },
+                        { number: 12, title: "Judged, objected", head: { sha: SHA4 }, base: { repo: { id: 55 } } }]);
     const m = /^\/repos\/bowler-hats\/[^/]+\/commits\/([0-9a-f]{40})\/check-runs$/.exec(url.pathname);
     if (m) {
-      assert.equal(url.searchParams.get("check_name"), "verrou");
-      const runs = { [SHA1]: [{ id: 1, head_sha: SHA1, status: "completed", conclusion: "success", started_at: "2026-12-18T01:00:00Z" },
-                              { id: 2, head_sha: SHA1, status: "completed", conclusion: "failure", started_at: "2026-12-19T01:00:00Z" }],
-                     [SHA2]: [{ id: 3, head_sha: SHA2, status: "completed", conclusion: "failure", started_at: "2026-12-19T01:00:00Z" }],
-                     [SHA3]: [{ id: 4, head_sha: SHA3, status: "completed", conclusion: "success", started_at: "2026-12-19T01:00:00Z" }] };
+      assert.equal(url.searchParams.get("check_name"), null);
+      const run = (id, sha, conclusion, at, name = "verrou", app = "github-actions") => ({ id, name, head_sha: sha,
+        status: "completed", conclusion, started_at: at, app: { slug: app } });
+      const runs = { [SHA1]: [run(1, SHA1, "success", "2026-12-18T01:00:00Z"), run(2, SHA1, "failure", "2026-12-19T01:00:00Z"),
+                              run(9, SHA1, "success", "2026-12-19T01:00:00Z", "juge")],
+                     [SHA2]: [run(3, SHA2, "failure", "2026-12-19T01:00:00Z")],
+                     [SHA3]: [run(4, SHA3, "success", "2026-12-19T01:00:00Z"), run(5, SHA3, "failure", "2026-12-19T01:00:00Z", "juge"),
+                              run(10, SHA3, "failure", "2026-12-20T01:00:00Z", "verrou", "another-app")],
+                     [SHA4]: [run(6, SHA4, "success", "2026-12-19T01:00:00Z"), run(7, SHA4, "failure", "2026-12-19T01:00:00Z", "juge"),
+                              run(8, SHA4, "success", "2026-12-18T01:00:00Z", "juge")] };
       return json(200, { total_count: 1, check_runs: runs[m[1]] || [] });
     }
+    const notes = { 5: "judged draft: not asked yet; rerun this job once it is ready",
+                    7: "judged pull request: the judge objects; it needs the owner's approval of its head commit" };
+    const n = /^\/repos\/bowler-hats\/demo\/check-runs\/(\d+)\/annotations$/.exec(url.pathname);
+    if (n && notes[n[1]]) return json(200, [{ title: "garde juge", message: notes[n[1]], annotation_level: "failure" }]);
     if (url.pathname.startsWith("/repos/bowler-hats/.github/pulls/33"))
       return json(200, { title: EVIL, head: { sha: SHA1 } });
     return json(404, { message: "Not Found" });
@@ -80,12 +91,13 @@ function api(mode, calls) {
     const { ctx, page, calls, dialogs, errors } = await open("ok");
     await page.waitForFunction(() => /wait for your signature at/.test(document.getElementById("status").textContent));
     const items = await page.$$eval("#items li", (l) => l.map((x) => x.innerText));
-    assert.equal(items.length, 2, JSON.stringify(items));
+    assert.equal(items.length, 3, JSON.stringify(items));
     assert.ok(items[0].includes("bowler-hats/.github #33") && items[0].includes(EVIL), items[0]);
     assert.ok(items[1].includes("bowler-hats/demo #4") && items[1].includes(SHA2.slice(0, 12)));
+    assert.ok(items[2].includes("bowler-hats/demo #12") && items[2].includes(SHA4.slice(0, 12)), "judged, objected (GH-100)");
     assert.equal(await page.$$eval("#items img", (x) => x.length), 0, "no element made from a title");
     assert.equal(dialogs.length, 0); assert.deepEqual(errors, []);
-    assert.ok(calls.length <= 6, "few calls: " + calls.length);
+    assert.ok(calls.length <= 9, "few calls: " + calls.length);
     assert.ok(await page.isVisible("text=public repositories only"));
     await ctx.close();
   });
