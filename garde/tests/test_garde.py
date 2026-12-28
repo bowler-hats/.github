@@ -1403,10 +1403,14 @@ class Tools(unittest.TestCase):
         rather than letting actionlint skip the shell steps in silence (GH-18)."""
         wf = ("name: x\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"
               "    steps:\n      - run: rm -rf $DIR/*\n")
-        path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep)
-                               if not os.path.exists(os.path.join(d, "shellcheck")))
-        with mock.patch.dict(os.environ, {"PATH": path}):
-            a = self.analyse_tools({".github/workflows/x.yml": wf})
+        # The commands of the runner but its shellcheck, which can sit in the same folder as git.
+        with tempfile.TemporaryDirectory() as commands:
+            for d in os.environ["PATH"].split(os.pathsep):
+                for name in os.listdir(d) if os.path.isdir(d) else ():
+                    if name != "shellcheck" and not os.path.lexists(os.path.join(commands, name)):
+                        os.symlink(os.path.join(os.path.abspath(d), name), os.path.join(commands, name))
+            with mock.patch.dict(os.environ, {"PATH": commands}):
+                a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertTrue([b for b in a.blocks if b[0] == "G2" and "SC2115" in b[1]], a.blocks)
         with tempfile.TemporaryDirectory() as tools:
             for name in os.listdir(TOOLS):
