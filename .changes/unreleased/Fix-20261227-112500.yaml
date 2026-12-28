@@ -1,3 +1,0 @@
-kind: Fix
-body: The shared version check refuses a head that shares no history with its base, and any comparison git cannot make. A file of the base that git cannot read fails too. These errors used to read as nothing delivered or no version, and could pass.
-time: 2026-12-27T11:25:00Z

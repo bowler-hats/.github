@@ -1,3 +1,0 @@
-kind: Fix
-body: tools/pret.sh no longer waits for a job named verrou, so that the guard can run its lock in the job juge; a repository whose pret.conf names verrou drops it first. A lock in a job of its own still stops the merge until the owner signs, and a workflow run that ended red stops it even when no red check is listed.
-time: 2026-12-28T08:37:06.296475774Z
