@@ -3294,7 +3294,9 @@ def main_modes(argv=None):
         judged = judge(a, ev, args.target, args.garde)
         locked = lock(a, ev, args.garde, merged=True)
         return 1 if judged or locked else 0
-    return lock(a, ev, args.garde)
+    if args.mode == "verrou":
+        return lock(a, ev, args.garde)
+    raise SystemExit("unknown mode %r" % args.mode)                   # a mode added to the choices but not routed
 
 
 def main_juge(argv):

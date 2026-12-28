@@ -1385,15 +1385,16 @@ class RunnerChoice(unittest.TestCase):
         """A runner counts when it holds every label of `runner`, as GitHub matches them (GH-108): the ordinary runners
         online say nothing of the machine that has Docker, nor the other way round."""
         ordinary, vm = ["self-hosted", "Linux", "X64", "docker"], ["docker-vm", "other-label"]
-        nuc, machine, three = '["self-hosted","docker"]', '"docker-vm"', '["self-hosted","linux","x64"]'
+        docker_runner, machine, three = '["self-hosted","docker"]', '"docker-vm"', '["self-hosted","linux","x64"]'
         for runner, runners, found in (
-                (nuc, [("online", ordinary)], True), (nuc, [("online", vm)], False),
+                (docker_runner, [("online", ordinary)], True), (docker_runner, [("online", vm)], False),
                 (machine, [("online", vm)], True), (machine, [("online", ordinary)], False),
                 (machine, [("offline", vm), ("online", ordinary)], False),
                 (machine, [("online", ["docker-vm-old"])], False), (machine, [("online", ["Docker-VM"])], True),
                 (three, [("online", ordinary)], True), ('["docker-vm"]', [("online", vm)], True),
                 ('"Docker-VM"', [("online", vm)], True),
-                (nuc, [("online", ["self-hosted"]), ("online", ["docker"])], False), (nuc, [("online", [])], False)):
+                (docker_runner, [("online", ["self-hosted"]), ("online", ["docker"])], False),
+                (docker_runner, [("online", [])], False)):
             with self.subTest(runner=runner, runners=runners):
                 r, got, _, _ = self.run_step([runners] * 4, runner=runner)
                 self.assertEqual((r.returncode, got), (0, "runner=%s\n" % (runner if found else self.GH)), r.stderr)
