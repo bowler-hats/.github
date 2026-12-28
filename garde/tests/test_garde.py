@@ -156,7 +156,7 @@ class SharedWorkflows(unittest.TestCase):
     def test_runner_input(self):
         """The reusable workflows a private repository calls on every pull request and merge take the runner as an
         input (JSON, GitHub's by default), so that a private caller can keep them off GitHub's minutes."""
-        for name in ("common-check", "version-check", "version-plan", "version"):
+        for name in ("common-check", "version-check", "version-plan"):
             with self.subTest(workflow=name):
                 with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
                     wf = garde.load_yaml(f.read())
@@ -168,6 +168,10 @@ class SharedWorkflows(unittest.TestCase):
             with self.subTest(workflow=name):
                 with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
                     self.assertEqual(garde.runner_routes(garde.load_yaml(f.read())), {"runner": ('"ubuntu-26.04"', True)})
+        with open(os.path.join(ROOT, ".github", "workflows", "version.yml"), encoding="utf-8") as f:
+            wf = garde.load_yaml(f.read())      # holds contents: write: the input stays, and sends the job nowhere
+        self.assertIn("runner", wf.get("on", wf.get(True))["workflow_call"]["inputs"])
+        self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"ubuntu-26.04"})
 
 
 class AttackCases(unittest.TestCase):

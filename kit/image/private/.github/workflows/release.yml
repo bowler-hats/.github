@@ -3,9 +3,9 @@
 # build, scan and publish the image, then `render`, this repository's own job, pins the compose by digest, `release`
 # publishes the immutable GitHub release with it and `deliver` writes it on the `deploy` branch that Dockhand follows.
 # Private repository: the image is built and published on the organization's machine that has Docker (`docker-vm`), the rest
-# runs on its self-hosted runner, but for the runner choices and `deliver`, a few seconds each on GitHub's; each goes to
-# GitHub's runner when it is offline. When a choice cannot start,
-# nothing is published: run the failed jobs again. image.yml skips its job `attest` in a private repository: the jobs after
+# runs on its self-hosted runner, and on GitHub's when that one is offline. The runner choices, `release` and `deliver`, a
+# minute or less each, always run on GitHub's: the last two write in the repository. When a choice cannot start, nothing
+# is published: run the failed jobs again. image.yml skips its job `attest` in a private repository: the jobs after
 # `image` read the result they need, so that this skip never reaches them.
 name: release
 on:
@@ -71,12 +71,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   release:
-    needs: [plan, render, runner]
+    needs: [plan, render]
     if: ${{ !cancelled() && needs.render.result == 'success' }}
     uses: bowler-hats/.github/.github/workflows/version.yml@<commit of bowler-hats/.github> # <its version tag>
     with:
       assets: deploy-files
-      runner: ${{ needs.runner.outputs.runner }}
     permissions:
       contents: write # tag and GitHub release
   deliver:

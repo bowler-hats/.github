@@ -1181,6 +1181,17 @@ class Workflows(unittest.TestCase):
             with self.subTest(workflow=name, job=job):
                 self.assertIn('[[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]]', body)
 
+    def test_a_job_that_writes_in_the_repository_runs_on_github(self):
+        """contents: write is enough to merge: no input ever sends such a job to a machine of the organization."""
+        found = []
+        for name in self.WANT:
+            for job, body in jobs(read(name)).items():
+                if re.search(r"(?m)^\s+contents: write\b", body):
+                    found.append(name)
+                    with self.subTest(workflow=name, job=job):
+                        self.assertRegex(body, r"(?m)^    runs-on: ubuntu-[\w.]+(?: #.*)?$")
+        self.assertEqual(sorted(found), ["deliver.yml", "version.yml"])
+
     def test_source_step(self):
         """The first step of each job stops unless the workflow comes from this repository, at a full commit."""
         sha = "0123456789abcdef0123456789abcdef01234567"
