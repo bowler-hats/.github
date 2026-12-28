@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the guard's pinned tools in the directory given as $1: a Python virtual environment from hashed requirements
 # (PyYAML, zizmor), and the gitleaks, actionlint and shellcheck binaries checked against the SHA-256 of their release (tools.env).
-# With --python-only as $2, only the environment (jobs juge and verrou, which run no tool). With --gitleaks, the
+# With --python-only as $2, only the environment (job juge, and verrou in the former three-job form, which run no tool). With --gitleaks, the
 # environment and gitleaks for this computer (linux or macOS, x64 or arm64): the plugin's hook before a push (GH-69).
 set -euo pipefail
 dir=$1

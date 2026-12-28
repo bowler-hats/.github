@@ -13,6 +13,8 @@ Modes (first argument):
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
+  juge-verrou  the two above in one job (GH-92), on the level this job computes itself; exit 1 when either fails. A
+          sensitive head the owner signed is not judged again. The lock's error reads as the judge's, for tools/pret.sh.
   analyse the level and its reasons as JSON, without network (tests, plugin before a push); with --tools, the tools too.
 
 The script reads the pull request as data (git objects of the target checkout) and never runs its code. Its own files
@@ -2133,9 +2135,9 @@ JOB_RUNS = {
     "verrou": ['bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only',
                PY + "verrou --target target --garde .garde"]}
 # GH-92: the judge and the lock in one job, which computes the level itself (no third-party tool runs there, unlike in
-# garde): two jobs a head instead of three. Accepted beside the three-job form, exactly, so that garde.yml can move to it
-# in a pull request of its own, which brings the mode juge-verrou too: without it in the proposed script, G11
-# blocks. Its rights are the union of the two jobs' rights; neither form may mix with the other.
+# garde): two jobs a head instead of three. The form garde.yml uses; the three-job form stays accepted, a way back in
+# one sensitive pull request. The proposed script must have the mode juge-verrou, else G11 blocks. Its rights are the
+# union of the two jobs' rights; neither form may mix with the other.
 JOB_PERMISSIONS_2 = {"garde": JOB_PERMISSIONS["garde"],
                      "juge": {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write"}}
 JOB_RUNS_2 = {"garde": JOB_RUNS["garde"],
@@ -2516,7 +2518,7 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
         env.pop("GIT_DIR", None)
         r = subprocess.run([os.path.join(tools_dir, "gitleaks"), "git", "--no-banner", "--redact",
                             "--ignore-gitleaks-allow", "--gitleaks-ignore-path", os.path.join(tools_dir, "no-ignore"),
-                            "--config", os.path.join(cfg, "gitleaks.toml"), "--log-opts=--remerge-diff %s" % revs,
+                            "--config", os.path.join(cfg, "gitleaks.toml"), "--log-opts=--remerge-diff --text %s" % revs,
                             "--report-format", "json", "--report-path", rep, "--exit-code", "0", "--log-level", "error",
                             scan],
                            capture_output=True, text=True, cwd=os.path.join(tools_dir, "no-ignore"), env=env)
@@ -3196,7 +3198,9 @@ def approvers(garde_dir):
         return json.load(f)
 
 
-def lock(a, ev, garde_dir):
+def lock(a, ev, garde_dir, merged=False):
+    """`merged`: run by the job juge after the judge (mode juge-verrou, GH-92): its error is the judge's for
+    tools/pret.sh, which reads a red juge as waiting for the owner only when the message ends as below."""
     if a.level != "sensitive":
         summary("verrou: %s pull request, no owner approval needed" % a.level)
         return 0
@@ -3222,7 +3226,10 @@ def lock(a, ev, garde_dir):
     lines += ["", "then rerun this job."]
     lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
     summary("\n".join(lines))
-    print("::error title=garde verrou::sensitive pull request without the owner's approval of its head commit")
+    if merged:
+        print("::error title=garde juge::sensitive pull request: it needs the owner's approval of its head commit")
+    else:
+        print("::error title=garde verrou::sensitive pull request without the owner's approval of its head commit")
     return 1
 
 
@@ -3230,7 +3237,7 @@ def lock(a, ev, garde_dir):
 
 def main_modes(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("mode", choices=["garde", "juge", "verrou", "analyse"])
+    p.add_argument("mode", choices=["garde", "juge", "verrou", "juge-verrou", "analyse"])
     p.add_argument("--target", required=True, help="checkout of the pull request (merge commit at HEAD)")
     p.add_argument("--garde", required=True, help="checkout of this repository at the commit that started the guard")
     p.add_argument("--tools", help="directory of the pinned tools (mode garde; optional in mode analyse)")
@@ -3274,6 +3281,19 @@ def main_modes(argv=None):
         return 1 if a.blocks else 0
     if args.mode == "juge":
         return judge(a, ev, args.target, args.garde)
+    if args.mode == "juge-verrou":
+        # A sensitive head the owner signed is not judged again: the judge only gives the owner an opinion there, and
+        # each rerun of this job (after the signature, from a draft) would ask the strongest model again. Otherwise
+        # both run, so that the summary says all that is missing; red when either is.
+        if a.level == "sensitive":
+            if lock(a, ev, args.garde, merged=True) == 0:
+                summary("juge: sensitive pull request signed by the owner for this head, not asked")
+                return 0
+            judge(a, ev, args.target, args.garde)
+            return 1
+        judged = judge(a, ev, args.target, args.garde)
+        locked = lock(a, ev, args.garde, merged=True)
+        return 1 if judged or locked else 0
     return lock(a, ev, args.garde)
 
 
@@ -3297,7 +3317,7 @@ def main_juge(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["juge"]:
+    if argv[:1] in (["juge"], ["juge-verrou"]):
         return main_juge(argv)
     return main_modes(argv)
 

@@ -1,10 +1,13 @@
 # actionlint configuration of the guard, used instead of the scanned repository's own. actionlint 1.7.12 does not list
 # the GitHub-hosted labels ubuntu-26.04 yet (generally available since 2026-09-17): declared here only so that
-# actionlint accepts them; no self-hosted label is declared.
+# actionlint accepts them. One self-hosted label is declared, `docker-vm` (the organization's machine that builds
+# container images, used alone, without `self-hosted`): actionlint only checks a label's spelling, while the level of a
+# job that runs there (a runner other than a GitHub-hosted label) is the guard's, unchanged.
 self-hosted-runner:
   labels:
     - ubuntu-26.04
     - ubuntu-26.04-arm
+    - docker-vm
 # actionlint 1.7.12 does not know GitHub's self-repository syntax (`uses: $/path`, the workflow's own repository at the
 # commit that runs, recommended by GitHub since July 2026): only that message, for a plain path (no `.` or `..` folder),
 # is ignored; a remote reference without its ref, or any other error on the line, is still reported (GH-17; GH-20 drops

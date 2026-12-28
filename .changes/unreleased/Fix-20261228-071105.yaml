@@ -1,0 +1,3 @@
+kind: Fix
+body: The guard's secret scan reads every file as text, so that a file git calls binary because it holds a NUL byte is scanned too. Such a file hid a secret from it.
+time: 2026-12-28T07:11:05.023022773Z
