@@ -1,6 +1,0 @@
-why: "GH-112. The same in a pull request of Renovate: sensitive too, since anyone who can write may add a commit to its branch."
-private: true
-patch: {".github/workflows/ci.yml": [["absent.yml@1111111111111111111111111111111111111111", "absent.yml@0123456789abcdef0123456789abcdef01234567"]]}
-base_patch: {".github/workflows/ci.yml": [["  check:\n", "  shared:\n    uses: bowler-hats/.github/.github/workflows/absent.yml@1111111111111111111111111111111111111111\n    permissions:\n      contents: write\n  check:\n"]]}
-expect: {"level": "sensitive", "blocks": []}
-author: "renovate[bot]"

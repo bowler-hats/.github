@@ -24,7 +24,9 @@ that started it. Standard library and PyYAML only.
 
 import argparse
 import base64
+import collections
 import concurrent.futures
+import copy
 import datetime
 import difflib
 import fnmatch
@@ -36,6 +38,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -79,7 +82,7 @@ AGENT_CONFIG = (".mcp.json", ".claude/settings.json")
 SETTINGS_PASSIVE = ("$schema", "permissions")
 # Folder of the repository's own subagents: they act without a person's word (sensitive, GH-73).
 AGENTS_DIR = ".claude/agents/"
-# Files of this repository whose change is the guard's logic (sensitive), and tool pins (judged, Renovate bumps).
+# Files of this repository whose change is the guard's logic (sensitive), and tool pins (judged when they only go up).
 # The marketplace of the `garde` plugin (its source is under garde/): which plugin the sessions install.
 GUARD_LOGIC = [".github/workflows/garde.yml", "garde/*", ".claude-plugin/*"]
 # The organization's Renovate preset, which every repository extends: G7 holds it to its own floor (GH-14).
@@ -571,11 +574,6 @@ def started_files(job, paths, wf=None, tree=None):
 USES_REF = re.compile(r"@[^\s@]+$")
 
 
-def same(a, x, y):
-    """Equal, or, in a pull request of Renovate, equal but for the refs of pinned actions."""
-    return norm(unpinned(x)) == norm(unpinned(y)) if getattr(a, "renovate", False) else norm(x) == norm(y)
-
-
 def unpinned(x):
     """A job or step with the refs of its actions left out: a bump of a pinned action leaves it unchanged."""
     if isinstance(x, dict):
@@ -584,6 +582,295 @@ def unpinned(x):
     if isinstance(x, list):
         return [unpinned(v) for v in x]
     return x
+
+
+# ---------------------------------------------------------------- published versions of the pinned actions
+
+# A pin counts for what the repository of the action published: a full commit is looked up among its tags, whoever
+# opened the pull request.
+PINNED = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)(?:/[^\s@]+)?@([0-9a-f]{40})")
+# A line that gives a `uses`, read beside the YAML, so that both readings count.
+USES_LINE = re.compile(r"""^[ \t]*(?:-[ \t]*)?(?:\{[ \t]*)?["']?uses["']?[ \t]*:[ \t]*["']?([^\s"'#,}]+)["']?([^#\n]*(?:#.*)?)$""",
+                       re.M | re.I)
+# The version a comment names, wherever it stands in it: with its v, in three parts or more, or any number that comes
+# first, after a name (o/r@7) or after a word for a version. `ubuntu 24.04` or `node 20` names no version of the action.
+NOTE_VERSION = re.compile(r"""(?:(?<![\w.-])(?=v[0-9]|[0-9]+\.[0-9]+\.[0-9])|(?:^\s*|[@=/]|\b(?:version|release|tag|ver)\b[\s:=]*)(?=[0-9]))
+                              (v?[0-9]+(?:\.[0-9]+)*[0-9a-z.+-]*)(?![\w/])""", re.X | re.I)
+WRITTEN_VERSION = re.compile(r"v?([0-9]+(?:\.[0-9]+)*)([-+][0-9A-Za-z.+-]+)?")
+FULL_VERSION = re.compile(r"v?([0-9]{1,9}(?:\.[0-9]{1,9}){1,3})")
+TAGS_TIMEOUT = 20
+
+
+class Nodes(yaml.SafeLoader):
+    """The nodes of a YAML file, those an alias gives marked as such (yaml.compose returns the node it names)."""
+
+    def compose_node(self, parent, index):
+        alias = self.check_event(yaml.AliasEvent)
+        node = super().compose_node(parent, index)
+        if alias:
+            node = copy.copy(node)
+            node.alias = True
+        return node
+
+
+def comments(text):
+    """{line: its comment} of a YAML file: what follows its last token."""
+    ends, out = {}, {}
+    for token in yaml.scan(text, Loader=yaml.SafeLoader):
+        if token.end_mark.index > token.start_mark.index:
+            ends[token.end_mark.line] = token.end_mark.index
+    for line, end in ends.items():
+        rest = re.match(r"[^\n\r\x85\u2028\u2029]*", text[end:]).group()
+        if "#" in rest:
+            out[line] = rest.partition("#")[2]
+    return out
+
+
+def external_uses(text):
+    """[(action or reusable workflow of another repository, the version its comment names or None, or False when it is
+    not written whole on the line of its key: an alias, a line of its own, a block of text)] of a file, in the
+    order of the file: those of its jobs and of an action, at any depth (a group of steps holds others), whatever
+    a job is named, but for the inputs and variables given under `with:` and `env:`. Read from the nodes of the YAML,
+    which keep the lines, and both values of a key written twice."""
+    found, seen = [], set()
+    try:
+        root, notes = yaml.compose(text or "", Loader=Nodes), comments(text or "")
+    except yaml.YAMLError:
+        root, notes = None, {}
+
+    def named(comment):
+        said = NOTE_VERSION.search(comment or "")
+        return re.sub("^V", "v", said.group(1).rstrip(".")) if said else None
+
+    def at(x, key):
+        return [v for k, v in x.value if str(k.value).lower() == key] if isinstance(x, yaml.MappingNode) else []
+
+    def walk(x, alias=False):
+        alias = alias or hasattr(x, "alias")
+        if (id(x.value), alias) in seen:        # an alias can name the node that holds it
+            return
+        seen.add((id(x.value), alias))
+        if isinstance(x, yaml.MappingNode):
+            for k, v in x.value:
+                key = str(k.value).lower()
+                if key == "uses" and isinstance(v, yaml.ScalarNode):
+                    beside = not (alias or hasattr(v, "alias") or hasattr(k, "alias")) and (
+                        k.start_mark.line == v.start_mark.line == v.end_mark.line)
+                    found.append((v.value.strip(), named(notes.get(k.end_mark.line)) if beside else False))
+                elif key not in ("with", "env"):
+                    walk(v, alias)
+        elif isinstance(x, yaml.SequenceNode):
+            for v in x.value:
+                walk(v, alias)
+
+    for x in at(root, "jobs"):
+        for _, job in x.value if isinstance(x, yaml.MappingNode) else ():
+            walk(job, hasattr(x, "alias"))
+    for x in at(root, "runs"):
+        walk(x)
+    known = {u for u, _ in found}
+    for uses, rest in USES_LINE.findall(text or ""):
+        if uses not in known and "@" in uses:
+            found.append((uses, named(rest.partition("#")[2])))
+    return [(u, note) for u, note in found if not u.startswith(LOCAL_USES + ("docker://",))]
+
+
+def pinning_files(tree):
+    """Workflows, and actions of the repository with the files their links end on (a linked folder included)."""
+    out = set(workflow_files(tree))
+    for path in action_files(tree):
+        out |= {path, tree_realpath(tree, path)[0]}
+    return sorted(out & set(tree.paths))
+
+
+def tags_of(repo):
+    """{commit: names of its tags} of a public GitHub repository, read by git without a token; {} when GitHub answers
+    that there is no such public repository. Raises when nothing answers, after a second try."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    for last in (False, True):
+        try:
+            with tempfile.TemporaryDirectory() as away:     # never the configuration of a clone
+                r = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", "--tags",
+                                    "https://github.com/%s" % repo], capture_output=True, text=True, cwd=away, env=env,
+                                   timeout=TAGS_TIMEOUT, errors="replace")
+        except subprocess.TimeoutExpired:
+            r = None
+        if r is not None and r.returncode == 0:
+            break
+        if r is not None and re.search(r"could not read Username|[Rr]epository.* not found", r.stderr):
+            return {}
+        if last:
+            raise RuntimeError("git ls-remote %s: %s" % (repo, "no answer" if r is None else r.stderr.strip()[-200:]))
+        time.sleep(3)
+    commits = {}
+    for line in r.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        name = ref[len("refs/tags/"):]
+        if name.endswith("^{}"):        # an annotated tag: the commit it points to
+            commits[name[:-3]] = sha
+        else:
+            commits.setdefault(name, sha)
+    out = {}
+    for name, sha in commits.items():
+        out.setdefault(sha, set()).add(name)
+    return out
+
+
+def version_written(note, tags):
+    """Whether a comment that starts with a version names one of these tags: v7, v7.0 or v7.x stands for any version
+    under it, a full version, or one written another way (v7.0.0rc1), for itself. None: the comment names no version."""
+    names = {re.split(r"[/@]", t)[-1] for t in tags}        # pkg/v1.2.3 in a repository of several packages
+    bare = {t[1:] if t.startswith("v") else t for t in names}
+    m = WRITTEN_VERSION.fullmatch(re.sub(r"(\.x)+$", "", note))
+    if not m:
+        return note.lstrip("v") in bare if note.startswith("v") or "." in note else None
+    number, suffix = m.groups()
+    if suffix or number.count(".") >= 2 and not note.endswith(".x"):
+        return number + (suffix or "") in bare
+    return any(re.fullmatch(re.escape(number) + r"(\.[0-9]+)*", t) for t in bare)
+
+
+def highest(tags):
+    """The highest version of numbers among these tags, or None."""
+    best = None
+    for m in map(FULL_VERSION.fullmatch, tags):
+        if m and (best is None or above(m.group(1), best)):
+            best = m.group(1)
+    return best
+
+
+def reviewed_commit(a, garde_dir, sha):
+    """A commit of this repository's main: a tag here counts only there. Read from the guard's own history when it has
+    it, otherwise from GitHub."""
+    r = subprocess.run(["git", "-C", garde_dir, "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True)
+    return r.returncode == 0 or pinned_on_main(a, sha)
+
+
+def published_pins(a, base, head, garde_dir, online):
+    """GH-9: in every workflow or action the change touches, each action or reusable workflow of another repository
+    must be pinned to the commit of a tag of that repository, the version its comment names when it names one;
+    otherwise sensitive, whoever opened the pull request. Every pin of the file is checked, not only those that moved.
+    What is proved goes to a.published (uses: version) and, in numbers alone, to the judge, which has no network.
+    Offline (the plugin's hook) nothing is proved, and that is said."""
+    already = pinning_files(base)
+    files = [p for p in pinning_files(head) if p not in already or base.objects.get(p) != head.objects.get(p)]
+    pins = {p: external_uses(head.read(p)) for p in files}
+    former = {p: [u for u, _ in external_uses(base.read(p))] for p in files}
+    every = [u for q in already for u, _ in external_uses(base.read(q))] if online and any(pins.values()) else []
+    count = len({u for p in files for u, _ in pins[p] if u not in former[p]})
+    if count and not online:
+        a.warnings.append("%d pinned action(s) or workflow(s) not checked against their published versions (offline "
+                          "analysis; the required guard checks them)" % count)
+    if not online:
+        return
+    for p in files:                     # a new file (moved, renamed): compared with every pin of the base
+        if p not in base.paths:
+            former[p] = every
+
+    def ask(repo):
+        try:
+            return repo, tags_of(repo)
+        except (RuntimeError, OSError) as e:
+            print("published versions of %s unread: %s" % (repo, str(e)[:200]), file=sys.stderr)
+            return repo, None
+
+    split = {u: PINNED.fullmatch(u) for u in {u for found in pins.values() for u, _ in found} | set(every).union(*former.values())}
+    asked = {split[u].group(1).lower() for found in pins.values() for u, _ in found if split[u]}
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        tags = dict(pool.map(ask, sorted(asked)))
+
+    def names(uses):
+        m = split[uses]
+        return ((tags.get(m.group(1).lower()) or {}).get(m.group(2)) or set()) if m else set()
+
+    def replaced(path):
+        """{pin that comes or moves: versions of the pins of the same action it takes the place of}: one by one, in the
+        order of the file, when it holds as many uses of the action as before; otherwise, for a pin it gains, every
+        one that leaves, or that the file held, or, for an action new to the file, that the repository held."""
+        def of(action, uses):
+            return [u for u in uses if u.split("@")[0].lower() == action]
+        now, out = [u for u, _ in pins[path]], {}
+        for action in {u.split("@")[0].lower() for u in now}:
+            had, has = of(action, former[path]), of(action, now)
+            if len(had) == len(has):
+                pairs = [(h, [b]) for b, h in zip(had, has) if b != h]
+            else:
+                come, gone = (list((collections.Counter(x) - collections.Counter(y)).elements())
+                              for x, y in ((has, had), (had, has)))
+                pairs = [(u, gone or had or of(action, every)) for u in come]
+            for u, olds in pairs:
+                out.setdefault(u, set()).update({highest(names(o)) for o in olds} - {None})
+        return out
+
+    facts = {}
+    for path in files:
+        moves = replaced(path)
+        for uses, note in dict.fromkeys(pins[path]):
+            def refuse(why, answered=True):
+                a.raise_to("sensitive", "%s: %s %s" % (path, uses[:200], why), path)
+                if answered:
+                    a.unproved = True
+            m = split[uses]
+            if not m:
+                refuse("is not pinned to a full commit")
+                continue
+            if note is False:
+                refuse("is not written on the line of its `uses:` (an alias, a line of its own), where its comment is "
+                       "read", False)
+                continue
+            repo = m.group(1).lower()
+            if tags[repo] is None:
+                a.unread.append("the versions of %s" % repo)
+                refuse("could not be checked against its published versions (GitHub did not answer: rerun this job)",
+                       False)
+                continue
+            here = names(uses)
+            if not here:
+                refuse("is not a published version of %s: no tag of that repository points to this commit, which may "
+                       "come from a fork" % m.group(1))
+                continue
+            version = highest(here)
+            if note and version_written(note, here) is False:
+                refuse("is not %s, as its comment says%s" % (note[:40], ", but %s" % version if version else ""))
+                continue
+            if repo == GARDE_REPO and not reviewed_commit(a, garde_dir, m.group(2)):
+                refuse("is tagged but is not a commit of %s's main" % GARDE_REPO)
+                continue
+            if repo != GARDE_REPO and repo.split("/")[0] == GARDE_REPO.split("/")[0]:
+                refuse("comes from a repository of this organization other than %s: a tag there proves no review"
+                       % GARDE_REPO, False)
+                continue
+            a.published[uses] = version
+            if uses not in moves:
+                continue
+            olds = moves[uses]
+            facts.setdefault(m.group(2), (version, set()))[1].update(olds)
+            if version and any(above(o, version) for o in olds):
+                a.raise_to("judged", "%s: %s goes back to an older version (%s)" % (path, uses[:200], version), path)
+    a.versions = {u: highest(names(u)) for u in split if split[u]}
+    # Nothing but commits and numbers: these lines stand outside the pull request's data, and the name of an action, of
+    # its folder or of a tag is written by others.
+    a.facts = ["commit %s: %s%s" % (sha, "version %s" % v if v else "a tag without a version number",
+                                    ", in place of %s" % ", ".join(sorted(olds)) if olds else "")
+               for sha, (v, olds) in sorted(facts.items())]
+
+
+PIN_END = re.compile(r"""@[0-9a-f]{40}(["']?)[ \t]*(?:#[^\n]*)?$""", re.M)
+
+
+def pins_raised(a, base, head, path):
+    """Whether a workflow changes by its pinned actions alone (with the comment at the end of their lines), each, one
+    by one, to a higher published version."""
+    bt, ht = base.read(path), head.read(path)
+    if bt is None or ht is None or base.objects.get(path, "")[:7] != head.objects.get(path, "")[:7] or \
+            norm(unpinned(load_yaml(bt))) != norm(unpinned(load_yaml(ht))) or \
+            PIN_END.sub(r"\1", bt) != PIN_END.sub(r"\1", ht):
+        return False
+    before, after = ([u for u, _ in external_uses(t)] for t in (bt, ht))
+    moved = [(b, h) for b, h in zip(before, after) if b != h]
+    return len(before) == len(after) and bool(moved) and all(
+        b.split("@")[0] == h.split("@")[0] and a.published.get(h) and a.versions.get(b) and
+        above(a.published[h], a.versions[b]) for b, h in moved)
 
 
 # ---------------------------------------------------------------- analysis of a pull request
@@ -596,6 +883,10 @@ class Analysis:
         self.warnings = []
         self.judge_files = []   # files the judge reads
         self.unread = []        # what GitHub did not answer: another job of the same run may read another level
+        self.published = {}     # pinned actions proved to be a published version: uses -> its number, or None
+        self.versions = {}      # the same for the pins they replace
+        self.facts = []         # what that proof says, for the judge
+        self.unproved = False   # a proof was refused: see judge()
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -646,13 +937,11 @@ def excepted(exceptions, control, **keys):
     return False
 
 
-def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, author=None, private=False):
-    """`author`: login of the pull request's author; only Renovate's bumps of pinned actions stay ordinary, since a
-    commit given by anyone else may come from a fork (an impostor commit that GitHub still resolves). `private`: the
-    repository is private (read from the event; public when unknown)."""
+def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, private=False, online=False):
+    """The author of the pull request counts for nothing (GH-9). `private`: the repository is private (read from the
+    event; public when unknown). `online`: check the pinned actions against their published versions."""
     today = today or datetime.date.today()
     a = Analysis()
-    a.renovate = author == "renovate[bot]"
     base, head = Tree(target, base_rev), Tree(target, head_rev)
     exceptions, notes = load_exceptions(garde_dir, repo_id, today)
     a.warnings += notes
@@ -662,6 +951,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     changed = changed_paths(base, head)
     a.changed = changed
 
+    published_pins(a, base, head, garde_dir, online)
     compare_workflows(a, base, head, exceptions)
     check_job(a, base, head)
     relaxations(a, base, head, exceptions)
@@ -790,14 +1080,12 @@ def call_runners(a, base, head, garde_dir):
             bcaps, bgiven = call_runner(bj.get(name), base, garde_dir)
             new = hcaps - bcaps
             merges = bool(job_caps(hw, hjob) & MERGES)
-            repin = (a.renovate and not merges and opaque(hgiven) and opaque(bgiven) and hgiven[2] == bgiven[2]
+            repin = (not merges and opaque(hgiven) and opaque(bgiven) and hgiven[1] in a.published and hgiven[2] == bgiven[2]
                      and hgiven[1] != bgiven[1] and hgiven[1].split("@")[0] == bgiven[1].split("@")[0])
             if not new and repin:
-                # Renovate moves an unreadable called workflow to another pin, same file, same inputs: judged (its
-                # delay and the judge read the bump), but for a call that could merge (GH-112): anyone who can write may
-                # add a commit to Renovate's branch. Anyone else re-pinning an unreadable call gets a new computed
-                # runner: a pin a fork's commit could fill is not waved through.
-                a.raise_to("judged", "%s job %s: called workflow re-pinned by Renovate, neither pin readable" %
+                # A called workflow the guard cannot read moves to another published version, same file, same inputs:
+                # judged, but for a call that could merge (GH-112). Any other pin of it is a new computed runner.
+                a.raise_to("judged", "%s job %s: called workflow moved to another published version, neither readable" %
                            (path, name), path)
                 continue
             if (not new and opaque(hgiven) and opaque(bgiven) and hgiven[1:] != bgiven[1:]):
@@ -944,8 +1232,8 @@ def compare_workflows(a, base, head, exceptions):
             elif new:
                 a.raise_to("sensitive", "%s job %s: new capability %s" % (path, name, ", ".join(sorted(new))), path)
                 a.rights_changed = True
-            elif rights(hcaps) and (not same(a, bjob, hjob) or context(bw) != context(hw)):
-                # A bump of a pinned action alone by Renovate (with its delay) stays ordinary.
+            elif rights(hcaps) and (norm(bjob) != norm(hjob) or context(bw) != context(hw)):
+                # A bump of a pinned action alone counts too, whoever opened the pull request (GH-9).
                 a.raise_to("judged", "%s job %s holds %s and changes (job or workflow env, defaults, permissions)" %
                            (path, name, ", ".join(sorted(hcaps))), path)
                 a.rights_changed = True
@@ -995,13 +1283,16 @@ def pinned_on_main(a, sha):
     try:
         data = github("/repos/bowler-hats/.github/compare/%s...main" % sha, os.environ.get("GH_TOKEN", ""))[0]
     except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: the call stays sensitive)
+        a.unproved = True
         if getattr(e, "code", None) != 404:   # 404: GitHub answered, it does not know this commit
             a.unread.append("commit %s of bowler-hats/.github (%s)" % (sha[:12], type(e).__name__))
         return False
     # main is the head of the comparison: it holds the commit when it is identical to it or ahead of it, which makes
     # the commit their merge base; a commit of a fork gives "diverged" or no answer.
-    return isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
+    held = isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
         (data.get("merge_base_commit") or {}).get("sha") == sha
+    a.unproved = a.unproved or not held
+    return held
 
 
 def needs(job):
@@ -1184,7 +1475,7 @@ def check_job(a, base, head):
         for jn in sorted(chain(hjobs, name)):
             hj, bj = hjobs[jn], bjobs.get(jn) if isinstance(bjobs.get(jn), dict) else {}
             what = "the check job" if jn == name else "job %s, which the check job needs" % jn
-            if bjob and bj and not same(a, hj, bj):
+            if bjob and bj and norm(hj) != norm(bj):
                 judged("%s: %s changes" % (path, what), path)
             if "continue-on-error" in hj and hj.get("continue-on-error") not in (None, False) and \
                     hj.get("continue-on-error") != bj.get("continue-on-error"):
@@ -1211,9 +1502,9 @@ def check_job(a, base, head):
             if henv - benv:
                 a.block("G6", "%s: %s on %s (bash runs that file before every command)" %
                         (path, ", ".join(sorted(k for k, _ in henv - benv)), what))
-            bsteps = [x for x in bj.get("steps") or []]
+            bsteps = [norm(unpinned(x)) for x in bj.get("steps") or []]
             for st in hj.get("steps") or []:
-                if not isinstance(st, dict) or any(same(a, st, x) for x in bsteps):
+                if not isinstance(st, dict) or norm(unpinned(st)) in bsteps:
                     continue
                 if st.get("continue-on-error") not in (None, False):
                     a.block("G6", "%s: continue-on-error on a step of %s" % (path, what))
@@ -2031,7 +2322,7 @@ def preset_relaxed(a, base, head):
 def own_repository(a, base, head, changed):
     """This repository: a change of the guard's files is its logic (sensitive), as is a change of the shared workflows
     and the scripts they run (SHARED); a bump of its tool pins (same names, higher versions and their hashes) and of the pinned
-    actions of garde.yml is judged; the Renovate preset is held to its floor (preset_relaxed)."""
+    actions of garde.yml (higher published versions, GH-9) is judged; the Renovate preset is held to its floor (preset_relaxed)."""
     preset_relaxed(a, base, head)
     for path in changed:
         if any(fnmatch.fnmatch(path, p) for p in GUARD_PINS):
@@ -2040,9 +2331,8 @@ def own_repository(a, base, head, changed):
             else:
                 a.raise_to("sensitive", "%s: tool pin of the guard adds, removes or changes more than a pin" % path,
                            path)
-        elif path == ".github/workflows/garde.yml" and a.renovate and \
-                same(a, load_yaml(base.read(path)), load_yaml(head.read(path))):
-            a.raise_to("judged", "%s: pinned actions of the guard bumped" % path, path)
+        elif path == ".github/workflows/garde.yml" and pins_raised(a, base, head, path):
+            a.raise_to("judged", "%s: pinned actions of the guard moved to higher published versions" % path, path)
         elif any(fnmatch.fnmatch(path, p) for p in GUARD_LOGIC):
             a.raise_to("sensitive", "%s: logic of the guard" % path, path)
         elif any(fnmatch.fnmatch(path, p) for p in SHARED) and not any(fnmatch.fnmatch(path, p) for p in SHARED_EXCEPT):
@@ -2776,11 +3066,11 @@ def event():
         mg = ev["merge_group"]
         m = re.search(r"/pr-(\d+)-", mg.get("head_ref", ""))
         return dict(repo=repo, repo_id=repo_id, base=mg["base_sha"], head="HEAD", head_sha=mg["head_sha"],
-                    number=int(m.group(1)) if m else None, draft=False, author=None, private=private,
+                    number=int(m.group(1)) if m else None, draft=False, private=private,
                     action="merge_group")
     pr = ev["pull_request"]
     return dict(repo=repo, repo_id=repo_id, base=pr["base"]["sha"], head="HEAD", head_sha=pr["head"]["sha"],
-                number=pr["number"], draft=pr.get("draft", False), author=(pr.get("user") or {}).get("login"),
+                number=pr["number"], draft=pr.get("draft", False),
                 private=private, action=ev.get("action") or "")
 
 
@@ -2860,7 +3150,11 @@ def judge_payload(a, target, base_rev, head_rev):
     if len(text) > JUDGE_LIMIT:
         text = text[:JUDGE_LIMIT] + "\n[cut: the owner reviews the rest]"
     tag = "pr-data-" + os.urandom(8).hex()
-    return "<%s>\n%s\n</%s>" % (tag, text, tag)
+    facts = ""
+    if a.facts:
+        facts = ("Checked by the guard on GitHub, not claimed by the pull request: these pinned commits are published "
+                 "by the repository of their action.\n%s\n\n" % "\n".join("- " + f for f in a.facts))
+    return "%s<%s>\n%s\n</%s>" % (facts, tag, text, tag)
 
 
 def anthropic_token():
@@ -3126,7 +3420,7 @@ def judge(a, ev, target, garde_dir=None):
     owner signs its head, as for a sensitive one (the signature, once found, is read before the model is asked again).
     An outage that outlasts one retry, or a spent credit, gives no opinion: the job passes with a warning, said in the
     summary. A judged draft is not asked and is red: a green from before the pull request was ready must not stand once
-    it is."""
+    it is. A sensitive change some pin of which could not be proved is held as a judged one (a.unproved, GH-9)."""
     gh = os.environ.get("GH_TOKEN", "")
     garde_dir = garde_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if a.level == "ordinary":
@@ -3139,7 +3433,9 @@ def judge(a, ev, target, garde_dir=None):
             sorted(set(a.unread))))
         print("::error title=garde juge::GitHub did not answer: the level is not certain; rerun this job")
         return 1
-    judged = a.level == "judged"
+    # Where verrou is a job of its own (the three-job form), it computes the level by itself: where a proof was refused,
+    # the judge answers for it as on a judged change.
+    judged = a.level == "judged" or a.unproved
     if judged:
         if ev["number"] is None:
             summary("juge: judged change without a pull request number")
@@ -3254,15 +3550,16 @@ def main_modes(argv=None):
     p.add_argument("--repo", default="")
     p.add_argument("--repo-id", type=int, default=0)
     p.add_argument("--today")
-    p.add_argument("--author", help="login of the pull request's author (mode analyse)")
+    p.add_argument("--online", action="store_true",
+                   help="check the pinned actions against their published versions (mode analyse; always in the others)")
     p.add_argument("--private", action="store_true", help="the repository is private (mode analyse)")
     p.add_argument("--secrets-only", action="store_true",
                    help="with --tools in mode analyse: only gitleaks, on the commits from --base to --head (GH-69)")
     args = p.parse_args(argv)
     today = datetime.date.fromisoformat(args.today) if args.today else None
     if args.mode == "analyse":
-        a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today, args.author,
-                    args.private)
+        a = analyse(args.target, args.base, args.head, args.repo, args.repo_id, args.garde, today,
+                    args.private, args.online)
         timeouts(a, Tree(args.target, args.base), Tree(args.target, args.head))
         if args.tools and args.secrets_only:
             run_tools(a, args.target, args.garde, args.tools, a.exceptions, head=args.head, since=args.base,
@@ -3279,8 +3576,8 @@ def main_modes(argv=None):
         parents = git(args.target, "rev-list", "--parents", "-n", "1", "HEAD").split()
         if len(parents) == 3:
             ev["base"] = parents[1]
-    a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today, ev["author"],
-                ev["private"])
+    a = analyse(args.target, ev["base"], ev["head"], ev["repo"], ev["repo_id"], args.garde, today,
+                ev["private"], online=True)
     if args.mode == "garde":
         timeouts(a, Tree(args.target, ev["base"]), Tree(args.target, ev["head"]))
         run_tools(a, os.path.abspath(args.target), args.garde, args.tools, a.exceptions)

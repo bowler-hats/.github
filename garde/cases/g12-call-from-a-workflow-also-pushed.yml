@@ -11,4 +11,4 @@ shared:
         steps:
           - run: echo deliver
 head: {".github/workflows/both.yml": "on: [push, workflow_call]\njobs:\n  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567\n"}
-expect: {level: sensitive, blocks: [], warnings: 1}
+expect: {level: sensitive, blocks: [], warnings: 2}

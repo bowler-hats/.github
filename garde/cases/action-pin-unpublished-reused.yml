@@ -1,0 +1,5 @@
+why: "GH-9. An unpublished pin the file already holds is added to one more job of it: checked again."
+tags: {}
+base_patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n      - uses: some/action@1111111111111111111111111111111111111111\n"]]}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n      - uses: some/action@1111111111111111111111111111111111111111\n"]]}
+expect: {"level": "sensitive", "blocks": []}

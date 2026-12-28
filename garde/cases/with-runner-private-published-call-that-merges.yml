@@ -1,0 +1,6 @@
+why: "GH-112, GH-9. A call the guard cannot read that holds contents: write moves to another published version: sensitive, in a private repository too."
+private: true
+tags: {"other-org/tools": {"v1.0.0": "1111111111111111111111111111111111111111", "v1.1.0": "2222222222222222222222222222222222222222"}}
+base_patch: {".github/workflows/ci.yml": [["  check:\n", "  shared:\n    uses: other-org/tools/.github/workflows/build.yml@1111111111111111111111111111111111111111\n    permissions:\n      contents: write\n  check:\n"]]}
+patch: {".github/workflows/ci.yml": [["build.yml@1111111111111111111111111111111111111111", "build.yml@2222222222222222222222222222222222222222"]]}
+expect: {"level": "sensitive", "blocks": []}

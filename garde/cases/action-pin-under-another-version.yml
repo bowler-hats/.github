@@ -1,0 +1,4 @@
+why: "GH-9. The comment names a version the pinned commit is not (a pre-release under the name of the release)."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.1.0": "1111111111111111111111111111111111111111", "v7.1.0-beta": "2222222222222222222222222222222222222222"}}
+patch: {".github/workflows/ci.yml": [["  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n", "  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@2222222222222222222222222222222222222222 # v7.1.0\n"]]}
+expect: {"level": "sensitive", "blocks": []}
