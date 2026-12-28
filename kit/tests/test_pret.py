@@ -401,6 +401,9 @@ class Pret(unittest.TestCase):
         self.judge(conclusion="success", annotations=[])
         self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
                                          "completed_at": OLD})
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1 if r["name"] == "check" else 2}
+        self.state["workflow_runs"] = [{"check_suite_id": 2, "path": ".github/workflows/garde.yml", "event": "pull_request"}]
         state = json.loads(json.dumps(self.state))
         for change, want in (({}, 3), ({"status": "in_progress", "conclusion": None}, 5), ({"conclusion": "success"}, 0)):
             with self.subTest(change=change):
@@ -453,6 +456,90 @@ class Pret(unittest.TestCase):
                 r = self.run_pret(PRET_TIMEOUT="2")
                 self.assertEqual(r.returncode, want, r.stderr)
                 self.assertNotIn("merged", self.after)
+
+    def guarded(self, path=".github/workflows/garde.yml", event="pull_request", **conclusions):
+        """A head whose guard ended, its own check and a job named garde of another workflow beside it."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1}
+        for i, (name, suite) in enumerate((("garde", 2), ("juge", 2), ("verrou", 2), ("garde", 1))):
+            self.state["check_runs"].append({
+                "id": 500 + i, "name": name, "status": "completed", "completed_at": OLD, "check_suite": {"id": suite},
+                "conclusion": conclusions.get(name, "success") if suite == 2 else "success"})
+        self.state["workflow_runs"] = [
+            {"check_suite_id": 1, "path": ".github/workflows/check.yml", "event": "pull_request", "conclusion": "success"},
+            {"check_suite_id": 2, "path": path, "event": event, "conclusion": "success" if not conclusions else "failure"}]
+
+    @staticmethod
+    def job(name, runner=1000000001, group=0, attempt=1, **more):
+        return {"name": name, "id": 1, "run_attempt": attempt, "runner_id": runner, "runner_group_id": group, **more}
+
+    def test_the_guard_counts_only_from_a_runner_of_github(self):
+        """GH-110: jobs of the guard's run that GitHub reports anywhere else than on its own runners stop the merge."""
+        j = self.job
+        ok = [j("garde"), j("juge", 1000000002), j("verrou", 1000000003)]
+        rerun = [j("garde", group=None, attempt=2), j("juge", 1000000002, None, 2), j("verrou", 1000000009, 0, 2)]
+        cases = {
+            "all hosted": (ok, 0),
+            "a partial rerun copies the others without their group": (ok + rerun, 0),
+            "the lock elsewhere": (ok[:2] + [j("verrou", 7, 1)], 4),
+            "the analysis elsewhere": ([j("garde", 7, 1)] + ok[1:], 4),
+            "a runner that takes the names of GitHub's": (ok[:2] + [j("verrou", 7, 1, runner_name="github",
+                                                                      runner_group_name="GitHub Actions")], 4),
+            "elsewhere, then copied": ([j("garde", 7, 1)] + ok[1:] + [j("garde", 7, None, 2)] + rerun[1:], 4),
+            "copied with no trace of its first attempt": (ok[1:] + rerun, 4),
+            "elsewhere, then rerun on GitHub's": (ok[:2] + [j("verrou", 7, 1)] + rerun, 4),
+            "no runner": (ok[:2] + [j("verrou", None, None)], 4),
+            "runner 0": (ok[:2] + [j("verrou", 0, 0)], 4),
+            "no job": ([], 4),
+            "GitHub does not answer": ("down", 1),
+        }
+        self.guarded()
+        state = json.loads(json.dumps(self.state))
+        for why, (jobs, want) in cases.items():
+            with self.subTest(why=why):
+                self.state = json.loads(json.dumps({**state, "run_jobs": {"2": jobs}}))
+                r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+        self.state = json.loads(json.dumps({**state, "run_jobs": {"2": ok}, "run_jobs_total": 101}))
+        self.assertEqual(self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2").returncode, 4)
+        self.state = json.loads(json.dumps({**state, "run_jobs": {"2": []}}))
+        self.assertEqual(self.run_pret(PRET_REQUIRED="check", PRET_TIMEOUT="2").returncode, 4)
+        for elsewhere, want in ((0, 0), (1, 4)):      # every run of the guard on the head, not the first alone
+            self.state = json.loads(json.dumps({**state, "run_jobs": {"2": ok, "3": [j("garde", 1000000004, elsewhere)]}}))
+            self.state["workflow_runs"].append({"check_suite_id": 3, "path": ".github/workflows/garde.yml",
+                                                "event": "merge_group", "conclusion": "success"})
+            r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+            self.assertEqual(r.returncode, want, r.stderr)
+
+    def test_the_guard_is_found_whatever_starts_it(self):
+        self.guarded()
+        elsewhere = {"2": [self.job("garde", 7, 1), self.job("juge", 7, 1), self.job("verrou", 7, 1)]}
+        state = json.loads(json.dumps(self.state))
+        for path, event, required, want in (
+                (".github/workflows/garde.yml", "merge_group", "check", 4),
+                (".github/workflows/garde.yml@refs/heads/main", "pull_request", "check", 4),
+                (".github/workflows/my-garde.yml", "pull_request", "check", 0),    # a workflow of the repository
+                (".github/workflows/my-garde.yml", "pull_request", "check garde juge", 4)):   # the guard itself is missing
+            with self.subTest(path=path, event=event, required=required):
+                self.state = json.loads(json.dumps({**state, "run_jobs": elsewhere}))
+                self.state["workflow_runs"][1].update(path=path, event=event)
+                r = self.run_pret(PRET_REQUIRED=required, PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+
+    def test_the_owner_is_not_asked_for_a_guard_that_ran_elsewhere(self):
+        """The judge's opinion the owner reads before signing comes from these jobs too."""
+        self.guarded(verrou="failure")
+        state = json.loads(json.dumps(self.state))
+        self.assertEqual(self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2").returncode, 3)
+        self.state = {**state, "run_jobs": {"2": [self.job("garde"), self.job("juge", 7, 1, runner_name="x\npret: merged"),
+                                                  self.job("verrou")]}}
+        r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertNotIn("merged", r.stderr)
+        self.assertFalse(self.after.get("comments"))
 
     def test_the_owner_gets_the_opinion_of_the_judge(self):
         """Printed with the approval link, from the run that answered at this head; none, or two jobs of that name: said."""

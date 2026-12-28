@@ -144,6 +144,7 @@ if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/check-runs\?.*", route):
 if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", route):
     for w in state.get("workflow_runs", []):  # a running workflow run ends after a few reads (`complete_after`)
         w.setdefault("status", "completed")
+        w.setdefault("id", w.get("check_suite_id"))
         if w.get("complete_after") is not None:
             w["complete_after"] -= 1
             if w["complete_after"] <= 0:
@@ -166,6 +167,16 @@ if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
 if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/status", route):
     at = state.get("status_at", {}).get(route.split("/")[1])  # the statuses of one commit
     out(at or state.get("status", {"total_count": 0, "state": "pending", "statuses": []}))
+if method == "GET" and re.fullmatch(r"actions/runs/\d+/jobs\?filter=all&per_page=100", route):
+    run = route.split("/")[2]
+    jobs = state.get("run_jobs", {}).get(run)  # by default the run's checks, each on a runner of GitHub
+    if jobs == "down":
+        sys.stderr.write("HTTP 502: Bad Gateway\n")
+        sys.exit(1)
+    if jobs is None:
+        jobs = [{"name": r["name"], "id": r["id"], "run_attempt": 1, "runner_id": 1000000000 + r["id"], "runner_group_id": 0}
+                for r in state["check_runs"] if str(r.get("check_suite", {}).get("id")) == run]
+    out({"total_count": state.get("run_jobs_total", len(jobs)), "jobs": jobs})
 if method == "POST" and re.fullmatch(r"actions/jobs/\d+/rerun", route):
     if state.get("rerun_busy", 0) > 0:
         state["rerun_busy"] -= 1
