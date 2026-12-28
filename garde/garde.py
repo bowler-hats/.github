@@ -403,6 +403,12 @@ def call_runner(job, tree, garde_dir):
     return caps, tuple(reached)
 
 
+# GH-112: `contents: write` merges a pull request whose checks are green, so a job that holds it stays on GitHub's runners,
+# in a private repository too. No permissions given may be that right (the repository's default is not read), and a call
+# whose file cannot be read at its pin may go anywhere: a commit of a fork resolves under this repository's name too.
+MERGES = {"contents: write", "permissions: write-all", "permissions: repository default"}
+
+
 def rights(caps):
     """Capabilities that give rights (G5): all but the runner choice, which routes a job and grants nothing."""
     return {c for c in caps if c not in RUNNER_CAPS}
@@ -783,11 +789,13 @@ def call_runners(a, base, head, garde_dir):
             hcaps, hgiven = call_runner(hjob, head, garde_dir)
             bcaps, bgiven = call_runner(bj.get(name), base, garde_dir)
             new = hcaps - bcaps
-            repin = (a.renovate and opaque(hgiven) and opaque(bgiven) and hgiven[2] == bgiven[2]
+            merges = bool(job_caps(hw, hjob) & MERGES)
+            repin = (a.renovate and not merges and opaque(hgiven) and opaque(bgiven) and hgiven[2] == bgiven[2]
                      and hgiven[1] != bgiven[1] and hgiven[1].split("@")[0] == bgiven[1].split("@")[0])
             if not new and repin:
                 # Renovate moves an unreadable called workflow to another pin, same file, same inputs: judged (its
-                # delay and the judge read the bump). Anyone else re-pinning an unreadable call gets a new computed
+                # delay and the judge read the bump), but for a call that could merge (GH-112): anyone who can write may
+                # add a commit to Renovate's branch. Anyone else re-pinning an unreadable call gets a new computed
                 # runner: a pin a fork's commit could fill is not waved through.
                 a.raise_to("judged", "%s job %s: called workflow re-pinned by Renovate, neither pin readable" %
                            (path, name), path)
@@ -795,7 +803,7 @@ def call_runners(a, base, head, garde_dir):
             if (not new and opaque(hgiven) and opaque(bgiven) and hgiven[1:] != bgiven[1:]):
                 new = {("*", "computed runs-on")}
             new = {c for _, c in new}   # what it gives a runner that cannot be read changes: as a new one
-            if (new and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
+            if (new and a.private and not merges and not set(triggers(hw)) & RISKY_TRIGGERS
                     and "workflow_call" not in triggers(hw)):
                 a.raise_to("judged", "%s job %s: new runner choice %s through the called workflow's inputs "
                            "(private repository)" % (path, name, ", ".join(sorted(new))), path)
@@ -915,11 +923,11 @@ def compare_workflows(a, base, head, exceptions):
             bcaps = job_caps(bw, bjob) if isinstance(bjob, dict) else set()
             hcaps = job_caps(hw, hjob)
             new = hcaps - bcaps
-            if (new and new <= RUNNER_CAPS and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
+            if (new and new <= RUNNER_CAPS and a.private and not hcaps & MERGES and not set(triggers(hw)) & RISKY_TRIGGERS
                     and "workflow_call" not in triggers(hw)):
                 # A runner choice grants no right (rule 3): in a private repository, on a workflow without a risky
                 # trigger, moving a job to the organization's own runners and back is judged, never waved through,
-                # and a job that holds rights says so. A reusable workflow stays
+                # and a job that holds rights says so (`contents: write`, MERGES, stays sensitive). A reusable workflow stays
                 # sensitive: its callers' triggers, which may be risky, are not read here.
                 a.raise_to("judged", "%s job %s: new runner choice %s (private repository)" %
                            (path, name, ", ".join(sorted(new))), path)

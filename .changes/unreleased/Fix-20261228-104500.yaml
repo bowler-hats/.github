@@ -1,3 +1,3 @@
 kind: Fix
-body: The shared version workflow, which writes the tag and the release, always runs on GitHub's runner, and its runner input has no effect any more; a private repository that passed its own machine needs no change. The right it holds is also enough to merge a pull request, so no machine the organization runs should ever hold it.
+body: The shared version workflow, which writes the tag and the release, always runs on GitHub's runner, and its runner input has no effect any more; a private repository that passed its own machine is corrected once its pin moves to this version. That right is enough to merge a pull request, so the guard also asks for the owner's signature when a job that holds it moves to a runner GitHub does not host, private repositories included.
 time: 2026-12-28T10:45:00.000000000Z

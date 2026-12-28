@@ -305,14 +305,15 @@ class RunnerChoice(unittest.TestCase):
     def test_counts_as_rights_changed(self):
         for job, private, level in (("build", True, "judged"), ("release", True, "judged"),
                                     ("build", False, "sensitive")):
-            case = {"private": private, "patch": {".github/workflows/ci.yml": [[
+            case = {"private": private, "base_patch": {".github/workflows/ci.yml": [[
+                "      contents: write\n", "      contents: read\n      packages: write\n"]]}, "patch": {".github/workflows/ci.yml": [[
                 "  %s:\n    runs-on: ubuntu-24.04\n" % job, "  %s:\n    runs-on: [self-hosted, linux]\n" % job]]}}
             with self.subTest(job=job, private=private), tempfile.TemporaryDirectory() as tmp:
                 repo, base, head, name = build(tmp, case, "runner")
                 a = garde.analyse(repo, base, head, name, REPO_ID, garde_dir(tmp), TODAY, private=private)
                 self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
                 if job == "release":
-                    self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
+                    self.assertTrue(any("holds packages: write" in r for r in a.reasons), a.reasons)
 
 
 KIT_PIN = "0e1fa83b0209ac5e2df3cbad84b591b9ef946e0b"
