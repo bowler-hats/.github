@@ -2126,7 +2126,8 @@ JOB_RUNS = {
                PY + "verrou --target target --garde .garde"]}
 # GH-92: the judge and the lock in one job, which computes the level itself (no third-party tool runs there, unlike in
 # garde): two jobs a head instead of three. Accepted beside the three-job form, exactly, so that garde.yml can move to it
-# in a pull request of its own, which brings the mode juge-verrou too: without it in the proposed script, G11 blocks. Its rights are the union of the two jobs' rights; neither form may mix with the other.
+# in a pull request of its own, which brings the mode juge-verrou too: without it in the proposed script, G11
+# blocks. Its rights are the union of the two jobs' rights; neither form may mix with the other.
 JOB_PERMISSIONS_2 = {"garde": JOB_PERMISSIONS["garde"],
                      "juge": {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write"}}
 JOB_RUNS_2 = {"garde": JOB_RUNS["garde"],

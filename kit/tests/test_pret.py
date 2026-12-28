@@ -434,6 +434,26 @@ class Pret(unittest.TestCase):
                 self.assertEqual(r.returncode, want, r.stderr)
                 self.assertEqual("merged" in self.after, want == 0)
 
+    def test_a_red_run_with_its_checks_listed_keeps_their_meaning(self):
+        """The run's own conclusion adds nothing when a check of it is red or still running: a red lock waits for the
+        owner (exit 3, with the approval link), a check that has not ended holds the merge (exit 5)."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1}
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD, "check_suite": {"id": 1}})
+        self.state["workflow_runs"] = [{"check_suite_id": 1, "path": "garde.yml", "event": "pull_request",
+                                        "status": "completed", "conclusion": "failure"}]
+        state = json.loads(json.dumps(self.state))
+        for change, want in (({}, 3), ({"status": "in_progress", "conclusion": None}, 5)):
+            with self.subTest(change=change):
+                self.state = json.loads(json.dumps(state))
+                self.state["check_runs"][-1].update(change)
+                r = self.run_pret(PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertNotIn("merged", self.after)
+
     def test_the_owner_gets_the_opinion_of_the_judge(self):
         """Printed with the approval link, from the run that answered at this head; none, or two jobs of that name: said."""
         self.commit("dev/notes.md", "notes\n")
