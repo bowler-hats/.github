@@ -127,6 +127,72 @@ class CheckJobOfTheKit(unittest.TestCase):
         self.assertRegex(text, r"(?m)^permissions: \{\}$")
 
 
+class ImageVariants(unittest.TestCase):
+    """kit/image/: the check and the release of a repository that publishes an image. The public one never names a
+    self-hosted runner nor a secret; the private one never leaves an image to the ordinary runner."""
+
+    def workflow(self, kind, name):
+        return read(os.path.join(ROOT, "kit", "image", kind, ".github", "workflows", name))
+
+    def test_public(self):
+        for name in ("check.yml", "release.yml", "scan.yml"):
+            with self.subTest(name=name):
+                self.assertNotRegex(self.workflow("public", name), r"runner:|runner-choice|self-hosted|secrets")
+
+    def test_public_check_is_the_template_with_the_image(self):
+        """One text to keep: the template's check, the image added."""
+        lines, added = read(KIT_CHECK).splitlines(), self.workflow("public", "check.yml").splitlines()
+        self.assertEqual([x for x in lines if x not in added and not x.startswith("#")],
+                         ["    needs: [common, version, tests]"])
+        self.assertIn("    needs: [common, version, tests, image]", added)
+
+    def test_private(self):
+        for name, call in (("check.yml", "image-build.yml"), ("release.yml", "image.yml")):
+            text = self.workflow("private", name)
+            with self.subTest(name=name):
+                self.assertRegex(text, r"""\n  builder:\n(?:    .*\n)*?    with: \{runner: '"docker-vm"'\}\n""")
+                image = text.split("\n  image:\n", 1)[1].split("\n  render:", 1)[0].split("\n  check:", 1)[0]
+                self.assertIn("workflows/%s@" % call, image)
+                self.assertRegex(image, r"\n      runner: \$\{\{ .*needs\.builder\.outputs\.runner")
+                self.assertNotIn("self-hosted", image)
+
+    def test_private_release_never_lost_to_a_skipped_job(self):
+        """image.yml skips `attest` in a private repository, and a skip can travel down a chain of needs."""
+        text = self.workflow("private", "release.yml")
+        for job, before in (("render", "image"), ("release", "render"), ("deliver", "release")):
+            body = text.split("\n  %s:\n" % job, 1)[1]
+            self.assertRegex(body, r"\A    needs: .*\n    if: \$\{\{ !cancelled\(\) && needs\.%s\.result == 'success' \}\}\n"
+                             % before)
+
+    def test_private_check_requires_every_job_but_the_choices(self):
+        text = self.workflow("private", "check.yml")
+        script = step_run(text, "Every job it needs passed")
+        jobs = ("common", "version", "tests", "image")
+        self.assertIn("          RESULTS: %s\n" % " ".join("${{ needs.%s.result }}" % j for j in jobs), text)
+        self.assertIn("  check:\n    needs: [runner, common, version, tests, image]\n    if: ${{ always() }}\n", text)
+        self.assertEqual(bash(script, {"RESULTS": "success success success success"})[0], 0)
+        for i in range(4):
+            for bad in ("failure", "skipped", "cancelled", ""):
+                got = ["success"] * 4
+                got[i] = bad
+                with self.subTest(got=got):
+                    self.assertNotEqual(bash(script, {"RESULTS": " ".join(got)})[0], 0)
+
+    def test_private_jobs_start_without_their_choice(self):
+        """A choice that could not start (no GitHub minutes) never stops the check: each job has its fallback."""
+        text = self.workflow("private", "check.yml")
+        for job, choice in (("common", "runner"), ("version", "runner"), ("tests", "runner"), ("image", "builder")):
+            self.assertIn("\n  %s:\n    needs: %s\n    if: ${{ !cancelled() }}\n" % (job, choice), text)
+
+    def test_release_only_for_a_new_version_one_at_a_time(self):
+        for kind, jobs in (("public", ["image"]), ("private", ["builder", "image"])):
+            text = self.workflow(kind, "release.yml")
+            for job in jobs:
+                with self.subTest(kind=kind, job=job):
+                    self.assertRegex(text, r"\n  %s:\n    needs: .*\n    if: needs\.plan\.outputs\.new == 'true'\n" % job)
+            self.assertIn("\n  group: release\n  queue: max\n  cancel-in-progress: false\n", text)
+
+
 class CopiesOfTheKit(unittest.TestCase):
     """This repository versions itself with the kit's own files: its copies stay equal to the kit's."""
 

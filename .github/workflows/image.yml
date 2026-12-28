@@ -1,12 +1,15 @@
 # Container images of the organization (rule 7), one image per call, on GHCR (`ghcr.io/<owner>/<image>:X.Y.Z`): on
-# a push to the default branch, once version-plan.yml said the version is new, in two jobs, so that the machine that runs
+# a push to the default branch, once version-plan.yml said the version is new, in three jobs, so that the machine that runs
 # the calling repository's Dockerfile never holds the right to publish or to sign:
 # - `build` (read only) builds every platform of `platforms` once (QEMU for a foreign one), with the SBOM and the
 #   provenance (mode max), has Trivy scan each, and hands the image over as an artifact of the run, emptied once it is published;
 # - `publish` checks nothing out of the calling repository; it pushes that same image, digest unchanged
-#   (push-layout.sh), and attests the provenance of its digest (Sigstore; a public repository only: below Enterprise
-#   Cloud, GitHub has no attestation for a private one). A version already on GHCR is never overwritten.
-# The published digest then takes the moving tags `latest`, `X` and `X.Y`, each only when the version is the highest
+#   (push-layout.sh). A version already on GHCR is never overwritten;
+# - `attest`, in a public repository only, signs the provenance of that digest (Sigstore; below Enterprise Cloud, GitHub
+#   has no attestation for a private repository).
+# In a private repository, `build` and `publish` run where the caller's input `runner` says, each on a machine of its own
+# when that runner takes one job and is thrown away; a public repository always uses GitHub's runners.
+# In `publish`, the digest then takes the moving tags `latest`, `X` and `X.Y`, each only when the version is the highest
 # of its scope on GHCR (moving_tags.py: a fix of an older line moves its `X.Y` alone, a late run nothing; no `0` for
 # 0.x), with no second build; a failed tagging step leaves an error on the run without holding back the release and the
 # delivery, and is made good by the next version of the same scope. Outputs `digest` and `ref`
@@ -51,6 +54,10 @@ on:
         description: Rego policy of the repository that leaves out Trivy findings, relative to the repository
         type: string
         default: ''
+      runner:
+        description: the runner that builds and publishes, as JSON (`"ubuntu-26.04"` or `"docker-vm"`), GitHub's by default; a private repository may pass a self-hosted machine that has Docker and is thrown away after each job; ignored in a public repository
+        type: string
+        default: '"ubuntu-26.04"'
     outputs:
       digest:
         value: ${{ jobs.publish.outputs.digest }}
@@ -63,7 +70,9 @@ env:
 jobs:
   build:
     # Runs the calling repository's Dockerfile: no right but reading the code, nothing to publish with.
-    runs-on: ubuntu-26.04
+    # The caller's runner in a private repository only, decided by GitHub before any machine takes the job: a public
+    # repository, or one whose visibility the event does not give, always builds on GitHub's.
+    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || 'ubuntu-26.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -135,16 +144,18 @@ jobs:
           name: image-${{ inputs.image }}
           path: ${{ runner.temp }}/image/
           compression-level: 0 # image layers are already compressed
-          retention-days: 1
+          retention-days: 3 # emptied by publish; kept while a machine that stopped is started again
           if-no-files-found: error
           overwrite: true # a new attempt of the run
 
   publish:
     # Holds the rights and runs nothing of the calling repository: no checkout of it, no build; the image is data. Its
     # name and version come from the run and the inputs; the build job gives the image, its digest and, by succeeding,
-    # the verdict of the scan.
+    # the verdict of the scan. On the caller's runner in a private repository, as `build`: a machine other than the
+    # one that built, since each takes one job. The host of a self-hosted machine could read this job's token while it
+    # runs: it reads the code, and writes or deletes the packages the calling repository may write; it cannot sign.
     needs: build
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     concurrency:
       group: image-publish-${{ github.repository }}-${{ inputs.image }}
@@ -152,11 +163,10 @@ jobs:
     permissions:
       contents: read
       packages: write # push to GHCR
-      id-token: write # provenance attestation (Sigstore)
-      attestations: write
     outputs:
       digest: ${{ steps.push.outputs.digest }}
       ref: ${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}
+      tagged: ${{ steps.name.outputs.ref }}
     steps:
       - name: Source of this workflow, inputs
         id: src
@@ -209,15 +219,6 @@ jobs:
         run: |
           bash .common/release/push-layout.sh "$RUNNER_TEMP/image"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
-      - name: Attest the provenance of the digest
-        # A private image keeps the SBOM and the provenance of the build above, unsigned; its compose pins the digest.
-        if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.name.outputs.ref }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-          create-storage-record: false # the record needs artifact-metadata: write, a right this job does not take
       - name: Moving tags on the published digest
         continue-on-error: true # the version is published: a failure here must not hold back its release and delivery
         env:
@@ -241,10 +242,48 @@ jobs:
           echo "Moving tags of ${VERSION#v}: ${tags[*]:-none (a higher version holds them)}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Empty the artifact, which counts in the storage of a private repository
         # Last, so that a job that failed above finds the image again when it is run again.
-        continue-on-error: true # the version is published; the artifact expires within a day anyway
+        continue-on-error: true # the version is published; the artifact expires within three days anyway
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ inputs.image }}
           path: ${{ runner.temp }}/image/oci-layout # a file of a few bytes in place of the image
           retention-days: 1
           overwrite: true
+
+  attest:
+    # A public repository only: a private image keeps the SBOM and the provenance of the build above, unsigned; its
+    # compose pins the digest. The identity that signs stays in this job, always on GitHub's runner, which checks out
+    # nothing and runs no script of a repository: `publish`, which may run on a self-hosted machine, never holds it.
+    needs: publish
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      packages: write # the attestation goes beside the image
+      id-token: write # provenance attestation (Sigstore)
+      attestations: write
+    steps:
+      - name: Source of this workflow
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::image workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the image workflow ('$sha')"; exit 1; }
+          [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::publishing runs on a push to the default branch"; exit 1; }
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Attest the provenance of the digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.publish.outputs.tagged }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # the record needs artifact-metadata: write, a right this job does not take

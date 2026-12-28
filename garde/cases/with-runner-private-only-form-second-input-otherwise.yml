@@ -1,0 +1,13 @@
+why: 'GH-108. Close to the form kept to private repositories, but not it: the call stays a computed runs-on, sensitive in a public repository even without a runner given.'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\n      other:\n        type: string\n    \
+    \    default: 'docker-vm'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || inputs.other }}\n    timeout-minutes: 10\n    permissions:\n\
+    \      contents: read\n    steps:\n      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n   \
+    \   - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n  check:\n    runs-on:\
+    \ ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

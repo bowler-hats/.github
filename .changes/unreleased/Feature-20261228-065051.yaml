@@ -1,0 +1,3 @@
+kind: Feature
+body: In a private repository, the shared image workflows can build and publish on a self-hosted machine that has Docker, given by their new input runner, so that an image spends no GitHub minutes; a public repository, and the job that signs, now apart from the one that publishes, always stay on GitHub's runners. The runner choice counts the runners that hold every label asked for, and the starter kit gains the workflows of a repository that publishes an image.
+time: 2026-12-28T06:50:51.555102991Z

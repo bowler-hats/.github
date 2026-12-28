@@ -4,6 +4,7 @@ publication of a version and the deploy branch, against a fake `gh`; the `.env.e
 the shared workflows (rights per job, sources read at their own commit). Standard library only.
 Run: python3 -m unittest discover -s release/tests   (GARDE_TOOLS: the guard's tools, for a real gitleaks)"""
 
+import glob
 import hashlib
 import json
 import os
@@ -829,15 +830,27 @@ class MovingTags(unittest.TestCase):
                 moving_tags.main(["moving_tags.py"] + args)
 
     def test_attestation_of_public_repositories_only(self):
-        """A private repository has no attestation below Enterprise Cloud: the step is skipped there, and no other is;
-        the image keeps its SBOM and its provenance whatever the visibility."""
-        body = jobs(read("image.yml"))["publish"]
-        steps = re.split(r"(?m)^      - ", body)
-        only_public = [s for s in steps if "repository.private" in s]
-        self.assertEqual([s.splitlines()[0] for s in only_public], ["name: Attest the provenance of the digest"])
-        self.assertIn("\n        if: ${{ !github.event.repository.private }}\n", only_public[0])
-        self.assertIn("uses: actions/attest-build-provenance@", only_public[0])
-        self.assertNotIn("repository.private", jobs(read("image.yml"))["build"])
+        """A private repository has no attestation below Enterprise Cloud: the job is skipped there, and no other is;
+        the image keeps its SBOM and its provenance whatever the visibility. The job that signs is always GitHub's, takes
+        only what `publish` pushed, and runs no script but its own check of its source."""
+        parts = jobs(read("image.yml"))
+        attest = parts["attest"]
+        self.assertIn("    needs: publish\n    if: ${{ !github.event.repository.private }}\n    runs-on: ubuntu-26.04\n",
+                      attest)
+        self.assertIn("uses: actions/attest-build-provenance@", attest)
+        self.assertIn("subject-name: ${{ needs.publish.outputs.tagged }}\n", attest)
+        self.assertIn("subject-digest: ${{ needs.publish.outputs.digest }}\n", attest)
+        self.assertNotRegex(attest, r"actions/checkout@|download-artifact@|\.common|inputs\.")
+        steps = re.findall(r"(?m)^      - (.*)$", attest)
+        self.assertEqual([re.sub(r"@.*", "", x) for x in steps],
+                         ["name: Source of this workflow", "uses: docker/login-action",
+                          "name: Attest the provenance of the digest"])
+        self.assertEqual(len(re.findall(r"(?m)^\s*(?:- )?run:", attest)), 1)
+        self.assertIn("      tagged: ${{ steps.name.outputs.ref }}\n", parts["publish"])
+        self.assertIn("retention-days: 3 ", parts["build"])
+        for name in ("build", "publish"):
+            self.assertNotIn("repository.private", parts[name].split("\n    steps:\n", 1)[1])
+            self.assertNotIn("attest-build-provenance", parts[name])
         built = text_of(os.path.join(RELEASE, "platforms.sh"))
         self.assertIn('--provenance "mode=max,builder-id=$builder" --sbom=true', built)
 
@@ -845,7 +858,7 @@ class MovingTags(unittest.TestCase):
         """The step of image.yml: the tags the script prints, all at once on the digest, each read back."""
         body = jobs(read("image.yml"))["publish"]
         steps = re.findall(r"(?m)^      - (?:name: )?(.*)$", body)
-        self.assertEqual(steps[-3:-1], ["Attest the provenance of the digest", "Moving tags on the published digest"])
+        self.assertEqual(steps[-3:-1], ["Publish the scanned image, digest unchanged", "Moving tags on the published digest"])
         script = step_run(body, "Moving tags on the published digest")
         digest = "sha256:" + "c" * 64
         for printed, held, ok, want in (("latest\n2\n2.1", digest, True, "--tag ghcr.io/o/i:latest --tag ghcr.io/o/i:2"
@@ -1058,8 +1071,8 @@ class Workflows(unittest.TestCase):
             "version.yml": {"release": {"contents": "write"}},
             "image-build.yml": {"build": {"contents": "read"}},
             "image.yml": {"build": {"contents": "read"},
-                          "publish": {"contents": "read", "packages": "write", "id-token": "write",
-                                      "attestations": "write"}},
+                          "publish": {"contents": "read", "packages": "write"},
+                          "attest": {"packages": "write", "id-token": "write", "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
             "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
@@ -1085,11 +1098,11 @@ class Workflows(unittest.TestCase):
 
     def test_jobs_per_file(self):
         """A caller grants the rights of every job of the workflow it calls, a skipped one included: one job each, but
-        for image.yml, whose job without rights builds what the other publishes."""
+        for image.yml, whose job without rights builds what the second publishes and the third signs."""
         for name in self.WANT:
             text = read(name)
             with self.subTest(workflow=name):
-                self.assertEqual(len(jobs(text)), 2 if name == "image.yml" else 1)
+                self.assertEqual(len(jobs(text)), 3 if name == "image.yml" else 1)
                 self.assertNotIn("inputs.mode", text)
                 self.assertNotIn("check", jobs(text), "the name of the job the rulesets require (G6)")
 
@@ -1103,6 +1116,7 @@ class Workflows(unittest.TestCase):
         sources = [os.path.join(WORKFLOWS, f) for f in os.listdir(WORKFLOWS)]
         sources += [os.path.join(ROOT, "kit", "template", ".github", "workflows", f)
                     for f in os.listdir(os.path.join(ROOT, "kit", "template", ".github", "workflows"))]
+        sources += glob.glob(os.path.join(ROOT, "kit", "image", "*", ".github", "workflows", "*.yml"))
         sources.append(os.path.join(RELEASE, "README.md"))
         for path in sources:
             with open(path, encoding="utf-8") as f:
@@ -1148,6 +1162,8 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("actions/checkout@", text, "the runner choice reads nothing, its script is inline")
                 continue
             for job, body in jobs(text).items():
+                if job == "attest":
+                    continue   # reads nothing, its only script is inline (test_attestation_of_public_repositories_only)
                 with self.subTest(workflow=name, job=job):
                     self.assertIn("      - name: Scripts at the commit of this workflow\n", body)
                     own = body.split("- name: Scripts at the commit of this workflow\n", 1)[1].split("- ", 1)[0]
@@ -1160,7 +1176,7 @@ class Workflows(unittest.TestCase):
 
     def test_writing_jobs_check_their_event(self):
         for name, job in (("version-plan.yml", "plan"), ("version.yml", "release"), ("image.yml", "publish"),
-                          ("deliver.yml", "deliver")):
+                          ("image.yml", "attest"), ("deliver.yml", "deliver")):
             body = jobs(read(name))[job]
             with self.subTest(workflow=name, job=job):
                 self.assertIn('[[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]]', body)
@@ -1231,6 +1247,20 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("push", body.replace("github.event_name", "").replace("persist-credentials", "")
                                  .replace("$EVENT == push", "").replace("publishing runs on a push", ""))
 
+    def test_only_a_private_repository_builds_elsewhere(self):
+        """GH-108: the caller's runner builds and publishes in a private repository only, by an expression GitHub reads
+        before any machine takes the job; the job that signs stays on GitHub's runner."""
+        want = "    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || 'ubuntu-26.04' }}\n"
+        for name in ("image-build.yml", "image.yml"):
+            text = read(name)
+            with self.subTest(workflow=name):
+                taken = [j for j, body in jobs(text).items() if want in body]
+                self.assertEqual(taken, ["build", "publish"] if name == "image.yml" else ["build"])
+                self.assertRegex(text, r"\n      runner:\n        description: .*\n        type: string\n"
+                                       r"        default: '\"ubuntu-26.04\"'\n")
+                self.assertEqual(text.count("inputs.runner"), len(taken), "read nowhere else")
+        self.assertIn("\n    runs-on: ubuntu-26.04\n", jobs(read("image.yml"))["attest"])
+
     def test_the_job_with_the_rights_only_publishes(self):
         """image.yml: the job that holds the rights checks out nothing of the caller, builds nothing and pushes what
         the job without rights built and scanned; it takes from that job its digest alone."""
@@ -1256,7 +1286,7 @@ class Workflows(unittest.TestCase):
         names = [re.match(r"(?:name: |uses: )([^@\n]+)", s).group(1) for s in steps]
         self.assertEqual(names, ["Source of this workflow, inputs", "Image name", "Scripts at the commit of this workflow",
                                  "actions/download-artifact", "docker/login-action",
-                                 "Publish the scanned image, digest unchanged", "Attest the provenance of the digest",
+                                 "Publish the scanned image, digest unchanged",
                                  "Moving tags on the published digest",
                                  "Empty the artifact, which counts in the storage of a private repository"])
         self.assertEqual(step_run(publish, names[5]), 'bash .common/release/push-layout.sh "$RUNNER_TEMP/image"\n'
@@ -1294,8 +1324,8 @@ class Workflows(unittest.TestCase):
 
 
 class RunnerChoice(unittest.TestCase):
-    """runner-choice.yml: the self-hosted runner when one runner labelled `docker` is online, read again before falling
-    back to GitHub's; GitHub's at once when the list is unreadable, the token absent or the switch set (ORG-7.8)."""
+    """runner-choice.yml: the self-hosted runner when one that holds every label asked for is online, read again before
+    falling back to GitHub's; GitHub's at once when the list is unreadable, the token absent or the switch set (ORG-7.8)."""
 
     NUC, GH = '["self-hosted","docker"]', '"ubuntu-26.04"'
     TOKEN = "never-printed"
@@ -1347,9 +1377,26 @@ class RunnerChoice(unittest.TestCase):
     def test_read_again_while_the_runners_register(self):
         """The false fallbacks of December: none online a few seconds after a cancelled run, back on a later read."""
         empty, busy_other = [("offline", ["self-hosted", "docker"])], [("online", ["self-hosted", "other"])]
-        r, got, log, _ = self.run_step([empty, busy_other, [("online", ["docker"])]])
+        r, got, log, _ = self.run_step([empty, busy_other, [("online", ["self-hosted", "docker"])]])
         self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.NUC), r.stderr)
         self.assertEqual(log.count("sleep 15"), 2)
+
+    def test_every_label_asked_for(self):
+        """A runner counts when it holds every label of `runner`, as GitHub matches them (GH-108): the ordinary runners
+        online say nothing of the machine that has Docker, nor the other way round."""
+        ordinary, vm = ["self-hosted", "Linux", "X64", "docker"], ["docker-vm", "other-label"]
+        nuc, machine, three = '["self-hosted","docker"]', '"docker-vm"', '["self-hosted","linux","x64"]'
+        for runner, runners, found in (
+                (nuc, [("online", ordinary)], True), (nuc, [("online", vm)], False),
+                (machine, [("online", vm)], True), (machine, [("online", ordinary)], False),
+                (machine, [("offline", vm), ("online", ordinary)], False),
+                (machine, [("online", ["docker-vm-old"])], False), (machine, [("online", ["Docker-VM"])], True),
+                (three, [("online", ordinary)], True), ('["docker-vm"]', [("online", vm)], True),
+                ('"Docker-VM"', [("online", vm)], True),
+                (nuc, [("online", ["self-hosted"]), ("online", ["docker"])], False), (nuc, [("online", [])], False)):
+            with self.subTest(runner=runner, runners=runners):
+                r, got, _, _ = self.run_step([runners] * 4, runner=runner)
+                self.assertEqual((r.returncode, got), (0, "runner=%s\n" % (runner if found else self.GH)), r.stderr)
 
     def test_fallback_after_four_empty_reads(self):
         r, got, log, _ = self.run_step([[]] * 4)
@@ -1397,7 +1444,8 @@ class RunnerChoice(unittest.TestCase):
                            ("[1]", False), ("self-hosted", False), ('[""]', False), ('""', False),
                            ('["self-hosted","docker"] "runner=x"', False), ("", False)):
             with self.subTest(runner=runner):
-                r, got, _, _ = self.run_step([[("online", ["docker"])]], runner=runner)
+                r, got, _, _ = self.run_step([[("online", ["self-hosted", "Linux", "X64", "ubuntu-latest"])]],
+                                             runner=runner)
                 self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
                 if not ok:
                     self.assertEqual(got, "")

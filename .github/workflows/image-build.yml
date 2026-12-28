@@ -35,13 +35,19 @@ on:
         description: Rego policy of the repository that leaves out Trivy findings, relative to the repository
         type: string
         default: ''
+      runner:
+        description: the runner that builds, as JSON (`"ubuntu-26.04"` or `"docker-vm"`), GitHub's by default; a private repository may pass a self-hosted machine that has Docker and is thrown away after each job; ignored in a public repository
+        type: string
+        default: '"ubuntu-26.04"'
 permissions: {}
 env:
   BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    # The caller's runner in a private repository only, decided by GitHub before any machine takes the job: a public
+    # repository, or one whose visibility the event does not give, always builds on GitHub's.
+    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || 'ubuntu-26.04' }}
     timeout-minutes: 60
     permissions:
       contents: read

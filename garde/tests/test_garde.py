@@ -164,6 +164,10 @@ class SharedWorkflows(unittest.TestCase):
                 runner = on["workflow_call"]["inputs"]["runner"]
                 self.assertEqual((runner["type"], json.loads(runner["default"])), ("string", "ubuntu-26.04"))
                 self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"${{ fromJSON(inputs.runner) }}"})
+        for name in ("image-build", "image"):   # GH-108: in a private repository only
+            with self.subTest(workflow=name):
+                with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                    self.assertEqual(garde.runner_routes(garde.load_yaml(f.read())), {"runner": ('"ubuntu-26.04"', True)})
 
 
 class AttackCases(unittest.TestCase):
@@ -390,6 +394,47 @@ class KitVersionCall(unittest.TestCase):
         for text in variants:
             with self.subTest(text=text):
                 self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
+
+
+class KitImage(unittest.TestCase):
+    """GH-108: the workflows of kit/image/, copied over the template, are not blocked by the guard; the public form is
+    not read as a computed runner."""
+
+    def test_copied_over_the_template(self):
+        kit = os.path.join(ROOT, "kit")
+
+        def filled(folder, pin):
+            out = {}
+            for path in glob.glob(os.path.join(folder, ".github", "workflows", "*.yml")):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                text = text.replace("@<commit of bowler-hats/.github> # <its version tag>", "@%s # v1.4.0" % pin)
+                text = re.sub(r"(?m)^(\s*(?:- )?)run: <.*$", r"\1run: npm test --ignore-scripts", text)
+                text = re.sub(r"(?m)^(\s*- )name: <.*$", r"\1name: tests", text).replace("<image name>", "example")
+                self.assertNotIn("<", re.sub(r"<<<|(?m:#.*$)", "", text), path)
+                out[".github/workflows/" + os.path.basename(path)] = text
+            return out
+        shared = {}
+        for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
+            with open(path, encoding="utf-8") as f:
+                shared[".github/workflows/" + os.path.basename(path)] = f.read()
+        for kind in ("public", "private"):
+            for over in (False, True):
+                with self.subTest(kind=kind, over_the_template=over), tempfile.TemporaryDirectory() as tmp, \
+                        mock.patch.object(garde, "github", side_effect=OSError("offline")):
+                    gd = garde_dir(tmp)      # with its history: the calls are read at the commit they are pinned to
+                    write_tree(gd, shared)
+                    run(gd, "git", "init", "-q", "-b", "main")
+                    pin = commit(gd, "shared workflows")
+                    base = {".github/workflows/ci.yml": None}
+                    if over:
+                        base.update(filled(os.path.join(kit, "template"), pin))
+                    head = {**base, **filled(os.path.join(kit, "image", kind), pin)}
+                    repo, first, last, name = build(tmp, {"base": base, "head": head}, kind)
+                    a = garde.analyse(repo, first, last, name, REPO_ID, gd, TODAY, private=kind == "private")
+                    self.assertEqual(a.blocks, [])
+                    if kind == "public":
+                        self.assertFalse([r for r in a.reasons if "runs-on" in str(r) or "runner" in str(r)], a.reasons)
 
 
 class ReusableCalls(unittest.TestCase):

@@ -301,10 +301,14 @@ RUNNER_CAPS = {"computed runs-on", "self-hosted runs-on"}
 
 # GH-32: a runner passed to a reusable workflow through `with:`. The only flow read is the plain one, a runs-on that is
 # exactly one input (`${{ inputs.x }}` or `${{ fromJSON(inputs.x) }}`), whose value, given or the input's default, is
-# read as a runs-on. Any other computed runs-on in the called file, a workflow it calls in turn, a called file that
-# cannot be read, or read from another commit than the pinned one: the call counts as a computed runs-on.
+# read as a runs-on; and the same kept to private repositories (GH-108), PRIVATE_RUNNER with a GitHub-hosted label
+# otherwise, read as if the input always counted: never a looser level than the plain form. Any other computed runs-on
+# in the called file, a workflow it calls in turn, a called file that cannot be read, or read from another commit than the
+# pinned one: the call counts as a computed runs-on.
 OPAQUE = "opaque"
 PLAIN_RUNNER = re.compile(r"^\$\{\{\s*(?:fromjson\(\s*inputs\.([a-z_][\w-]*)\s*\)|inputs\.([a-z_][\w-]*))\s*\}\}$", re.I)
+PRIVATE_RUNNER = re.compile(r"^\$\{\{\s*github\.event\.repository\.private\s*&&\s*fromjson\(\s*inputs\.([a-z_][\w-]*)\s*\)"
+                            r"\s*\|\|\s*'([^']*)'\s*\}\}$", re.I)
 
 
 def runner_routes(called):
@@ -325,13 +329,17 @@ def runner_routes(called):
             if "runs-on" in cjob and not hosted(runs_on):
                 routes["@literal"] = (["self-hosted"], False)   # the call itself sends the caller's run there
             continue
-        m = PLAIN_RUNNER.match(runs_on.strip()) if isinstance(runs_on, str) else None
-        if not m:
+        text = runs_on.strip() if isinstance(runs_on, str) else ""
+        m, private = PLAIN_RUNNER.match(text), PRIVATE_RUNNER.match(text)
+        if private and hosted(private.group(2)):
+            name, decoded = private.group(1).lower(), True
+        elif m:
+            name, decoded = (m.group(1) or m.group(2)).lower(), bool(m.group(1))
+        else:
             return OPAQUE
-        name = (m.group(1) or m.group(2)).lower()
-        if name in routes and routes[name][1] != bool(m.group(1)):
+        if name in routes and routes[name][1] != decoded:
             return OPAQUE   # one input read both as JSON and as a label
-        routes[name] = (defaults.get(name), bool(m.group(1)))
+        routes[name] = (defaults.get(name), decoded)
     return routes
 
 

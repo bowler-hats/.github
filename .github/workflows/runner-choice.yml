@@ -1,7 +1,9 @@
 # Runner choice of the organization's private repositories (ORG-7.8): one small job on GitHub's cheapest runner that tells
 # its caller where to run its jobs, the self-hosted runner when one of its runners is online, GitHub's otherwise. Called
-# once per run, at a pinned commit that Renovate advances; the caller's jobs read its output `runner` (JSON, the format
-# of the `runner` input of common-check, version-check, version-plan and version).
+# once per run and per kind of machine, at a pinned commit that Renovate advances; the caller's jobs read its output
+# `runner` (JSON, the format of the `runner` input of common-check, version-check, version-plan, version, image-build and
+# image). A runner counts when it holds every label of the input `runner`, case ignored, as GitHub matches a job to a
+# runner: another kind of machine being online says nothing of the one asked for.
 # The state of the runners is read with the organization's RUNNER_STATUS_TOKEN (fine-grained, organization
 # self-hosted runners: read), passed explicitly by the caller, never inherited. A self-hosted runner that has just
 # finished or lost a job re-registers for a few seconds, so an empty list is read again a few times before falling back
@@ -16,7 +18,7 @@ on:
   workflow_call:
     inputs:
       runner:
-        description: the self-hosted runner, as JSON, used when one of the organization's runners labelled `docker` is online
+        description: the self-hosted runner, as JSON, used when one of the organization's runners that holds all its labels is online
         type: string
         default: '["self-hosted", "docker"]'
       fallback:
@@ -69,6 +71,7 @@ jobs:
             fi
           done
           RUNNER=$(jq -sc '.[0]' <<<"$RUNNER"); FALLBACK=$(jq -sc '.[0]' <<<"$FALLBACK")
+          labels=$(jq -c 'if type == "array" then . else [.] end | map(ascii_downcase)' <<<"$RUNNER")
           choose() { echo "runner=$1" >> "$GITHUB_OUTPUT"; echo "Runner chosen: $1"; exit 0; }
           [ "${SWITCH,,}" != no ] || { echo "RUNNER_DOCKER=no: GitHub's runner"; choose "$FALLBACK"; }
           [ -n "$TOKEN" ] || { echo "::warning::secret RUNNER_STATUS_TOKEN absent: GitHub's runner"; choose "$FALLBACK"; }
@@ -77,7 +80,8 @@ jobs:
           for ((i = 1; i <= READS; i++)); do
             if ! n=$(curl -fsS --max-time 10 --retry 1 --retry-max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
                   -H "Accept: application/vnd.github+json" "$API/orgs/$ORG/actions/runners?per_page=100" \
-                | jq -e '[.runners[] | select(.status == "online" and any(.labels[]; .name == "docker"))] | length') \
+                | jq -e --argjson want "$labels" \
+                    '[.runners[] | select(.status == "online" and $want - [.labels[].name | ascii_downcase] == [])] | length') \
                 || ! [[ $n =~ ^[0-9]+$ ]]; then
               echo "::warning::runners unreadable (RUNNER_STATUS_TOKEN expired, refused or not approved?): GitHub's runner"
               choose "$FALLBACK"
@@ -85,8 +89,8 @@ jobs:
             if (( n > 0 )); then choose "$RUNNER"; fi
             (( i < READS )) || break
             (( SECONDS + PAUSE + 25 < DEADLINE )) || { echo "::warning::no time left to read again"; break; }
-            echo "no self-hosted runner online (read $i of $READS), reading again in $PAUSE s"
+            echo "no runner $labels online (read $i of $READS), reading again in $PAUSE s"
             sleep "$PAUSE"
           done
-          echo "::warning::no self-hosted runner online after $i reads: GitHub's runner"
+          echo "::warning::no runner $labels online after $i reads: GitHub's runner"
           choose "$FALLBACK"
