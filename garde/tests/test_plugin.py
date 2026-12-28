@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -113,6 +114,11 @@ class Hook(unittest.TestCase):
                                            self.api.server_address[1], "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})
         env.start()
         self.addCleanup(env.stop)
+        # The hook counts its nine minutes from its own start, a new process each time; here the module is loaded once
+        # for the whole suite, which can last longer.
+        clock = mock.patch.object(garde_hook, "DEADLINE", time.monotonic() + 540)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def transcript(self, items):
         folder = os.path.join(self.tmp, "projects", "p")              # as Claude Code keeps them
