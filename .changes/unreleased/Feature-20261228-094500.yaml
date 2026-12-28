@@ -1,3 +1,3 @@
 kind: Feature
-body: Before it asks for the owner's signature or merges, tools/pret.sh checks that GitHub reports the guard's jobs on its own runners, and that they come from the guard's workflow, and stops otherwise. The result of the guard thus never rests on a machine the organization runs; the repository's own checks may still use one.
+body: Before it asks for the owner's signature or merges, tools/pret.sh checks that GitHub reports the guard's jobs on its own runners, and that they come from the guard the organization imposes, not from a workflow of the repository with the same path, and stops otherwise. The result of the guard thus never rests on a machine the organization runs; the repository's own checks may still use one.
 time: 2026-12-28T09:45:00.000000000Z

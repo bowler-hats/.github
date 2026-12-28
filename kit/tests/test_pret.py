@@ -529,6 +529,29 @@ class Pret(unittest.TestCase):
                 r = self.run_pret(PRET_REQUIRED=required, PRET_TIMEOUT="2")
                 self.assertEqual(r.returncode, want, r.stderr)
 
+    def test_a_workflow_of_the_repository_never_stands_for_the_guard(self):
+        """The same path and job names as the guard's, on GitHub's runners: neither instead of its run, nor over it."""
+        own = {"check_suite_id": 9, "path": ".github/workflows/garde.yml", "event": "pull_request", "conclusion": "success",
+               "workflow_url": "https://api.github.com/repos/o/r/actions/workflows/5"}
+        self.guarded()
+        state = json.loads(json.dumps(self.state))
+        self.state["workflow_runs"][1].update(workflow_url=own["workflow_url"])     # alone
+        r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        for lock, runner, want in (("success", 0, 0), ("failure", 0, 3), ("success", 1, 4)):    # beside the guard, later
+            with self.subTest(lock=lock, runner=runner):
+                self.state = json.loads(json.dumps(state))
+                self.state["check_runs"][3]["conclusion"] = lock
+                self.assertEqual(self.state["check_runs"][3]["name"], "verrou")
+                self.state["workflow_runs"][1]["conclusion"] = lock
+                self.state["check_runs"] += [{"id": 900 + i, "name": n, "status": "completed", "conclusion": "success",
+                                              "completed_at": OLD, "check_suite": {"id": 9}}
+                                             for i, n in enumerate(("garde", "juge", "verrou"))]
+                self.state["workflow_runs"].append(own)
+                self.state["run_jobs"] = {"2": [self.job("garde"), self.job("juge", 7, runner), self.job("verrou")]}
+                r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+
     def test_the_owner_is_not_asked_for_a_guard_that_ran_elsewhere(self):
         """The judge's opinion the owner reads before signing comes from these jobs too."""
         self.guarded(verrou="failure")

@@ -471,7 +471,9 @@ judge_says() {
 # so far and not documented (another id stops this script). Read for every attempt of the guard's runs: a partial rerun
 # copies the jobs it does not run, with their runner's id and no group, so each job of the last attempt must match one
 # that has the group, and no attempt may have used another one. Names of runners and groups are free text: never read,
-# never printed. The guard's jobs named in PRET_REQUIRED must be in those runs, not in another workflow.
+# never printed. The guard's runs are those of its file imposed by the organization's ruleset, which GitHub gives an
+# address of their own (`required_workflows`, seen on every one, not documented either); the guard's jobs named in
+# PRET_REQUIRED must be in those runs, not in a workflow of the repository, even one of the same path.
 guard_hosted() {
   local id jobs names="" name
   for id in $(jq -r '.guard[]' <<<"$1"); do
@@ -486,7 +488,7 @@ guard_hosted() {
   done
   for name in $PRET_REQUIRED; do
     case "$name" in garde | juge | verrou) ;; *) continue ;; esac
-    [[ " $names " == *" $name "* ]] || stop "the required job $name is not in a run of the guard's workflow: do not merge, tell the owner" 4
+    [[ " $names " == *" $name "* ]] || stop "the required job $name is not in a run of the guard the organization imposes: do not merge, tell the owner" 4
   done
 }
 
@@ -502,8 +504,9 @@ wait_checks() {
       die "cannot read the statuses of $head"
     # The list keeps the latest run of each name per check suite, and every workflow run of the head is a suite of its
     # own: a check that failed on purpose while the pull request was a draft stays listed next to its later run, and a
-    # job that waits for others is listed only once they end. Only the latest run of each workflow counts (per file and
-    # event: the same name in another workflow is another check); while it runs, it counts as pending, even before its
+    # job that waits for others is listed only once they end. Only the latest run of each workflow counts (per file, event
+    # and workflow: the same name in another workflow is another check, and a file of the repository at the path of one
+    # the organization imposes is another workflow); while it runs, it counts as pending, even before its
     # jobs are listed. A check of another app counts by its latest run per name. A later run that skips a job stands
     # for it (skipped counts as passed, as for the required checks of GitHub). The workflow runs are read after the
     # check runs, so that a run that starts in between is seen running. A latest run that ended without listing any job
@@ -511,7 +514,8 @@ wait_checks() {
     # 100, say), counts by its own conclusion. A later run of the same workflow and
     # event that skips every job also hides an earlier failure of a job of another name.
     wf=$(api "repos/$repo/actions/runs?head_sha=$head&per_page=100" |
-         jq -c '[.workflow_runs[] | {r: .id, s: .check_suite_id, k: "\(.path) \(.event)", w: .path, c: .conclusion,
+         jq -c '[.workflow_runs[] | {r: .id, s: .check_suite_id, k: "\(.path) \(.event) \(.workflow_url)", w: .path, c: .conclusion,
+                                     o: ((.workflow_url // "") | contains("/actions/required_workflows/")),
                                      done: (.status == "completed")}]') ||
       die "cannot read the workflow runs of $head"
     data=$(jq --argjson wf "$wf" '($wf | group_by(.k) | map(max_by(.s))) as $latest
@@ -520,7 +524,7 @@ wait_checks() {
              | .check_runs |= (map(((.check_suite.id // 0) | tostring) as $s | select($key[$s] == null or $current[$s]))
                  | group_by([.app.id // 0, ($key[(.check_suite.id // 0) | tostring] // ""), .name])
                  | map(max_by([.check_suite.id // 0, .id])))
-             | .guard = [$latest[] | select((.w // "") | split("@")[0] == ".github/workflows/garde.yml") | .r]
+             | .guard = [$latest[] | select(.o and ((.w // "") | split("@")[0] == ".github/workflows/garde.yml")) | .r]
              | ([.check_runs[] | (.check_suite.id // 0) | tostring] | unique) as $listed
              | ([.check_runs[] | select(.status != "completed" or (.conclusion | IN("success", "skipped", "neutral") | not))
                  | (.check_suite.id // 0) | tostring] | unique) as $red

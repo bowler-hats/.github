@@ -145,6 +145,8 @@ if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", rout
     for w in state.get("workflow_runs", []):  # a running workflow run ends after a few reads (`complete_after`)
         w.setdefault("status", "completed")
         w.setdefault("id", w.get("check_suite_id"))
+        imposed = w["path"].split("@")[0] == ".github/workflows/garde.yml"  # by the organization, unless the test says it
+        w.setdefault("workflow_url", "https://api.github.com/repos/o/r/actions/%s/1" % ("required_workflows" if imposed else "workflows"))
         if w.get("complete_after") is not None:
             w["complete_after"] -= 1
             if w["complete_after"] <= 0:
