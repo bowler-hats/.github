@@ -33,7 +33,9 @@
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
 #   NOT_DELIVERED  extended regex of the paths that never take a version (notes, CI, agent and tool settings)
-#   PRET_REQUIRED  check runs that must be present and passed ("check garde juge verrou")
+#   PRET_REQUIRED  check runs that must be present and passed ("check garde juge"; the guard's `verrou`, gone once
+#                  the lock runs in `juge` (GH-92), is not listed: a running workflow counts as pending, and any
+#                  failed check, or workflow run that ended red with no red check to show for it, stops this script)
 #   PRET_WAIT      seconds between two polls (30)      PRET_TIMEOUT  seconds before giving up on a wait (3600)
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
@@ -63,7 +65,7 @@ for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"
 if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
 for k in $settings; do v="env_$k"; if [ -n "${!v+x}" ]; then printf -v "$k" '%s' "${!v}"; fi; done
 NOT_DELIVERED=${NOT_DELIVERED:-'^(dev/|\.github/|\.changes/|\.claude/|tests?/|tools/(pret\.(sh|conf)|changie\.sh)$|\.changie\.yaml$|CHANGELOG\.md$|CLAUDE\.md$|README\.md$|renovate\.json$|\.npmrc$|\.gitignore$|passation\.conf$)'}
-PRET_REQUIRED=${PRET_REQUIRED-check garde juge verrou}
+PRET_REQUIRED=${PRET_REQUIRED-check garde juge}
 PRET_WAIT=${PRET_WAIT:-30}
 PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
 PRET_SETTLE=${PRET_SETTLE:-5}
@@ -453,10 +455,13 @@ judge_says() {
   [ -n "$job" ] || return 0
   id=$(jq -r .id <<<"$job")
   notes=$(api "repos/$repo/check-runs/$id/annotations?per_page=50") || die "cannot read the annotations of check run $id"
-  if jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' <<<"$notes" >/dev/null; then
+  # A draft first: with the lock in the same job (GH-92), a sensitive draft also says it needs the owner, who must
+  # see the judge's opinion of the ready pull request before signing.
+  if jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("^(judged|sensitive) draft: not asked yet")))' <<<"$notes" >/dev/null; then
+    echo "draft $id"
+  elif jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("needs the owner.s approval of its head commit$")))' <<<"$notes" >/dev/null; then
     echo owner
-  elif jq -e 'any(.[]; .title == "garde juge" and ((.message // "") | test("^(judged|sensitive) draft: not asked yet")))' <<<"$notes" >/dev/null ||
-       jq -e --arg t "$ready_at" '.conclusion == "failure" and $t != "" and .started_at < $t' <<<"$job" >/dev/null; then
+  elif jq -e --arg t "$ready_at" '.conclusion == "failure" and $t != "" and .started_at < $t' <<<"$job" >/dev/null; then
     echo "draft $id"
   fi
 }
@@ -478,7 +483,8 @@ wait_checks() {
     # jobs are listed. A check of another app counts by its latest run per name. A later run that skips a job stands
     # for it (skipped counts as passed, as for the required checks of GitHub). The workflow runs are read after the
     # check runs, so that a run that starts in between is seen running. A latest run that ended without listing any job
-    # (cancelled while queued, startup failure) counts by its own conclusion. A later run of the same workflow and
+    # (cancelled while queued, startup failure), or red while every check read of it is green (one beyond the page of
+    # 100, say), counts by its own conclusion. A later run of the same workflow and
     # event that skips every job also hides an earlier failure of a job of another name.
     wf=$(api "repos/$repo/actions/runs?head_sha=$head&per_page=100" |
          jq -c '[.workflow_runs[] | {s: .check_suite_id, k: "\(.path) \(.event)", w: .path, c: .conclusion,
@@ -491,7 +497,10 @@ wait_checks() {
                  | group_by([.app.id // 0, ($key[(.check_suite.id // 0) | tostring] // ""), .name])
                  | map(max_by([.check_suite.id // 0, .id])))
              | ([.check_runs[] | (.check_suite.id // 0) | tostring] | unique) as $listed
-             | .check_runs += [$latest[] | select(.done and ((.s | tostring) | IN($listed[]) | not)
+             | ([.check_runs[] | select(.status != "completed" or (.conclusion | IN("success", "skipped", "neutral") | not))
+                 | (.check_suite.id // 0) | tostring] | unique) as $red
+             | .check_runs += [$latest[] | select(.done and ((.s | tostring) as $s
+                 | ($s | IN($listed[]) | not) or (.c != null and ($s | IN($red[]) | not)))
                  and (.c | IN("success", "skipped", "neutral") | not))
                  | {name: "\(.w) (\(.c // "no conclusion"))", status: "completed", conclusion: (.c // "failure"),
                     check_suite: {id: .s}, id: 0}]

@@ -374,6 +374,66 @@ class Pret(unittest.TestCase):
             self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
             self.state = self.after
 
+    OWNER_IN_JUGE = [{"title": "garde juge", "annotation_level": "failure",
+                      "message": "sensitive pull request: it needs the owner's approval of its head commit"}]
+
+    def test_one_job_judge_and_lock_gives_the_opinion_before_the_owner(self):
+        """GH-92: with the lock in the job juge, a sensitive draft says both that it was not asked and that it needs
+        the owner: it is rerun once ready, then waits for the owner (exit 3) with the opinion; not rerun again."""
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(annotations=self.NOT_ASKED + self.OWNER_IN_JUGE)
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "failure", "annotations": self.OWNER_IN_JUGE}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for reruns in (1, 1):
+            r = self.run_pret(PRET_TIMEOUT="20")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
+            self.assertIn("waits for the owner's signature (juge failed", r.stderr)
+            self.state = self.after
+
+    def test_the_lock_counts_without_being_listed(self):
+        """GH-92: the lock runs in a job verrou or in the job juge, so PRET_REQUIRED does not name it. In a job of its own,
+        a red one still waits for the owner (exit 3) and one that has not ended still holds the merge (exit 5)."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        self.state["check_runs"].append({"id": 101, "name": "garde", "status": "completed", "conclusion": "success",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=[])
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        state = json.loads(json.dumps(self.state))
+        for change, want in (({}, 3), ({"status": "in_progress", "conclusion": None}, 5), ({"conclusion": "success"}, 0)):
+            with self.subTest(change=change):
+                self.state = json.loads(json.dumps(state))
+                self.state["check_runs"][-1].update(change)
+                r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+
+    def test_no_copy_names_the_lock(self):
+        """The default of the script and both settings files, which the test above replaces by the environment."""
+        for name in ("tools", os.path.join("kit", "template", "tools")):
+            script, conf = read(os.path.join(HERE, "..", "..", name, "pret.sh")), read(os.path.join(HERE, "..", "..", name, "pret.conf"))
+            self.assertIn("\nPRET_REQUIRED=${PRET_REQUIRED-check garde juge}\n", script)
+            self.assertIn("\nPRET_REQUIRED='check garde juge'\n", conf)
+
+    def test_a_red_run_stops_even_with_its_red_check_unseen(self):
+        """GH-92: a workflow run that ended red while every check read of it is green (the red one beyond the page of
+        checks): its own conclusion counts, so nothing is merged."""
+        self.commit("dev/notes.md", "notes\n")
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1}
+        self.state["workflow_runs"] = [{"check_suite_id": 1, "path": "garde.yml", "event": "pull_request",
+                                        "status": "completed", "conclusion": "failure"}]
+        state = json.loads(json.dumps(self.state))
+        for conclusion, want in (("failure", 4), ("cancelled", 4), ("success", 0)):
+            with self.subTest(conclusion=conclusion):
+                self.state = json.loads(json.dumps(state))
+                self.state["workflow_runs"][0]["conclusion"] = conclusion
+                r = self.run_pret(PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+
     def test_the_owner_gets_the_opinion_of_the_judge(self):
         """Printed with the approval link, from the run that answered at this head; none, or two jobs of that name: said."""
         self.commit("dev/notes.md", "notes\n")
