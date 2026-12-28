@@ -476,6 +476,14 @@ judge_says() {
 # PRET_REQUIRED must be in those runs, not in a workflow of the repository, even one of the same path.
 guard_hosted() {
   local id jobs names="" name
+  # None of its runs is known on this head: right where the organization does not impose the guard, never where it does
+  # (the ruleset says so, whatever PRET_REQUIRED names and whatever address GitHub gives the run).
+  if jq -e '.guard | length == 0' <<<"$1" >/dev/null; then
+    jobs=$(api "repos/$repo/rules/branches/$base?per_page=100" | jq -r '[.[] | select(.type == "workflows")
+           | .parameters.workflows[]? | .path | select(. == ".github/workflows/garde.yml")] | length') ||
+      die "cannot read the rules of $base"
+    [ "$jobs" = 0 ] || stop "the organization imposes the guard on $base, and none of its runs is known on this head: do not merge, tell the owner" 4
+  fi
   for id in $(jq -r '.guard[]' <<<"$1"); do
     jobs=$(api "repos/$repo/actions/runs/$id/jobs?filter=all&per_page=100") || die "cannot read the jobs of the guard's run $id"
     jq -e '(.total_count <= (.jobs | length)) and (.jobs | . as $all

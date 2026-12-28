@@ -552,6 +552,21 @@ class Pret(unittest.TestCase):
                 r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
                 self.assertEqual(r.returncode, want, r.stderr)
 
+    def test_an_imposed_guard_must_be_known_whatever_is_required(self):
+        """PRET_REQUIRED naming check alone, and no run told as the guard's: only the ruleset says whether it is missed."""
+        self.guarded()
+        self.state["workflow_runs"][1].update(workflow_url="https://api.github.com/repos/o/r/actions/another_form/5")
+        state = json.loads(json.dumps(self.state))
+        rule = {"type": "workflows", "parameters": {"workflows": [
+            {"path": ".github/workflows/garde.yml", "ref": "refs/heads/main", "repository_id": 1}]}}
+        other = {"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/x.yml"}]}}
+        for rules, want in (([], 0), ([{"type": "deletion"}, other], 0), ([{"type": "deletion"}, rule], 4), ("down", 1)):
+            with self.subTest(rules=rules):
+                self.state = json.loads(json.dumps({**state, "rules": rules}))
+                r = self.run_pret(PRET_REQUIRED="check", PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+
     def test_the_owner_is_not_asked_for_a_guard_that_ran_elsewhere(self):
         """The judge's opinion the owner reads before signing comes from these jobs too."""
         self.guarded(verrou="failure")

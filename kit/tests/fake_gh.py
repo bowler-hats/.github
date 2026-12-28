@@ -73,6 +73,12 @@ while i < len(args):
         rest.append(args[i])
         i += 1
 path = rest[0]
+if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main\?per_page=100", path):
+    if state.get("rules") == "down":
+        sys.stderr.write("HTTP 502: Bad Gateway\n")
+        sys.exit(1)
+    print(json.dumps(state.get("rules", [])))
+    sys.exit(0)
 if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if state.get("visibility_fails"):
         sys.exit(1)
