@@ -1,0 +1,5 @@
+why: "pip obeys a coding comment: a UTF-7 comment of garde/requirements.txt adds a package nobody sees."
+own: true
+base: {garde/requirements.txt: "zizmor==1.0 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"}
+head: {garde/requirements.txt: "# coding: utf-7\n# +AAo-evil+AD0APQ-1.0\nzizmor==1.0 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"}
+expect: {"level": "sensitive", "blocks": []}

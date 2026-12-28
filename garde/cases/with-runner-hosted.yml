@@ -1,0 +1,21 @@
+why: 'GH-32. A GitHub-hosted label passed through `with:` grants nothing: ordinary.'
+base_patch:
+  .github/workflows/reusable.yml:
+  - - "  workflow_call:\npermissions: {}\njobs:\n  work:\n    runs-on: ubuntu-24.04\n"
+    - "  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner) }}\n"
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - '      runner: ''"ubuntu-24.04"''
+
+      '
+    - '      runner: ''"ubuntu-26.04"''
+
+      '
+expect:
+  level: ordinary
+  blocks: []

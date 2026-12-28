@@ -5,10 +5,11 @@ Modes (first argument):
   garde   tools (gitleaks on the whole history, actionlint, zizmor without ignores), weakenings, dependencies (G10,
           network), core of the guard;
           prints the level of the pull request (ordinary, judged, sensitive); exit 1 when something blocks.
-  juge    judged and sensitive pull requests, once ready: three reviews by the Claude API (workload identity
-          federation), their cost in the summary. Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1
-          on an objection or no verdict until the owner signs the head; an outage or a spent credit gives no opinion,
-          a warning, exit 0. Not asked on a draft (red when judged).
+  juge    judged and sensitive pull requests, once ready: one review by the Claude API (claude-opus-5-6 on a sensitive
+          change, claude-sonnet-5-6 on a judged one; workload identity federation), their cost in the summary.
+          Sensitive: an opinion, exit 0 (ORG-6.8). Judged (GH-100): exit 1 on an objection or no verdict until the
+          owner signs the head; an outage or a spent credit gives no opinion, a warning, exit 0. Not asked on a draft
+          (red when judged).
   verrou  a sensitive pull request fails until a comment holds the owner's approval of its head commit: a line signed
           by a passkey of garde/approvers.json (garde/approval.py; a typed line counts only while `logins` lists an
           account, empty since GH-53).
@@ -87,7 +88,8 @@ PRESET = "renovate-config.json"
 # tests and their documentation are not.
 SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check.yml",
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
-          ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml", "release/*",
+          ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
+          ".github/workflows/runner-choice.yml", "release/*",
           "kit/template/tools/changie.sh"]
 SHARED_EXCEPT = ["release/tests/*", "release/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
@@ -107,8 +109,16 @@ EXCEPTION_DAYS_MAX = 30
 # Lockfiles of formats G10 does not read: adding one is judged.
 OTHER_LOCKFILES = ("yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "poetry.lock", "uv.lock", "Pipfile.lock",
                    "Gemfile.lock", "go.sum", "composer.lock", "deno.lock")
-# GitHub-hosted runner labels; any other runs-on (custom label, group) routes the job to a self-hosted runner.
-HOSTED_LABEL = re.compile(r"^(ubuntu|windows|macos)-[\w.-]+$")
+# GitHub-hosted runner labels, exactly as GitHub's reference lists them for standard runners (GH-83: a pattern such as
+# `ubuntu-*` let a self-hosted runner labelled `ubuntu-custom` pass for a hosted one). Any other runs-on (a custom label,
+# a group, a larger runner, whose name the organization chooses) counts as a self-hosted runner. A label GitHub adds
+# later counts as self-hosted until it is listed here: a stricter level, never a looser one.
+HOSTED_LABELS = frozenset({
+    "ubuntu-latest", "ubuntu-slim", "ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04",
+    "ubuntu-22.04-arm", "ubuntu-24.04-arm", "ubuntu-26.04-arm",
+    "windows-latest", "windows-2022", "windows-2025", "windows-2025-vs2026", "windows-11-arm", "windows-11-vs2026-arm",
+    "macos-latest", "macos-15", "macos-15-intel", "macos-26", "macos-26-intel", "xcode-27",
+})
 
 
 # ---------------------------------------------------------------- git objects of the target, read as data
@@ -263,7 +273,7 @@ def secret_refs(*parts):
 def hosted(runs_on):
     """runs-on names only GitHub-hosted labels."""
     labels = runs_on if isinstance(runs_on, list) else [runs_on]
-    return bool(labels) and all(isinstance(x, str) and HOSTED_LABEL.match(x) for x in labels)
+    return bool(labels) and all(isinstance(x, str) and x in HOSTED_LABELS for x in labels)
 
 
 def job_caps(wf, job):
@@ -288,6 +298,99 @@ def job_caps(wf, job):
 
 
 RUNNER_CAPS = {"computed runs-on", "self-hosted runs-on"}
+
+# GH-32: a runner passed to a reusable workflow through `with:`. The only flow read is the plain one, a runs-on that is
+# exactly one input (`${{ inputs.x }}` or `${{ fromJSON(inputs.x) }}`), whose value, given or the input's default, is
+# read as a runs-on. Any other computed runs-on in the called file, a workflow it calls in turn, a called file that
+# cannot be read, or read from another commit than the pinned one: the call counts as a computed runs-on.
+OPAQUE = "opaque"
+PLAIN_RUNNER = re.compile(r"^\$\{\{\s*(?:fromjson\(\s*inputs\.([a-z_][\w-]*)\s*\)|inputs\.([a-z_][\w-]*))\s*\}\}$", re.I)
+
+
+def runner_routes(called):
+    """{input (lower case): default} of the inputs a reusable workflow uses as a plain runs-on, or OPAQUE."""
+    if not isinstance(called, dict):
+        return OPAQUE
+    on = triggers(called).get("workflow_call")
+    declared = on.get("inputs") if isinstance(on, dict) and isinstance(on.get("inputs"), dict) else {}
+    defaults = {str(k).lower(): (v.get("default") if isinstance(v, dict) else None) for k, v in declared.items()}
+    routes = {}
+    for cjob in jobs_of(called).values():
+        if not isinstance(cjob, dict):
+            continue
+        if "uses" in cjob:
+            return OPAQUE   # a workflow called in turn: not followed
+        runs_on = cjob.get("runs-on")
+        if "${{" not in norm(runs_on):
+            if "runs-on" in cjob and not hosted(runs_on):
+                routes["@literal"] = (["self-hosted"], False)   # the call itself sends the caller's run there
+            continue
+        m = PLAIN_RUNNER.match(runs_on.strip()) if isinstance(runs_on, str) else None
+        if not m:
+            return OPAQUE
+        name = (m.group(1) or m.group(2)).lower()
+        if name in routes and routes[name][1] != bool(m.group(1)):
+            return OPAQUE   # one input read both as JSON and as a label
+        routes[name] = (defaults.get(name), bool(m.group(1)))
+    return routes
+
+
+def runner_value_caps(value, decoded=True):
+    """Capability of a runner given as an input value: none given, an expression, or labels (a JSON string or list,
+    as fromJSON reads it, or a bare label) that are not all GitHub-hosted."""
+    if value is None:
+        return {"computed runs-on"}
+    text = norm(value)
+    if "${{" in text:
+        return {"computed runs-on"}
+    labels = value
+    if isinstance(value, str) and decoded:
+        try:
+            labels = json.loads(value)
+        except ValueError:
+            labels = value.strip()
+    elif isinstance(value, str):
+        labels = value   # `${{ inputs.x }}`: the whole text is one label
+    return set() if hosted(labels) else {"self-hosted runs-on"}
+
+
+def runner_value(value):
+    """A runner value compared as fromJSON reads it (spaces in a JSON string do not count)."""
+    if isinstance(value, str):
+        try:
+            return json.dumps(json.loads(value), sort_keys=True)
+        except ValueError:
+            return value.strip()
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def opaque(reached):
+    return isinstance(reached, tuple) and len(reached) == 3 and reached[0] == "opaque"
+
+
+def call_runner(job, tree, garde_dir):
+    """GH-32: the runner a job passes through `with:` to the reusable workflow it calls, read as a runs-on. Returns
+    (caps, what reaches the runs-on, compared between the two sides)."""
+    if not isinstance(job, dict) or not isinstance(job.get("uses"), str):
+        return set(), None
+    found = called_file(job["uses"].strip(), tree, garde_dir) if garde_dir else None
+    exact = found is not None and found[0] is not None and found[2]
+    routes = runner_routes(load_yaml(found[0])) if exact else OPAQUE
+    given = job.get("with") if isinstance(job.get("with"), dict) else {}
+    if routes == OPAQUE:
+        return {("*", "computed runs-on")}, ("opaque", job["uses"].strip(), runner_value(given))
+    lower = {}
+    for key, value in given.items():
+        if str(key).lower() in lower:
+            return {("*", "computed runs-on")}, ("opaque", job["uses"].strip(), runner_value(given))  # keys differing in case
+        lower[str(key).lower()] = value
+    caps, reached = set(), []
+    for name, default in sorted(routes.items()):
+        default, decoded = default
+        value = default if name == "@literal" else lower.get(name, default)
+        caps |= {(name, c) for c in runner_value_caps(value, decoded)}
+        reached.append((name, runner_value(value)))
+    return caps, tuple(reached)
 
 
 def rights(caps):
@@ -476,6 +579,7 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
+        self.unread = []        # what GitHub did not answer: another job of the same run may read another level
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -548,6 +652,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, au
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
     reusable_calls(a, base, head, garde_dir)
+    call_runners(a, base, head, garde_dir)
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
@@ -647,6 +752,51 @@ def called_file(uses, head, garde_dir):
         with open(os.path.join(garde_dir, path), encoding="utf-8") as f:
             text = f.read()
     return text, "the guard's copy%s (%s not in its objects)" % (own, ref[:12]), False
+
+
+def call_runners(a, base, head, garde_dir):
+    """GH-32: a runner passed to a reusable workflow through `with:` counts as a runs-on of the calling job, read
+    against the called file of each side; every call is read, so a change of the called file alone counts too."""
+    for path in workflow_files(head):
+        hw = load_yaml(head.read(path))
+        if not isinstance(hw, dict):
+            continue
+        bw = load_yaml(base.read(path)) if path in base.paths else {}
+        bj = jobs_of(bw) if isinstance(bw, dict) else {}
+        for name, hjob in jobs_of(hw).items():
+            if not isinstance(hjob, dict) or not isinstance(hjob.get("uses"), str):
+                continue
+            if kit_version_call(a, hw, hjob):
+                # GH-98: no input, so the runner is the default of the shared file at a commit of main, which this
+                # repository's own review and signature already covered.
+                continue
+            hcaps, hgiven = call_runner(hjob, head, garde_dir)
+            bcaps, bgiven = call_runner(bj.get(name), base, garde_dir)
+            new = hcaps - bcaps
+            repin = (a.renovate and opaque(hgiven) and opaque(bgiven) and hgiven[2] == bgiven[2]
+                     and hgiven[1] != bgiven[1] and hgiven[1].split("@")[0] == bgiven[1].split("@")[0])
+            if not new and repin:
+                # Renovate moves an unreadable called workflow to another pin, same file, same inputs: judged (its
+                # delay and the judge read the bump). Anyone else re-pinning an unreadable call gets a new computed
+                # runner: a pin a fork's commit could fill is not waved through.
+                a.raise_to("judged", "%s job %s: called workflow re-pinned by Renovate, neither pin readable" %
+                           (path, name), path)
+                continue
+            if (not new and opaque(hgiven) and opaque(bgiven) and hgiven[1:] != bgiven[1:]):
+                new = {("*", "computed runs-on")}
+            new = {c for _, c in new}   # what it gives a runner that cannot be read changes: as a new one
+            if (new and a.private and not set(triggers(hw)) & RISKY_TRIGGERS
+                    and "workflow_call" not in triggers(hw)):
+                a.raise_to("judged", "%s job %s: new runner choice %s through the called workflow's inputs "
+                           "(private repository)" % (path, name, ", ".join(sorted(new))), path)
+                a.rights_changed = True
+            elif new:
+                a.raise_to("sensitive", "%s job %s: new capability %s through the called workflow's inputs" %
+                           (path, name, ", ".join(sorted(new))), path)
+                a.rights_changed = True
+            elif hcaps and hgiven != bgiven:
+                a.raise_to("judged", "%s job %s: the runner it passes to the called workflow changes" % (path, name),
+                           path)
 
 
 def reusable_calls(a, base, head, garde_dir):
@@ -767,6 +917,12 @@ def compare_workflows(a, base, head, exceptions):
                     a.raise_to("judged", "%s job %s holds %s and changes" % (path, name, ", ".join(sorted(hcaps))),
                                path)
                 a.rights_changed = True
+            elif new == {"contents: write"} and kit_version_call(a, hw, hjob):
+                # GH-98: the starter kit's call of the shared version workflow, in its exact form, pinned on a commit
+                # of this repository's main: the right goes to this repository's reviewed code alone.
+                a.raise_to("judged", "%s job %s: the starter kit's call of the shared version workflow (contents: "
+                           "write, GH-98)" % (path, name), path)
+                a.rights_changed = True
             elif new:
                 a.raise_to("sensitive", "%s job %s: new capability %s" % (path, name, ", ".join(sorted(new))), path)
                 a.rights_changed = True
@@ -797,9 +953,55 @@ def compare_workflows(a, base, head, exceptions):
                     a.rights_changed = True
 
 
+KIT_VERSION_CALL = re.compile(r"bowler-hats/\.github/\.github/workflows/version\.yml@([0-9a-f]{40})")
+
+
+def kit_version_call(a, wf, job):
+    """GH-98: the starter kit's release workflow, exactly (kit/template/.github/workflows/release.yml): started by a
+    push to main alone, no permissions at the top, and a job that only calls the shared version workflow at a full
+    commit, with no input or secret, granted contents: write alone. The commit must be on this repository's main (a
+    commit of a fork is reachable by the same name): read from GitHub, and any failure to read it keeps the call
+    sensitive and fails the judge's job (Analysis.unread)."""
+    if not (isinstance(wf, dict) and isinstance(job, dict) and set(job) == {"uses", "permissions"}):
+        return False
+    m = KIT_VERSION_CALL.fullmatch(job["uses"]) if isinstance(job["uses"], str) else None
+    if not m or job["permissions"] != {"contents": "write"} or wf.get("permissions") != {}:
+        return False
+    if set(wf) - {"name", "on", True, "permissions", "jobs"} or norm(triggers(wf)) != norm({"push": {"branches": ["main"]}}):
+        return False
+    return pinned_on_main(a, m.group(1))
+
+
+def pinned_on_main(a, sha):
+    """A commit of bowler-hats/.github that main contains (main is identical to it or ahead of it)."""
+    try:
+        data = github("/repos/bowler-hats/.github/compare/%s...main" % sha, os.environ.get("GH_TOKEN", ""))[0]
+    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: the call stays sensitive)
+        if getattr(e, "code", None) != 404:   # 404: GitHub answered, it does not know this commit
+            a.unread.append("commit %s of bowler-hats/.github (%s)" % (sha[:12], type(e).__name__))
+        return False
+    # main is the head of the comparison: it holds the commit when it is identical to it or ahead of it, which makes
+    # the commit their merge base; a commit of a fork gives "diverged" or no answer.
+    return isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
+        (data.get("merge_base_commit") or {}).get("sha") == sha
+
+
 def needs(job):
     n = job.get("needs") or []
     return set(map(str, [n] if isinstance(n, str) else n))
+
+
+RUNNER_CHOICE = re.compile(r"^bowler-hats/\.github/\.github/workflows/runner-choice\.yml@[0-9a-f]{40}\Z")
+
+
+def tested_needs(jobs, job):
+    """The needs of a job but the organization's runner choices (GH-94), which test nothing: a job that runs whatever
+    they gave (on its fallback runner) hides no failure. A runner choice that has needs of its own counts, since it
+    would hide theirs."""
+    def chooses(n):
+        j = jobs.get(n)
+        return isinstance(j, dict) and RUNNER_CHOICE.match(str(j.get("uses", ""))) and not needs(j)
+    return {n for n in needs(job) if not chooses(n)}
 
 
 def chain(jobs, name, seen=None):
@@ -975,11 +1177,13 @@ def check_job(a, base, head):
                 a.block("G6", "%s: condition %r on %s" % (path, cond, what))
             if "defaults" in hj and norm(hj.get("defaults")) != norm(bj.get("defaults")):
                 a.block("G6", "%s: defaults on %s (a shell can replace every command)" % (path, what))
-            # always() on a job with needs runs it whatever they gave: it must then read their results.
-            reads = re.search(r"needs\.(\*|[\w-]+)\.result|contains\(\s*needs\.\*\.result", norm(hj.get("steps")))
+            # always() on a job with needs runs it whatever they gave: it must then read their results (the runner
+            # choice's alone says nothing of the others).
+            read = set(re.findall(r"needs\.(\*|[\w-]+)\.result", norm(hj.get("steps"))))
+            reads = "*" in read or read - (needs(hj) - tested_needs(hjobs, hj))
             if cond is not None and check_if_allowed(cond) and runs_whatever(cond) and \
-                    (str(cond).strip() != str(bj.get("if", "")).strip() or needs(hj) - needs(bj)) and needs(hj) and \
-                    not reads:
+                    (str(cond).strip() != str(bj.get("if", "")).strip() or
+                     tested_needs(hjobs, hj) - tested_needs(bjobs, bj)) and tested_needs(hjobs, hj) and not reads:
                 a.block("G6", "%s: %s runs whatever its needs gave (%s) without reading their results" %
                         (path, what, cond))
             if "${{" in norm(hj.get("strategy")) and norm(hj.get("strategy")) != norm(bj.get("strategy")):
@@ -1361,6 +1565,8 @@ def relaxations(a, base, head, exceptions):
             a.rights_changed = True
         elif owner is None:
             continue
+        elif a.repo == GARDE_REPO and pin_bump(base, head, p):
+            a.rights_changed = True     # own_repository rates it: judged, not a signature at each bump (GH-15)
         elif any(r in active for r in owners):
             a.raise_to("sensitive", "%s: a file of a plugin kept in the repository that runs or acts by itself "
                        "changes (its hooks, agents, servers or settings could load it)" % p, p)
@@ -1725,26 +1931,54 @@ def instructions(a, base, head, changed, garde_dir):
                     % path)
 
 
-def pin_names(path, text):
-    """The names a pin file declares, or None when a line is anything but a pin (a version or a hash): tools.env is
-    sourced by bash and a new Python package can run code at every start, so any other change is the guard's logic."""
-    names = set()
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if path.endswith("tools.env"):
-            m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([0-9A-Za-z._-]+)", line)
-        elif path.endswith(".in"):
-            m = re.fullmatch(r"([a-z0-9][a-z0-9._-]*)", line)
-        elif re.fullmatch(r"--hash=sha256:[0-9a-f]{64}( \\)?", line):
-            continue
-        else:
-            m = re.fullmatch(r"([a-z0-9][a-z0-9._-]*)==[0-9A-Za-z.+!-]+ \\", line)
-        if not m:
-            return None
-        names.add(m.group(1))
-    return names
+def pin_shape(path, text):
+    """A pin file with each version and each package's hashes replaced by a NUL, None when it holds a character bash, pip
+    and Python may not read alike. The rest is compared as it stands, comments included, never interpreted: tools.env
+    is sourced by bash, and pip obeys a `coding` comment."""
+    if text is None or re.search(r"[^\n -~]", text):
+        return None
+    if path == "garde/tools.env":
+        return re.sub(r"(?m)^([A-Z][A-Za-z0-9_]*=)[0-9A-Za-z._-]+$", "\\1\0", text)
+    if path == "garde/requirements.txt":
+        text = re.sub(r"(?m)^([a-z0-9][a-z0-9._-]*==)[0-9A-Za-z.+!-]+(?=( ; [^\\\n]*)? \\$)", "\\1\0", text)
+        return re.sub(r"( \\\n    --hash=sha256:[0-9a-f]{64})+$", "\0", text, flags=re.M)
+    return text
+
+
+def pinned(path, text):
+    """The whole of a pin file, by pin: (version, every line of that pin). Lines outside any pin have no version."""
+    if path == "garde/tools.env":
+        out = {}
+        for line in text.splitlines():
+            m = re.match(r"([A-Z][A-Z0-9]*)_(VERSION=(.*)|SHA256)", line)
+            version, lines = out.get(m and m.group(1), ("", []))
+            out[m and m.group(1)] = ((m and m.group(3)) or version, lines + [line])
+        return list(out.values())
+    blocks = re.split(r"(?m)^(?=[a-z0-9])", text)
+    return [((re.match(r"[a-z0-9._-]+==([^ \n]+)", b) or [b, ""])[1], b) for b in blocks]
+
+
+def above(new, old):
+    """A version of numbers alone strictly above another one (1.10 above 1.9; 1.0 and 1.0.0 are the same)."""
+    if not all(re.fullmatch(r"[0-9]+(\.[0-9]+)*", v) for v in (new, old)):
+        return False
+    new, old = ([int(n) for n in v.split(".")] for v in (new, old))
+    size = max(len(new), len(old))
+    return new + [0] * (size - len(new)) > old + [0] * (size - len(old))
+
+
+def pin_bump(base, head, path):
+    """Whether the change of a pin file of the guard (GUARD_PINS) raises versions, with their hashes, and nothing else.
+    A version that goes down, or a hash that changes under the same version (an archive replaced upstream), is not a
+    bump: a judge cannot check a hash."""
+    if path not in GUARD_PINS or base.objects.get(path, "")[:7] != head.objects.get(path, "")[:7]:
+        return False
+    before, after = base.read(path), head.read(path)
+    shape = pin_shape(path, before)
+    if shape is None or shape != pin_shape(path, after):
+        return False
+    moved = [(b, h) for b, h in zip(pinned(path, before), pinned(path, after)) if b != h]
+    return bool(moved) and all(above(h[0], b[0]) for b, h in moved)
 
 
 def preset_relaxed(a, base, head):
@@ -1778,13 +2012,12 @@ def preset_relaxed(a, base, head):
 
 def own_repository(a, base, head, changed):
     """This repository: a change of the guard's files is its logic (sensitive), as is a change of the shared workflows
-    and the scripts they run (SHARED); a bump of its tool pins (same names, new versions and hashes) and of the pinned
+    and the scripts they run (SHARED); a bump of its tool pins (same names, higher versions and their hashes) and of the pinned
     actions of garde.yml is judged; the Renovate preset is held to its floor (preset_relaxed)."""
     preset_relaxed(a, base, head)
     for path in changed:
         if any(fnmatch.fnmatch(path, p) for p in GUARD_PINS):
-            bn, hn = pin_names(path, base.read(path)), pin_names(path, head.read(path))
-            if bn is not None and hn is not None and bn == hn:
+            if pin_bump(base, head, path):
                 a.raise_to("judged", "%s: tool pin of the guard" % path, path)
             else:
                 a.raise_to("sensitive", "%s: tool pin of the guard adds, removes or changes more than a pin" % path,
@@ -1891,6 +2124,14 @@ JOB_RUNS = {
              PY + "juge --target target --garde .garde"],
     "verrou": ['bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only',
                PY + "verrou --target target --garde .garde"]}
+# GH-92: the judge and the lock in one job, which computes the level itself (no third-party tool runs there, unlike in
+# garde): two jobs a head instead of three. Accepted beside the three-job form, exactly, so that garde.yml can move to it
+# in a pull request of its own, which brings the mode juge-verrou too: without it in the proposed script, G11
+# blocks. Its rights are the union of the two jobs' rights; neither form may mix with the other.
+JOB_PERMISSIONS_2 = {"garde": JOB_PERMISSIONS["garde"],
+                     "juge": {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write"}}
+JOB_RUNS_2 = {"garde": JOB_RUNS["garde"],
+              "juge": [JOB_RUNS["juge"][0], PY + "juge-verrou --target target --garde .garde"]}
 STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
@@ -1900,6 +2141,9 @@ STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}
 TARGET_CHECKOUT = {"path": "target", "fetch-depth": 0, "persist-credentials": False}
+# The guard's own files with their whole history (GH-32: a shared workflow pinned at a commit of main is read at that
+# commit); accepted beside the shallow form until garde.yml moves to it, a pull request of its own.
+OWN_CHECKOUT_FULL = dict(OWN_CHECKOUT, **{"fetch-depth": 0})
 FORBIDDEN_KEYS = {"if", "continue-on-error", "defaults", "shell", "working-directory", "container", "services",
                   "strategy"}
 SCRIPT_MARKERS = ["--no-ignores", "--ignore-gitleaks-allow", "-config-file", "--collect=all", "--strict-collection"]
@@ -1941,18 +2185,26 @@ def noyau(a, head):
         if k in FORBIDDEN_KEYS:
             bad("key %s not allowed in garde.yml (at jobs%s)" % (k, where))
     jobs = jobs_of(wf)
-    if set(jobs) != set(JOB_PERMISSIONS):
-        bad("jobs must be garde, juge and verrou, found %s" % sorted(jobs))
+    permissions, runs = JOB_PERMISSIONS, JOB_RUNS
+    if set(jobs) == set(JOB_PERMISSIONS_2):
+        permissions, runs = JOB_PERMISSIONS_2, JOB_RUNS_2
+    elif set(jobs) != set(JOB_PERMISSIONS):
+        bad("jobs must be garde, juge and verrou, or garde and juge (GH-92), found %s" % sorted(jobs))
     for name, job in jobs.items():
-        if not isinstance(job, dict) or name not in JOB_PERMISSIONS:
+        if not isinstance(job, dict):
+            bad("job %s: not a job" % name)
             continue
-        extra = set(job) - {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
+        if name not in permissions:
+            continue
+        # No job name: a job named as another would mislead the tools that read check runs by name.
+        extra = set(job) - {"runs-on", "timeout-minutes", "permissions", "steps"}
         if extra:
             bad("job %s: unexpected keys %s" % (name, sorted(extra)))
-        if not re.fullmatch(r"ubuntu-[\w.-]+", str(job.get("runs-on", ""))):
+        if not (isinstance(job.get("runs-on"), str) and job["runs-on"].startswith("ubuntu-") and
+                job["runs-on"] in HOSTED_LABELS):
             bad("job %s: runs-on must be a GitHub-hosted ubuntu label" % name)
-        if job.get("permissions") != JOB_PERMISSIONS[name]:
-            bad("job %s: permissions must be %s" % (name, JOB_PERMISSIONS[name]))
+        if job.get("permissions") != permissions[name]:
+            bad("job %s: permissions must be %s" % (name, permissions[name]))
         steps = [st if isinstance(st, dict) else {} for st in job.get("steps") or []]
         if len(steps) != 5:
             bad("job %s: must have exactly 5 steps" % name)
@@ -1960,11 +2212,13 @@ def noyau(a, head):
         src, own, tgt, rest = steps[0], steps[1], steps[2], steps[3:]
         if src.get("id") != "src" or src.get("run") != SRC_RUN or set(src) - {"name", "id", "run"}:
             bad("job %s: first step must be the source check, exactly" % name)
-        for st, want, what in ((own, OWN_CHECKOUT, "the guard's own files"), (tgt, TARGET_CHECKOUT, "the target")):
+        for st, wants, what in ((own, (OWN_CHECKOUT, OWN_CHECKOUT_FULL), "the guard's own files"),
+                                (tgt, (TARGET_CHECKOUT,), "the target")):
+            want = wants[-1]
             if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(st.get("uses", ""))) or \
-                    st.get("with") != want or set(st) - {"name", "uses", "with"}:
+                    st.get("with") not in wants or set(st) - {"name", "uses", "with"}:
                 bad("job %s: checkout of %s must be exactly %s, pinned by commit" % (name, what, want))
-        for st, cmd in zip(rest, JOB_RUNS[name], strict=True):
+        for st, cmd in zip(rest, runs[name], strict=True):
             if st.get("run") != cmd or set(st) - {"name", "run", "env"}:
                 bad("job %s: step must run exactly %s" % (name, cmd))
             env = st.get("env") or {}
@@ -1981,6 +2235,11 @@ def noyau(a, head):
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     consts = {c.value for c in ast.walk(funcs["run_tools"]) if isinstance(c, ast.Constant)} if "run_tools" in funcs \
         else set()
+    # The two-job form with a script that has no juge-verrou would fail on every later pull request, its repair included.
+    modes = {c.value for c in ast.walk(funcs["main_modes"]) if isinstance(c, ast.Constant)} if "main_modes" in funcs \
+        else set()
+    if permissions is JOB_PERMISSIONS_2 and "juge-verrou" not in modes:
+        bad("garde.yml runs juge-verrou, a mode the proposed garde.py does not have")
     for marker in SCRIPT_MARKERS:
         if marker not in consts:
             bad("garde.py lost %s in run_tools" % marker)
@@ -2279,9 +2538,14 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
     if secrets_only:
         return
     wfs = [os.path.join(target, p) for p in workflow_files(Tree(target, "HEAD"))]
-    if wfs:
-        r = subprocess.run([os.path.join(tools_dir, "actionlint"), "-no-color", "-config-file",
-                            os.path.join(cfg, "actionlint.yaml")] + wfs, capture_output=True, text=True, cwd=target)
+    # The pinned shellcheck, never the runner's: actionlint skips a missing one without a word, so its absence blocks.
+    # pyflakes off: pinned nowhere, it would run only on the runners that carry it (GH-18).
+    shellcheck = os.path.join(tools_dir, "shellcheck")
+    if wfs and not os.access(shellcheck, os.X_OK):
+        a.block("G2", "shellcheck missing from the guard's tools: run garde/install-tools.sh again")
+    elif wfs:
+        r = subprocess.run([os.path.join(tools_dir, "actionlint"), "-no-color", "-shellcheck", shellcheck,
+                            "-pyflakes=", "-config-file", os.path.join(cfg, "actionlint.yaml")] + wfs, capture_output=True, text=True, cwd=target)
         if r.returncode:
             for line in (r.stdout + r.stderr).strip().splitlines():
                 if re.match(r"^\S+:\d+:\d+: ", line):
@@ -2600,15 +2864,17 @@ def anthropic_token():
 JUDGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["verdict", "reasons"],
                 "properties": {"verdict": {"type": "string", "enum": ["PASS", "BLOCK"]},
                                "reasons": {"type": "array", "items": {"type": "string"}}}}
-# The judge's models think before they answer (adaptive thinking, always on for claude-opus-5-5) and that thinking
+# The judge's models think before they answer (adaptive thinking, always on for both) and that thinking
 # counts against max_tokens: 1024 left two answers of three without text on a 60 KB change. Room for the thinking, the
 # answer held to JUDGE_SCHEMA, its effort set, and the stop reason read before the answer. Not streamed: an answer
 # arrives whole, so a call may last minutes; one that runs out of time fails as a refusal does, never as an outage that
-# a judged change would let pass (the pull request's text could make the judge think until then). Two calls in a row
-# (the first, then two together), three minutes each, plus the reads before them (pull request, identity token, its
-# exchange: two minutes each at most), make twelve minutes, within the job's 15 (ubuntu-slim's own limit) with the
-# tools' install; a retry after an outage (GH-100) starts only when the first try ended within two minutes. A job
-# stopped at its limit turns red, without the annotation that asks for the owner: rerun it.
+# a judged change would let pass (the pull request's text could make the judge think until then). One call (two in a row
+# when JUDGE_BY_LEVEL asks for more than one answer: the first, then the others together), three minutes each, plus the
+# reads before them (pull request, identity token, its exchange: two minutes each at most), make twelve minutes at
+# most, within the job's 15
+# (ubuntu-slim's own limit) with the tools' install; a retry after an outage (GH-100) starts only when the first try
+# ended within two minutes. A job stopped at its limit turns red, without the annotation that asks for the owner: rerun
+# it.
 JUDGE_MAX_TOKENS = 32000
 JUDGE_EFFORT = "medium"
 JUDGE_TIMEOUT = 180
@@ -2618,11 +2884,13 @@ class JudgeTimeout(RuntimeError):
     pass
 
 
-def ask_judge(token, payload, model):
+def ask_judge(token, payload, model, cache=True):
+    text = {"type": "text", "text": payload}
+    if cache:   # a cache write costs more than the input it stores: only worth it when other answers read it
+        text["cache_control"] = {"type": "ephemeral"}
     body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": JUDGE_SYSTEM,
             "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": payload, "cache_control": {"type": "ephemeral"}}]}]}
+            "messages": [{"role": "user", "content": [text]}]}
     try:
         out = api("POST", "https://api.anthropic.com/v1/messages", token, body,
                   {"anthropic-version": "2026-10-21"}, JUDGE_TIMEOUT)[0]
@@ -2638,13 +2906,17 @@ def ask_judge(token, payload, model):
         if isinstance(e.reason, (TimeoutError, socket.timeout)):
             raise JudgeTimeout("no answer within %d s" % JUDGE_TIMEOUT) from e
         raise
+    # The answer is read only at end_turn, from its last text block (an earlier one may hold unfinished JSON): any
+    # other stop (cut, refused, off its schema, the context window, one the API adds later) is no verdict.
     stop = out.get("stop_reason")
-    if stop in ("max_tokens", "refusal"):
+    if stop != "end_turn":
         detail = out.get("stop_details") or {}
-        why = "answer cut at max_tokens" if stop == "max_tokens" else "refused (%s)" % (
-            detail.get("category") or "no category")
+        why = {"max_tokens": "answer cut at max_tokens", "schema_enforcement_failed": "answer off its schema",
+               "refusal": "refused (%s)" % (detail.get("category") or "no category")}.get(stop) or \
+            "stopped (%s)" % (stop or "no stop reason")
         return {"verdict": "BLOCK", "reasons": ["no verdict: %s" % why], "usage": out.get("usage") or {}}
-    text = "".join(c.get("text", "") for c in out.get("content", []) if c.get("type") == "text")
+    texts = [c.get("text", "") for c in out.get("content", []) if c.get("type") == "text"]
+    text = texts[-1] if texts else ""
     m = re.search(r"\{.*\}", text, re.S)
     try:
         verdict = json.loads(m.group(0)) if m else {}
@@ -2653,7 +2925,7 @@ def ask_judge(token, payload, model):
     if isinstance(verdict, dict) and isinstance(verdict.get("verdict"), str):
         verdict["verdict"] = verdict["verdict"].upper()   # structured outputs do not hold an enum's case
     if not isinstance(verdict, dict) or verdict.get("verdict") not in ("PASS", "BLOCK"):
-        return {"verdict": "BLOCK", "reasons": ["unreadable answer (stop: %s): %s" % (stop, text[:200])],
+        return {"verdict": "BLOCK", "reasons": ["unreadable answer: %s" % text[:200]],
                 "usage": out.get("usage") or {}}
     verdict["usage"] = out.get("usage") or {}
     return verdict
@@ -2712,10 +2984,25 @@ def retry_wait(e):
     return min(max(JUDGE_RETRY_WAIT, after), JUDGE_RETRY_MAX)
 
 
-def ask_three(payload, model, clock=None, sleep=None):
-    """The answers, up to three, every one received kept across a retry: a BLOCK received stands whatever fails after
-    it, and three PASS are needed to pass. NoOpinion when no BLOCK came and an outage outlasted one retry, or the
-    credit is spent. A timeout, a refused request or any other failure is raised as it is (an objection)."""
+# The judge's model and number of answers by level (GH-97): its credit is 30 $ a month for every repository of the
+# organization. One answer each: the strongest model on a sensitive change, an opinion for the owner who signs it
+# anyway (GARDE_JUDGE_MODEL replaces it there), a cheaper one on a judged change, whose PASS lets it through. Three
+# answers caught none of twelve faults planted among real pull requests that one missed, either model (GH-97); a
+# number above one is still served (the first answer, then the others together, with a shared prompt cache). Estimated
+# from 15 days of the organization's pull requests, projected to about 20 repositories (about 220 judged and 30
+# sensitive runs a month, 13,000 tokens each, at the prices of December 2026: 4 and 20 $ per million tokens in and out
+# for claude-opus-5-6, 2 and 10 $ for claude-sonnet-5-6): 9 to 17 $ a month, against 48 to 92 $ for three answers of
+# claude-opus-5-6 on every run; sensitive changes include the largest ones (over JUDGE_LIMIT), so the upper end is
+# likelier. The "cost:" line of each run tells whether it holds; once the credit is spent, judged changes pass on a
+# warning (credit_spent).
+JUDGE_BY_LEVEL = {"sensitive": ("claude-opus-5-6", 1), "judged": ("claude-sonnet-5-6", 1)}
+
+
+def ask_answers(payload, model, clock=None, sleep=None, answers=1):
+    """The answers, up to `answers` (JUDGE_BY_LEVEL: one on every level), every one received kept across a
+    retry: a BLOCK received stands whatever fails after it, and as many PASS as answers are needed to pass. NoOpinion
+    when no BLOCK came and an outage outlasted one retry, or the credit is spent. A timeout, a refused request or any
+    other failure is raised as it is (an objection)."""
     clock, sleep = clock or __import__("time").monotonic, sleep or __import__("time").sleep
     began, got = clock(), []
     for attempt in (1, 2):
@@ -2723,10 +3010,10 @@ def ask_three(payload, model, clock=None, sleep=None):
         try:
             token = anthropic_token()
             if not got:
-                got.append(ask_judge(token, payload, model))
-            if got[0]["verdict"] != "BLOCK":
-                with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(3 - len(got))]
+                got.append(ask_judge(token, payload, model, cache=answers > 1))
+            if got[0]["verdict"] != "BLOCK" and len(got) < answers:
+                with concurrent.futures.ThreadPoolExecutor(answers - len(got)) as pool:
+                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(answers - len(got))]
                 for f in futures:
                     try:
                         got.append(f.result())
@@ -2748,7 +3035,8 @@ def ask_three(payload, model, clock=None, sleep=None):
             raise error
         wait = retry_wait(error)
         if attempt == 2 or wait is None or clock() - began > JUDGE_RETRY_WITHIN:
-            raise NoOpinion("outage (%s), %d answer(s) of 3, none a BLOCK" % (str(error)[:200], len(got))) from error
+            raise NoOpinion("outage (%s), %d answer(s) of %d, none a BLOCK" % (str(error)[:200], len(got), answers)) \
+                from error
         summary("juge: outage (%s), asked again in %d s" % (str(error)[:200], wait))
         sleep(wait)
     raise AssertionError("unreachable")
@@ -2806,18 +3094,33 @@ def asked_before(ev):
     return None
 
 
+def one_line(text, limit=1500):
+    """A model's words as the message of a workflow command: one line of printable characters, so that they cannot start
+    another command."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return (text if len(text) <= limit else text[:limit] + " [cut]").replace("%", "%25")
+
+
 def judge(a, ev, target, garde_dir=None):
-    """The judge (ORG-6.8, GH-100). On a sensitive pull request, an opinion only: the owner signs it anyway (verrou).
-    On a judged one, three answers of the model: all PASS and the job passes; a BLOCK, an answer cut, refused or
-    unreadable, a timeout or a refused request turns it red until the owner signs its head, as for a sensitive one
-    (the signature, once found, is read before the model is asked again). An outage that outlasts one retry, or a
-    spent credit, gives no opinion: the job passes with a warning, said in the summary. A judged draft is not asked
-    and is red: a green from before the pull request was ready must not stand once it is."""
+    """The judge (ORG-6.8, GH-100), one answer (JUDGE_BY_LEVEL, GH-97). On a sensitive pull request, an opinion of the
+    strongest model only: the owner signs it anyway (verrou). On a judged one, an answer of a cheaper model: a PASS and
+    the job passes; a BLOCK, an answer cut, refused or unreadable, a timeout or a refused request turns it red until the
+    owner signs its head, as for a sensitive one (the signature, once found, is read before the model is asked again).
+    An outage that outlasts one retry, or a spent credit, gives no opinion: the job passes with a warning, said in the
+    summary. A judged draft is not asked and is red: a green from before the pull request was ready must not stand once
+    it is."""
     gh = os.environ.get("GH_TOKEN", "")
     garde_dir = garde_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if a.level == "ordinary":
         summary("juge: ordinary pull request, nothing to judge")
         return 0
+    if a.unread:
+        # verrou computes the level by itself: were it judged there and sensitive here for want of an answer, the judge
+        # would only give an opinion and verrou would ask nothing.
+        summary("juge: GitHub did not answer about %s, so the level is not certain; rerun this job" % ", ".join(
+            sorted(set(a.unread))))
+        print("::error title=garde juge::GitHub did not answer: the level is not certain; rerun this job")
+        return 1
     judged = a.level == "judged"
     if judged:
         if ev["number"] is None:
@@ -2835,8 +3138,9 @@ def judge(a, ev, target, garde_dir=None):
         if pr.get("draft") or (judged and ev.get("draft") and run_attempt() == 1):
             summary("juge: not asked, the pull request is a draft (%s); rerun this job once it is ready%s" % (
                 a.level, ": a judged draft stays red until then" if judged else " for its opinion"))
-            if judged:
-                print("::error title=garde juge::judged draft: not asked yet; rerun this job once it is ready")
+            # tools/pret.sh reads this annotation: it reruns the judge that says so, and no other.
+            print("::%s title=garde juge::%s draft: not asked yet; rerun this job once it is ready" % (
+                "error" if judged else "notice", a.level))
             return 1 if judged else 0
     if judged:
         why = asked_before(ev)
@@ -2844,9 +3148,11 @@ def judge(a, ev, target, garde_dir=None):
             summary("juge: not asked again (%s)" % why)
             return needs_signature(a, garde_dir, ev, "the judge is asked once per head (%s)" % why)
     payload = judge_payload(a, target, ev["base"], ev["head"])
-    model = os.environ.get("GARDE_JUDGE_MODEL") or "claude-opus-5-5"
+    model, answers = JUDGE_BY_LEVEL[a.level]
+    if not judged:
+        model = os.environ.get("GARDE_JUDGE_MODEL") or model
     try:
-        verdicts = ask_three(payload, model)
+        verdicts = ask_answers(payload, model, answers=answers)
     except NoOpinion as e:
         summary("juge: no opinion, %s" % e)
         print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
@@ -2857,13 +3163,14 @@ def judge(a, ev, target, garde_dir=None):
             return needs_signature(a, garde_dir, ev, "the judge gave no verdict (%s)" % type(e).__name__)
         print("::warning title=garde juge::no opinion on this %s change" % a.level)
         return 0
-    lines = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
-             usage_line(verdicts)]
+    lines, said = ["## juge (%s, %s): %s" % (a.level, model, " / ".join(v["verdict"] for v in verdicts)),
+                   usage_line(verdicts)], []
     for v in verdicts:
         reasons = v.get("reasons")
         reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
-        lines += ["- %s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
-    summary("\n".join(lines))
+        said += ["%s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
+    summary("\n".join(lines + ["- " + s for s in said]))
+    print("::notice title=garde juge opinion::" + one_line(" / ".join(said)))   # tools/pret.sh hands it to the owner
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")

@@ -1,0 +1,15 @@
+why: 'GH-32. A shared workflow pinned at a commit the guard''s objects do not hold is read from its own copy, which may differ (a fork''s commit resolves in the parent): the call counts as computed.'
+base:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n   \
+    \   - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: bowler-hats/.github/.github/workflows/version-check.yml@0123456789abcdef0123456789abcdef01234567\n\
+    \    permissions:\n      contents: read\n    with:\n      version: '[\"self-hosted\"]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n\
+    \      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []
+shared:
+  .github/workflows/version-check.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\n      version:\n        type: string\n\
+    \        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n    \
+    \  - run: echo work\n"

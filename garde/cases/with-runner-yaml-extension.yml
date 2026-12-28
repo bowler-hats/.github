@@ -1,0 +1,12 @@
+why: GH-32. A called file named .yaml is read like a .yml one.
+base:
+  .github/workflows/r2.yaml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ inputs.runner\
+    \ }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo work\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/r2.yaml\n    permissions:\n      contents: read\n    with:\n      runner: ubuntu-24.04\n\
+    \  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/r2.yaml\n    permissions:\n      contents: read\n    with:\n      runner: docker\n\
+    \  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

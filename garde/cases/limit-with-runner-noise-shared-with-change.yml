@@ -1,0 +1,16 @@
+why: 'GH-32, a limit while the guard''s checkout holds only its own commit: a change of a harmless input of a shared workflow call is read as a new computed runner in a public repository.'
+base:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@1111111111111111111111111111111111111111\n\
+    \    permissions:\n      contents: read\n    with:\n      python-version: '3.13'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n  \
+    \    - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@1111111111111111111111111111111111111111\n\
+    \    permissions:\n      contents: read\n    with:\n      python-version: '3.14'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n  \
+    \    - run: echo check\n"
+expect:
+  level: sensitive
+  blocks:
+  - G12
+shared:
+  .github/workflows/common-check.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  check:\n  \
+    \  runs-on: ${{ fromJSON(inputs.runner) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"

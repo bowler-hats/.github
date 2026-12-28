@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 import yaml
@@ -199,6 +200,74 @@ class AttackCases(unittest.TestCase):
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
 
 
+class SharedPins(unittest.TestCase):
+    """GH-32: with the guard's whole history, a shared workflow is read at the commit it is pinned to (git objects,
+    checked by their hash): a bump on main stays ordinary, and a commit whose file routes another input is read as it
+    is. A pin the guard's objects do not hold (a fork's commit) is never read from its copy: the call is opaque."""
+
+    WF = ("on:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\n"
+          "      where:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  work:\n"
+          "    runs-on: ${{ fromJSON(inputs.%s) }}\n    timeout-minutes: 5\n    permissions: {}\n    steps:\n"
+          "      - run: echo\n")
+    CI = ("name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n"
+          "    uses: bowler-hats/.github/.github/workflows/version.yml@%s\n    permissions:\n      contents: read\n"
+          "    with:\n      runner: '\"ubuntu-24.04\"'\n      where: docker\n  check:\n    runs-on: ubuntu-24.04\n"
+          "    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n")
+
+    def level(self, tmp, base_pin, head_pin, gd):
+        repo = new_repo(tmp)
+        write_tree(repo, {".github/workflows/ci.yml": self.CI % base_pin})
+        base = commit(repo, "base")
+        write_tree(repo, {".github/workflows/ci.yml": self.CI % head_pin})
+        head = commit(repo, "head")
+        return garde.analyse(repo, base, head, "example/example", REPO_ID, gd, TODAY, None).level
+
+    def test_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            run(gd, "git", "init", "-q", "-b", "main")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner"})
+            one = commit(gd, "one")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner" + "# two\n"})
+            two = commit(gd, "two")
+            run(gd, "git", "checkout", "-q", "-b", "fork", one)
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "where"})   # routes the input given as docker
+            fork = commit(gd, "fork")
+            run(gd, "git", "checkout", "-q", "main")
+            write_tree(gd, {".github/workflows/version.yml": self.WF % "runner"})
+            unknown = "0123456789abcdef0123456789abcdef01234567"   # not in the guard's objects: read from its copy
+            for name, head_pin, want in (("bump on main", two, "ordinary"), ("fork commit", fork, "sensitive"),
+                                         ("pin not held", unknown, "sensitive")):
+                with self.subTest(name), tempfile.TemporaryDirectory() as t2:
+                    self.assertEqual(self.level(t2, one, head_pin, gd), want)
+
+    def test_full_checkout_accepted(self):
+        """garde.yml may check the guard out with its whole history (fetch-depth: 0), the shallow form still passes."""
+        with open(os.path.join(ROOT, ".github", "workflows", "garde.yml"), encoding="utf-8") as f:
+            text = f.read()
+        full = text.replace("          path: .garde\n", "          path: .garde\n          fetch-depth: 0\n")
+        self.assertEqual(full.count("path: .garde\n          fetch-depth: 0\n"), 3)
+        with open(os.path.join(ROOT, "garde", "garde.py"), encoding="utf-8") as f:
+            script = f.read()
+
+        class Head:
+            def __init__(self, wf):
+                self.files = {".github/workflows/garde.yml": wf, "garde/garde.py": script}
+
+            def read(self, path):
+                return self.files.get(path)
+        for t in (text, full, full.replace("fetch-depth: 0", "fetch-depth: 2", 1)):
+            a = garde.Analysis()
+            garde.noyau(a, Head(t))
+            self.assertEqual([b for b in a.blocks if "checkout" in b[1]] == [], "fetch-depth: 2" not in t, a.blocks)
+        # GH-83: the guard's own jobs run on a listed GitHub-hosted ubuntu label, not a look-alike
+        label = re.search(r"runs-on: (\S+)", text).group(1)
+        for other, ok in (("ubuntu-custom", False), ("ubuntu-slim", True), ("ubuntu-24.04", True)):
+            a = garde.Analysis()
+            garde.noyau(a, Head(text.replace("runs-on: " + label, "runs-on: " + other, 1)))
+            self.assertEqual([b for b in a.blocks if "runs-on" in b[1]] == [], ok, (other, a.blocks))
+
+
 class Timeouts(unittest.TestCase):
     """G13 is called by main, apart from analyse(): the command the plugin's hook runs before a push must block too."""
 
@@ -234,6 +303,93 @@ class RunnerChoice(unittest.TestCase):
                 self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
                 if job == "release":
                     self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
+
+
+KIT_PIN = "0e1fa83b0209ac5e2df3cbad84b591b9ef946e0b"
+KIT_RELEASE = """name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  version:
+    uses: bowler-hats/.github/.github/workflows/version.yml@%s # v1.4.0
+    permissions:
+      contents: write # tag and GitHub release
+""" % KIT_PIN
+
+
+class KitVersionCall(unittest.TestCase):
+    """GH-98: the starter kit's call of the shared version workflow, pinned on main, is judged, not sensitive; any
+    other form, a commit main does not contain or a failure to read it stays sensitive."""
+
+    def level(self, text, compare=None, error=None):
+        def fake(path, token):
+            if error:
+                raise error
+            self.assertEqual(path, "/repos/bowler-hats/.github/compare/%s...main" % KIT_PIN)
+            return compare, {}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(garde, "github", fake):
+            case = {"head": {".github/workflows/release.yml": text}}
+            repo, base, head, name = build(tmp, case, "kit")
+            gd = garde_dir(tmp)
+            with open(os.path.join(ROOT, ".github", "workflows", "version.yml"), encoding="utf-8") as f:
+                write_tree(gd, {".github/workflows/version.yml": f.read()})   # the guard's copy (G12, GH-32)
+            a = garde.analyse(repo, base, head, name, REPO_ID, gd, TODAY)
+            self.unread = a.unread
+            return a.level, a.reasons
+
+    def on_main(self, status="ahead"):
+        return {"status": status, "base_commit": {"sha": KIT_PIN}, "merge_base_commit": {"sha": KIT_PIN}}
+
+    def test_the_kit_form_on_main_is_judged(self):
+        for status in ("ahead", "identical"):
+            level, reasons = self.level(KIT_RELEASE, self.on_main(status))
+            self.assertEqual(level, "judged", reasons)
+            self.assertTrue(any("GH-98" in r for r in reasons), reasons)
+
+    def test_a_commit_main_does_not_hold_stays_sensitive(self):
+        for compare in (self.on_main("diverged"), self.on_main("behind"),
+                        {"status": "ahead", "base_commit": {"sha": KIT_PIN}, "merge_base_commit": {"sha": "f" * 40}},
+                        None):
+            self.assertEqual(self.level(KIT_RELEASE, compare)[0], "sensitive", compare)
+
+    def test_no_answer_stays_sensitive(self):
+        self.assertEqual(self.level(KIT_RELEASE, error=OSError("offline"))[0], "sensitive")
+        self.assertTrue(self.unread)
+        unknown = urllib.error.HTTPError("x", 404, "Not Found", {}, None)
+        self.assertEqual(self.level(KIT_RELEASE, error=unknown)[0], "sensitive")
+        self.assertEqual(self.unread, [])
+
+    def test_no_answer_fails_the_judge(self):
+        """The lock may get the answer the judge did not: judged there, sensitive here, neither would stop the change."""
+        a = garde.Analysis()
+        a.raise_to("sensitive", "x")
+        a.unread.append("commit x")
+        out = io.StringIO()
+        with mock.patch.object(garde, "github", side_effect=AssertionError("nothing more is asked")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(garde.judge(a, EV, "."), 1)
+        self.assertIn("rerun this job", out.getvalue())
+
+    def test_any_other_form_stays_sensitive(self):
+        variants = [
+            KIT_RELEASE.replace("contents: write # tag", "contents: write\n      packages: write # tag"),
+            KIT_RELEASE.replace("    permissions:\n      contents", "    with:\n      x: y\n    permissions:\n      contents"),
+            KIT_RELEASE.replace("    permissions:\n      contents", "    secrets: inherit\n    permissions:\n      contents"),
+            KIT_RELEASE.replace("branches: [main]", "branches: [main, dev]"),
+            KIT_RELEASE.replace("  push:\n    branches: [main]", "  pull_request_target:"),
+            KIT_RELEASE.replace("permissions: {}\njobs", "jobs"),
+            KIT_RELEASE.replace("version.yml@%s" % KIT_PIN, "version.yml@main"),
+            KIT_RELEASE.replace("version.yml@", "image.yml@"),
+            KIT_RELEASE.replace("bowler-hats/.github/", "someone/.github/"),
+            KIT_RELEASE.replace("version.yml@%s # v1.4.0" % KIT_PIN, '"version.yml@%s\\n"' % KIT_PIN).replace(
+                "uses: bowler-hats", "uses: bowler-hats"),
+            KIT_RELEASE.replace("permissions: {}\njobs", "permissions: {}\nenv:\n  BASH_ENV: x\njobs"),
+        ]
+        for text in variants:
+            with self.subTest(text=text):
+                self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
 
 
 class ReusableCalls(unittest.TestCase):
@@ -518,6 +674,68 @@ def fake_token():
     """A GitHub token generated at run time: never stored in this repository."""
     rnd = random.SystemRandom()
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
+
+
+def two_jobs(yml):
+    """garde.yml in the two-job form of GH-92: verrou removed, juge running juge-verrou with the union of rights."""
+    out = yml[:yml.index("  verrou:")]
+    out = out.replace("      pull-requests: read\n      id-token: write\n",
+                      "      pull-requests: read\n      issues: read\n      id-token: write\n", 1)
+    assert out.count("garde.py juge --target") == 1
+    return out.replace("garde.py juge --target", "garde.py juge-verrou --target")
+
+
+class OneJobJudgeAndLock(unittest.TestCase):
+    """GH-92: G11 accepts garde.yml with the judge and the lock in one job, exactly, beside the three-job form."""
+
+    MODES = 'choices=["garde", "juge", "verrou", "analyse"]'
+
+    def core(self, yml, mode=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            files = own_files()
+            write_tree(repo, files)
+            base = commit(repo, "base")
+            write_tree(repo, {".github/workflows/garde.yml": yml(files[".github/workflows/garde.yml"])})
+            if mode:                         # the pull request that moves garde.yml brings the mode
+                script = files["garde/garde.py"]
+                self.assertEqual(script.count(self.MODES), 1)
+                write_tree(repo, {"garde/garde.py": script.replace(self.MODES, self.MODES[:-1] + ', "juge-verrou"]')})
+            head = commit(repo, "head")
+            a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
+            return [b for b in a.blocks if b[0] == "G11"]
+
+    def test_without_the_mode_the_two_job_form_blocks(self):
+        self.assertEqual(len(self.core(two_jobs, mode=False)), 1)
+
+    def test_the_two_job_form_passes(self):
+        self.assertEqual(self.core(two_jobs), [])
+
+    def test_departures_block(self):
+        cases = {
+            "the judge alone, no lock": lambda y: two_jobs(y).replace("juge-verrou --target", "juge --target"),
+            "the lock alone, no judge": lambda y: two_jobs(y).replace("juge-verrou --target", "verrou --target"),
+            "without issues: read": lambda y: two_jobs(y).replace("      issues: read\n", "", 1),
+            "without id-token": lambda y: two_jobs(y).replace("      id-token: write\n", "", 1),
+            "a right more": lambda y: two_jobs(y).replace("      issues: read\n", "      issues: write\n", 1),
+            "juge-verrou in the three-job form": lambda y: y.replace("garde.py juge --target",
+                                                                     "garde.py juge-verrou --target"),
+            "three-job form with the union of rights": lambda y: y.replace(
+                "      pull-requests: read\n      id-token: write\n",
+                "      pull-requests: read\n      issues: read\n      id-token: write\n", 1),
+            "garde and verrou only": lambda y: y[:y.index("  juge:")] + y[y.index("  verrou:"):],
+            "two jobs and one more": lambda y: two_jobs(y) + (
+                "  other:\n    runs-on: ubuntu-slim\n    permissions: {}\n    steps:\n      - run: echo\n"),
+            "two jobs and an empty one": lambda y: two_jobs(y) + "  verrou:\n",
+            "an empty judge": lambda y: y[:y.index("  juge:")] + "  juge:\n",
+            "a condition on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    if: false\n", 1),
+            "needs on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    needs: garde\n", 1),
+            "a job named as another": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    name: verrou\n", 1),
+            "a job name in the three-job form": lambda y: y.replace("  garde:\n", "  garde:\n    name: garde\n", 1),
+        }
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(self.core(change), name)
 
 
 class TreePrefetch(unittest.TestCase):
@@ -871,18 +1089,18 @@ class Tools(unittest.TestCase):
     def test_what_follows_a_public_id_is_read_too(self):
         """GH-107: a public id passes only when nothing that could be a value follows it within reach; otherwise the
         finding stands, as before the rule."""
-        secret, other = self.secret56(), self.strkey(48, bytes(range(1, 33)))
+        value, other = self.generic56(), self.strkey(48, bytes(range(1, 33)))
         word = self.strkey_with("KEY")
         cases = {
-            "word inside": '{"key":"%s","%s"}\n' % (word, secret),
-            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, secret),
-            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, secret),
-            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, secret),
-            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, secret),
-            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, secret * 10),
-            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in secret)),
-            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, secret),
-            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, secret[:9], other, secret[9:18]),
+            "word inside": '{"key":"%s","%s"}\n' % (word, value),
+            "same keyword": 'key = "%s" "%s"\n' % (self.CONTRACT, value),
+            "same keyword, EVM": 'key = "%s" "%s"\n' % (self.EIP55, value),
+            "next line": 'key = "%s"\n "%s"\n' % (self.CONTRACT, value),
+            "folded letter": 'key = "%s"\u212a "%s"\n' % (word, value),
+            "long run": 'key = "%s" "%s%s"\n' % (self.CONTRACT, "a" * 240, value * 10),
+            "percent": 'key = "%s" "%s"\n' % (word, "".join("%%%02X" % ord(c) for c in value)),
+            "escape": 'key = "%s"%s"%s"\n' % (word, "\\u0020" * 15, value),
+            "pieces": 'key = "%s" "%s%s%s"\n' % (self.CONTRACT, value[:9], other, value[9:18]),
         }
         for name, text in cases.items():
             with self.subTest(case=name):
@@ -917,7 +1135,7 @@ class Tools(unittest.TestCase):
                                later={"data.json": '{"api_key":"%s"}\n' % self.CONTRACT})
         self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
 
-    def secret56(self):
+    def generic56(self):
         # A value gitleaks reads as a generic secret, 56 characters long like a strkey, built at run time.
         rnd = random.Random(7)
         while True:
@@ -928,8 +1146,8 @@ class Tools(unittest.TestCase):
     def test_multibyte_characters_cannot_shift_the_read_onto_a_decoy(self):
         # gitleaks counts bytes: a read in characters would land n characters to the right, on a public id that
         # gitleaks itself skips (public_key is in its allowlist), and clear the real secret (adversarial review).
-        secret = self.secret56()
-        real = 'key="%s"' % secret
+        value = self.generic56()
+        real = 'key="%s"' % value
         for ch, first in (("é", False), ("é", True), ("😀", False)):
             with self.subTest(ch=ch, first_line=first):
                 per = len(ch.encode()) - 1
@@ -958,7 +1176,7 @@ class Tools(unittest.TestCase):
         write_tree(repo, {"a.txt": "l1\nM\nl3\n", "b/a.txt": '\n\n\npublic_key="%s"\n' % self.CONTRACT})
         commit(repo, "main")
         run("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side")
-        write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.secret56()})
+        write_tree(repo, {"a.txt": 'l1\nx\ny\n       key="%s"\nl3\n' % self.generic56()})
         run("add", "-A")
         run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit", "-m", "merge")
         self.assertEqual(len(run("rev-list", "--parents", "-n", "1", "HEAD").stdout.split()), 3, "a merge commit")
@@ -981,7 +1199,7 @@ class Tools(unittest.TestCase):
         # The value is read back in the analysis's own bare repository, as gitleaks read it: a replacement object or a
         # graft written in the target's .git (a session controls its clone before a push) is never followed
         # (adversarial review).
-        secret = self.secret56()
+        value = self.generic56()
         for how in ("replace",):
             with self.subTest(how=how):
                 tmp = tempfile.mkdtemp()
@@ -989,9 +1207,9 @@ class Tools(unittest.TestCase):
                 repo = new_repo(tmp)
                 g = lambda *args: subprocess.run(["git", "-C", repo] + list(args), capture_output=True,  # noqa: E731
                                                  text=True, check=True).stdout.strip()
-                write_tree(repo, {"cfg.txt": 'key="%s"\n' % secret, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
+                write_tree(repo, {"cfg.txt": 'key="%s"\n' % value, "b/cfg.txt": 'key="%s"\n' % self.CONTRACT})
                 root = commit(repo, "one")
-                write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % secret})
+                write_tree(repo, {"cfg.txt": "x\n" + 'key="%s"\n' % value})
                 head = commit(repo, "two")
                 if how == "replace":
                     decoy = subprocess.run(
@@ -1179,6 +1397,81 @@ class Tools(unittest.TestCase):
         wf = "on: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ${{ matrix.nothing }}\n"
         a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
+
+    def test_shellcheck_is_the_pinned_one(self):
+        """A shell fault is reported by the guard's own shellcheck when the runner has none; without it, G2 blocks
+        rather than letting actionlint skip the shell steps in silence (GH-18)."""
+        wf = ("name: x\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"
+              "    steps:\n      - run: rm -rf $DIR/*\n")
+        # The commands of the runner but its shellcheck, which can sit in the same folder as git.
+        with tempfile.TemporaryDirectory() as commands:
+            for d in os.environ["PATH"].split(os.pathsep):
+                for name in os.listdir(d) if os.path.isdir(d) else ():
+                    if name != "shellcheck" and not os.path.lexists(os.path.join(commands, name)):
+                        os.symlink(os.path.join(os.path.abspath(d), name), os.path.join(commands, name))
+            with mock.patch.dict(os.environ, {"PATH": commands}):
+                a = self.analyse_tools({".github/workflows/x.yml": wf})
+        self.assertTrue([b for b in a.blocks if b[0] == "G2" and "SC2115" in b[1]], a.blocks)
+        with tempfile.TemporaryDirectory() as tools:
+            for name in os.listdir(TOOLS):
+                if name != "shellcheck":
+                    os.symlink(os.path.join(os.path.abspath(TOOLS), name), os.path.join(tools, name))
+            with mock.patch.dict(globals(), {"TOOLS": tools}):
+                a = self.analyse_tools({".github/workflows/x.yml": wf.replace("rm -rf $DIR/*", "echo a")})
+        self.assertEqual([b[1][:19] for b in a.blocks if b[0] == "G2"], ["shellcheck missing "], a.blocks)
+
+    def test_a_bump_of_the_real_pins_is_judged_and_nothing_more(self):
+        """On this repository's own files, plugin included: higher versions and their hashes are judged (Renovate, no
+        signature); a lower version, a hash alone, a new name, a changed marker or anything else in a pin file stays sensitive (GH-15)."""
+        paths = ["garde/tools.env", "garde/requirements.in", "garde/requirements.txt", "garde/hooks/hooks.json",
+                 "garde/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "garde/garde.py"]
+        files = {}
+        for p in paths:
+            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+                files[p] = f.read()
+        env, req = files["garde/tools.env"], files["garde/requirements.txt"]
+        for path, new, level in (
+                ("garde/tools.env", re.sub(r"(GITLEAKS_VERSION=)\S+", r"\g<1>9.0.0", env), "judged"),
+                ("garde/requirements.txt", re.sub(r"(?m)^(zizmor==)\S+", r"\g<1>99.0.0", req), "judged"),
+                ("garde/tools.env", env + "PATH=x\n", "sensitive"),
+                ("garde/tools.env", env + "GITLEAKS_SHA256=$(id)\n", "sensitive"),
+                ("garde/tools.env", env + "\f# || id\n", "sensitive"),          # a comment for Python, not for bash
+                ("garde/tools.env", env + "\u2028# || id\n", "sensitive"),
+                ("garde/tools.env", env + "GITLEAKS_VERSION=1.0\n", "sensitive"),   # the last one wins
+                ("garde/tools.env", env.replace("# renovate: git", "# renovate: evil/git"), "sensitive"),
+                ("garde/requirements.txt", "# coding: utf-7\n# +AAo-evil+AD0APQ-1.0\n" + req, "sensitive"),
+                ("garde/requirements.txt", re.sub(r" \\\n    --hash=\S+", "", req), "sensitive"),
+                ("garde/requirements.txt", re.sub(r"(    --hash=sha256:)\w{64}", r"\g<1>" + "a" * 64, req), "sensitive"),
+                ("garde/tools.env", re.sub(r"(?m)^(GITLEAKS_SHA256=)\w+", r"\g<1>" + "a" * 64, env), "sensitive"),
+                ("garde/tools.env", re.sub(r"(GITLEAKS_VERSION=)\S+", r"\g<1>8.0.0", env), "sensitive"),
+                ("garde/requirements.txt", re.sub(r"(?m)^(zizmor==)\S+", r"\g<1>0.1.0", req), "sensitive"),
+                # One tool raised, another one's hash changed: the second is no bump.
+                ("garde/tools.env", re.sub(r"(?m)^(ACTIONLINT_SHA256=)\w+", r"\g<1>" + "a" * 64, re.sub(
+                    r"(GITLEAKS_VERSION=)\S+", r"\g<1>9.0.0", env)), "sensitive"),
+                ("garde/tools.env", re.sub(r"(?m)^(GITLEAKS_SHA256\w*=)\w+", r"\g<1>" + "a" * 64, re.sub(
+                    r"(GITLEAKS_VERSION=)\S+", r"\g<1>8.100.0", env)), "judged"),
+                ("garde/requirements.txt", req.replace(" ; platform_python", " ; os_name == 'x' or platform_python", 1),
+                 "sensitive"),
+                ("garde/garde.py", files["garde/garde.py"] + "\n", "sensitive")):
+            with self.subTest(path=path, level=level), tempfile.TemporaryDirectory() as tmp:
+                self.assertNotEqual(new, files[path])
+                repo = new_repo(tmp)
+                write_tree(repo, files)
+                base = commit(repo, "base")
+                write_tree(repo, {path: new})
+                a = garde.analyse(repo, base, commit(repo, "head"), garde.GARDE_REPO, OWN_ID, ROOT, TODAY, None)
+                self.assertEqual(a.level, level, a.reasons)
+
+    def test_renovate_follows_every_binary_tool(self):
+        """Each binary of tools.env has its `# renovate:` line, read by the pattern of renovate.json (GH-15)."""
+        with open(os.path.join(ROOT, "garde", "tools.env"), encoding="utf-8") as f:
+            env = f.read()
+        with open(os.path.join(ROOT, "renovate.json"), encoding="utf-8") as f:
+            manager, = json.load(f)["customManagers"]
+        pattern, = manager["matchStrings"]
+        found = re.findall(pattern.replace("(?<", "(?P<"), env)
+        self.assertEqual([v for _, v in found], re.findall(r"(?m)^[A-Z]+_VERSION=(\S+)$", env))
+        self.assertEqual([n for n, _ in found], ["gitleaks/gitleaks", "rhysd/actionlint", "koalaman/shellcheck"])
 
     def test_self_repository_syntax(self):
         """`uses: $/path` (GitHub's self-repository syntax) passes actionlint and zizmor; a remote reusable workflow
@@ -1488,6 +1781,12 @@ class SerialPool:
         return f
 
 
+def three_on(level="judged"):
+    """The answering mechanics (a BLOCK among answers, a retry of the missing ones), still served for a number above
+    one: three on a level (a judged pull request reaches the owner when red)."""
+    return mock.patch.dict(garde.JUDGE_BY_LEVEL, {level: ("claude-opus-5-6", 3)})
+
+
 class Judge(unittest.TestCase):
     """ORG-6.8 and GH-100: on a sensitive pull request the judge gives an opinion and passes; on a judged one, an
     objection or no verdict fails it until the owner signs the head, an outage (after one retry) or a spent credit
@@ -1529,16 +1828,24 @@ class Judge(unittest.TestCase):
             self.assertEqual(code, want, level)
             self.assertIn("draft", said)
             self.assertEqual(self.msgs(fake), [], "no API credit on a draft")
-        self.assertIn("::error title=garde juge::judged draft", out if want else self.judge_out(
-            analysis("judged"), FakeApi(draft=True))[2])
+            # The words tools/pret.sh reads to rerun the job.
+            self.assertIn("::%s title=garde juge::%s draft: not asked yet" % ("error" if want else "notice", level), out)
 
-    def test_three_passes(self):
+    def test_one_answer_on_sensitive(self):
+        """GH-97: a sensitive pull request gets one answer of claude-opus-5-6, without prompt cache; three answers,
+        still served, share it."""
         fake = FakeApi()
-        self.assertEqual(self.judge(analysis("judged"), fake), 0)
+        self.assertEqual(self.judge(analysis("sensitive"), fake), 0)
         msgs = self.msgs(fake)
-        self.assertEqual(len(msgs), 3)
+        self.assertEqual(len(msgs), 1)
         self.assertEqual(msgs[0][4], {"anthropic-version": "2026-10-21"})
-        self.assertEqual(msgs[0][3]["model"], "claude-opus-5-5")
+        self.assertEqual(msgs[0][3]["model"], "claude-opus-5-6")
+        self.assertNotIn("cache_control", json.dumps(msgs[0][3]))
+        three = FakeApi()
+        with three_on("sensitive"):
+            self.assertEqual(self.judge(analysis("sensitive"), three), 0)
+        self.assertEqual(len(self.msgs(three)), 3)
+        self.assertTrue(all("cache_control" in json.dumps(m[3]) for m in self.msgs(three)), "shared prompt cache")
         self.assertEqual(msgs[0][2], "at")
         tok = [c for c in fake.calls if c[1].endswith("/v1/oauth/token")][0][3]
         self.assertEqual(tok["grant_type"], "urn:ietf:params:oauth:grant-type:jwt-bearer")
@@ -1547,18 +1854,48 @@ class Judge(unittest.TestCase):
         oidc = [c for c in fake.calls if c[1].startswith("https://token.example/")][0]
         self.assertTrue(oidc[1].endswith("&audience=https://api.anthropic.com"))
 
-    def test_a_block_on_sensitive_is_an_opinion(self):
-        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+    def test_one_cheaper_answer_on_judged(self):
+        """GH-97: a judged pull request gets one answer of claude-sonnet-5-6, without prompt cache (nothing reads it
+        back), and its PASS passes the job."""
+        fake = FakeApi()
+        code, said, out = self.judge_out(analysis("judged"), fake)
         self.assertEqual(code, 0)
-        self.assertIn("PASS / BLOCK / PASS", said)
+        msgs = self.msgs(fake)
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0][3]["model"], "claude-sonnet-5-6")
+        self.assertNotIn("cache_control", json.dumps(msgs[0][3]))
+
+    def test_model_variable_names_the_sensitive_model_only(self):
+        """GH-97: GARDE_JUDGE_MODEL replaces the strongest model on a sensitive change; a judged one keeps its own."""
+        env = dict(os.environ, GARDE_JUDGE_MODEL="claude-other")
+        for level, model, n in (("sensitive", "claude-other", 1), ("judged", "claude-sonnet-5-6", 1)):
+            fake = FakeApi()
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(self.judge(analysis(level), fake), 0, level)
+            self.assertEqual([m[3]["model"] for m in self.msgs(fake)], [model] * n, level)
+
+    def test_the_opinion_is_one_annotation(self):
+        """The model read the pull request: its words stay the message of one annotation, whatever they hold."""
+        text = json.dumps({"verdict": "BLOCK", "reasons": ["a\n::error title=garde juge::x\r\u2028y\u202e 5%0A", "z" * 3000]})
+        for level in ("sensitive", "judged"):
+            out = self.judge_out(analysis(level), FakeApi(verdicts=(text,)))[2]
+            found = [li for li in out.splitlines() if li.startswith("::notice title=garde juge opinion::")]
+            self.assertEqual(len(found), 1, out)
+            self.assertIn("::BLOCK: a ::error title=garde juge::x y 5%250A; zzz", found[0])
+            self.assertTrue(found[0].endswith("[cut]"))
+            self.assertFalse([li for li in out.splitlines() if li.startswith("::error title=garde juge::x")], out)
+
+    def test_a_block_on_sensitive_is_an_opinion(self):
+        code, said, out = self.judge_out(analysis("sensitive"), FakeApi(verdicts=("BLOCK",)))
+        self.assertEqual(code, 0)
+        self.assertIn("(sensitive, claude-opus-5-6): BLOCK", said)
         self.assertIn("::warning title=garde juge::the judge would block", out)
         self.assertNotIn("::error", out)
 
     def test_a_block_on_judged_needs_the_owner(self):
-        """GH-100: one BLOCK of three fails a judged pull request; the summary gives the approval link at its head."""
-        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "BLOCK", "PASS")))
+        """GH-100: a BLOCK fails a judged pull request; the summary gives the approval link at its head."""
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("BLOCK",)))
         self.assertEqual(code, 1)
-        self.assertIn("PASS / BLOCK / PASS", said)
         self.assertIn("the judge objects", said)
         self.assertIn("<https://approve.example/#v=1&repo=example/example&rid=%d&pr=5&sha=%s>" % (REPO_ID, "a" * 40),
                       said)
@@ -1592,11 +1929,11 @@ class Judge(unittest.TestCase):
         ok = comment("Owner-approval: %s %s" % ("a" * 40, key.sign()), app="claude")
         fake = FakeApi(comments=[ok])
         self.assertEqual(self.judge(analysis("sensitive"), fake, passkeys=[key.entry]), 0)
-        self.assertEqual(len(self.msgs(fake)), 3)
+        self.assertEqual(len(self.msgs(fake)), 1)
 
     def test_reasons_of_any_shape_do_not_fail(self):
         answers = iter([{"verdict": "BLOCK", "reasons": 5}, {"verdict": "PASS"}, {"verdict": "PASS", "reasons": ["a"]}])
-        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
+        with mock.patch.object(garde, "ask_judge", lambda *x, **k: next(answers)):
             code, said, out = self.judge_out(analysis("judged"), FakeApi())
         self.assertEqual(code, 1)
         self.assertIn("- BLOCK: 5", said)
@@ -1626,8 +1963,8 @@ class Judge(unittest.TestCase):
                         {"verdict": "PASS", "reasons": [], "usage": {"input_tokens": 12, "output_tokens": 7,
                                                                    "cache_creation_input_tokens": 3}},
                         {"verdict": "PASS", "reasons": ["x"], "usage": {"output_tokens": "9"}}])
-        with mock.patch.object(garde, "ask_judge", lambda *x: next(answers)):
-            code, said, out = self.judge_out(analysis("judged"), FakeApi())
+        with mock.patch.object(garde, "ask_judge", lambda *x, **k: next(answers)), three_on("sensitive"):
+            code, said, out = self.judge_out(analysis("sensitive"), FakeApi())
         self.assertEqual(code, 0)
         self.assertIn("cost: input 22, cache_creation 3, cache_read 100, output 12", said)
 
@@ -1641,7 +1978,7 @@ class Judge(unittest.TestCase):
                 out[0]["usage"] = {"input_tokens": 4, "output_tokens": 2}
             return out
         with mock.patch.object(garde, "api", with_usage):
-            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["usage"],
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-6")["usage"],
                              {"input_tokens": 4, "output_tokens": 2})
 
     def test_room_to_think_and_a_schema(self):
@@ -1656,13 +1993,16 @@ class Judge(unittest.TestCase):
         self.assertNotIn("thinking", body)  # adaptive thinking is the model's default; "disabled" is refused
 
     def test_cut_or_refused_answer_blocks_with_its_reason(self):
-        for stop, why in (("max_tokens", "answer cut at max_tokens"), ("refusal", "refused (cyber)")):
+        for stop, why in (("max_tokens", "answer cut at max_tokens"), ("refusal", "refused (cyber)"),
+                          ("schema_enforcement_failed", "answer off its schema"),
+                          ("model_context_window_exceeded", "stopped (model_context_window_exceeded)"),
+                          (None, "stopped (no stop reason)")):
             fake = FakeApi(verdicts=("PASS",), stops=(stop,))
             with mock.patch.object(garde, "api", fake):
-                v = garde.ask_judge("at", "diff", "claude-opus-5-5")
+                v = garde.ask_judge("at", "diff", "claude-opus-5-6")
             self.assertEqual((v["verdict"], v["reasons"]), ("BLOCK", ["no verdict: " + why]), stop)
-            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=("end_turn", stop, "end_turn"))), 1, stop)
-            self.assertEqual(self.judge(analysis("sensitive"), FakeApi(stops=("end_turn", stop, "end_turn"))), 0)
+            self.assertEqual(self.judge(analysis("judged"), FakeApi(stops=(stop,))), 1, stop)
+            self.assertEqual(self.judge(analysis("sensitive"), FakeApi(stops=(stop,))), 0)
 
     def test_timeout_is_an_objection(self):
         """A long answer may be the pull request's doing (its text can make the model think until then): on a judged
@@ -1688,17 +2028,29 @@ class Judge(unittest.TestCase):
     def test_verdict_case(self):
         fake = FakeApi(verdicts=('{"verdict": "Pass", "reasons": []}',))
         with mock.patch.object(garde, "api", fake):
-            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-6")["verdict"], "PASS")
+
+    def test_answer_read_from_the_last_text_block(self):
+        """An earlier text block may hold unfinished JSON: the answer is the last one."""
+        def two_blocks(method, url, token, body=None, headers=None, timeout=120):
+            return {"content": [{"type": "text", "text": '{"verdict": "BLOCK", "reas'},
+                                {"type": "text", "text": '{"verdict": "PASS", "reasons": []}'}],
+                    "stop_reason": "end_turn"}, {}
+        with mock.patch.object(garde, "api", two_blocks):
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-6")["verdict"], "PASS")
 
     def test_answer_in_a_fence_is_read(self):
         fake = FakeApi(verdicts=('```json\n{"verdict": "PASS", "reasons": []}\n```',))
         with mock.patch.object(garde, "api", fake):
-            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-5")["verdict"], "PASS")
+            self.assertEqual(garde.ask_judge("at", "diff", "claude-opus-5-6")["verdict"], "PASS")
 
     def test_unreadable_answer_is_an_objection(self):
-        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS")))
+        code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("maybe",)))
         self.assertEqual(code, 1)
         self.assertIn("unreadable answer", said)
+        with three_on():
+            code, said, out = self.judge_out(analysis("judged"), FakeApi(verdicts=("PASS", "maybe", "PASS")))
+        self.assertEqual(code, 1, "one unreadable answer among several")
 
     def test_outage_retried_once_then_warns(self):
         """GH-100: an outage (no answer, 5xx, 429) is asked again once; if it lasts, no opinion: a warning, the job
@@ -1719,6 +2071,8 @@ class Judge(unittest.TestCase):
         code, said, out = self.judge_out(analysis("judged"), fake)
         self.assertEqual(code, 1, "the retry's verdict decides")
         self.assertIn("asked again", said)
+        self.assertFalse(any("cache_control" in json.dumps(m[3]) for m in self.msgs(fake)),
+                         "no cache on a judged retry")
 
     def test_a_block_stands_whatever_fails_after_it(self):
         """A BLOCK received is never lost to a later outage: one BLOCK then outages, or one BLOCK among answers that a
@@ -1733,7 +2087,8 @@ class Judge(unittest.TestCase):
                     if n[0] > k:
                         raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
                 return real(method, url, token, body, headers)
-            code, said, out = self.judge_out(analysis("judged"), flaky)
+            with three_on():
+                code, said, out = self.judge_out(analysis("judged"), flaky)
             self.assertEqual(code, 1, verdicts)
             self.assertIn("the judge objects", said)
 
@@ -1752,7 +2107,7 @@ class Judge(unittest.TestCase):
                             raise TimeoutError("timed out")
                         raise garde.urllib.error.HTTPError(url, 529, "overloaded", {}, io.BytesIO(b""))
                 return real(method, url, token, body, headers)
-            with mock.patch.object(garde.concurrent.futures, "ThreadPoolExecutor", SerialPool):
+            with mock.patch.object(garde.concurrent.futures, "ThreadPoolExecutor", SerialPool), three_on():
                 code, said, out = self.judge_out(analysis("judged"), flaky)
             self.assertEqual(code, 1, order)
             self.assertIn("no verdict (JudgeTimeout)", said)
@@ -1776,9 +2131,9 @@ class Judge(unittest.TestCase):
     def test_asked_once_per_run(self):
         """A run started by a draft asks on its second attempt (the rerun once ready), never on a third; a run started
         by reopening the pull request does not ask; a sensitive pull request keeps its opinion on any attempt."""
-        cases = [({"draft": True}, "2", 0, 3), ({"draft": True}, "3", 1, 0), ({"draft": True}, "1", 1, 0),
-                 ({"action": "reopened"}, "1", 1, 0), ({"action": "edited"}, "1", 1, 0), ({}, "1", 0, 3),
-                 ({"action": "opened"}, "1", 0, 3)]
+        cases = [({"draft": True}, "2", 0, 1), ({"draft": True}, "3", 1, 0), ({"draft": True}, "1", 1, 0),
+                 ({"action": "reopened"}, "1", 1, 0), ({"action": "edited"}, "1", 1, 0), ({}, "1", 0, 1),
+                 ({"action": "opened"}, "1", 0, 1)]
         for change, attempt, want, asked in cases:
             with self.subTest(change=change, attempt=attempt):
                 fake = FakeApi()
@@ -1802,7 +2157,8 @@ class Judge(unittest.TestCase):
                 if n[0] == 2:
                     raise garde.urllib.error.URLError("reset")
             return real(method, url, token, body, headers)
-        code, said, out = self.judge_out(analysis("judged"), flaky)
+        with three_on():
+            code, said, out = self.judge_out(analysis("judged"), flaky)
         self.assertEqual(code, 0)
         self.assertEqual(n[0], 4, "two answers kept, one asked again")
         self.assertIn("PASS / PASS / PASS", said)
@@ -1825,7 +2181,7 @@ class Judge(unittest.TestCase):
         with mock.patch.object(garde, "api", fake), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
                 mock.patch.object(garde, "summary", lambda *x: None):
             with self.assertRaises(garde.NoOpinion):
-                garde.ask_three("diff", "m", clock=lambda: next(ticks), sleep=self.fail)
+                garde.ask_answers("diff", "m", clock=lambda: next(ticks), sleep=self.fail)
         self.assertEqual(len([c for c in fake.calls if c[1].startswith("https://token.example/")]), 1)
 
     def test_spent_credit_warns_without_retry(self):

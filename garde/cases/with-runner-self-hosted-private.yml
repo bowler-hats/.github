@@ -1,0 +1,22 @@
+why: GH-32. The same runner passed through `with:` in a private repository is judged, like the same choice written as a runs-on.
+private: true
+base_patch:
+  .github/workflows/reusable.yml:
+  - - "  workflow_call:\npermissions: {}\njobs:\n  work:\n    runs-on: ubuntu-24.04\n"
+    - "  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner) }}\n"
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - '      runner: ''"ubuntu-24.04"''
+
+      '
+    - '      runner: ''["self-hosted","linux"]''
+
+      '
+expect:
+  level: judged
+  blocks: []

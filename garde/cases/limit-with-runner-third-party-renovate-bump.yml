@@ -1,0 +1,15 @@
+why: 'GH-32, a limit: Renovate bumps the pin of a reusable workflow of another repository, which the guard cannot read, inputs unchanged: judged, like a bump of a shared one.'
+author: renovate[bot]
+base_patch:
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  other:\n    uses: other-org/tools/.github/workflows/build.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n    permissions:\n      contents: read\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - build.yml@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - build.yml@0123456789abcdef0123456789abcdef01234567
+expect:
+  level: judged
+  blocks: []

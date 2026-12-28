@@ -1,0 +1,14 @@
+why: 'GH-32. A person re-pins a shared workflow to a commit the guard cannot read (a fork''s commit resolves in the parent repository), inputs unchanged: a new computed runner, sensitive in a public repository.
+  Only a Renovate bump of an unreadable call is judged.'
+base:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@1111111111111111111111111111111111111111\n\
+    \    permissions:\n      contents: read\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@2222222222222222222222222222222222222222\n\
+    \    permissions:\n      contents: read\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []
+shared:
+  .github/workflows/common-check.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  check:\n  \
+    \  runs-on: ${{ fromJSON(inputs.runner) }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"

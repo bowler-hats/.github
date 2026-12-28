@@ -1,0 +1,13 @@
+why: 'GH-32. Private: a workflow_run caller gets a new self-hosted call: sensitive (risky trigger)'
+base:
+  .github/workflows/reusable.yml: "name: reusable\non:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: ''\npermissions: {}\njobs:\n  w:\n    runs-on: ${{ fromJSON(inputs.runner)\
+    \ }}\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: echo w\n"
+  .github/workflows/ci.yml: "name: ci\non:\n  workflow_run:\n    workflows: [x]\npermissions: {}\njobs:\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n\
+    \    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  workflow_run:\n    workflows: [x]\npermissions: {}\njobs:\n  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n \
+    \   with:\n      runner: '[\"self-hosted\"]'\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []
+private: true

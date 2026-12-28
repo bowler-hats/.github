@@ -1,0 +1,21 @@
+why: 'GH-32. A job passes a self-hosted runner to a reusable workflow through `with:`; the called workflow (read from the head) uses that input in its runs-on: read as a runs-on, a new capability in a public repository.'
+base_patch:
+  .github/workflows/reusable.yml:
+  - - "  workflow_call:\npermissions: {}\njobs:\n  work:\n    runs-on: ubuntu-24.04\n"
+    - "  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner) }}\n"
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      runner: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - '      runner: ''"ubuntu-24.04"''
+
+      '
+    - '      runner: ''["self-hosted","linux"]''
+
+      '
+expect:
+  level: sensitive
+  blocks: []

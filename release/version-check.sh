@@ -35,7 +35,8 @@ not_delivered() {
   local text line where
   for where in base kit; do
     if [ $where = base ]; then
-      text=$(git cat-file blob "$base:tools/pret.conf" 2>/dev/null) || continue
+      text=$(content "$base" tools/pret.conf) || return 1
+      [ -n "$text" ] || continue
     else
       text=$(cat "$kit/tools/pret.conf" 2>/dev/null) || continue
     fi
@@ -50,10 +51,18 @@ not_delivered() {
   fail "no NOT_DELIVERED in tools/pret.conf of the base nor in the starter kit"
 }
 
+# Content of a file at a commit, empty when the commit has none; a file git cannot read fails (GH-96).
+content() {
+  local entry
+  entry=$(git ls-tree "$1" -- "$2") || fail "git cannot read the files of $1"
+  [ -z "$entry" ] || git cat-file blob "$1:$2" || fail "git cannot read $2 at $1"
+}
+
 # Version that CHANGELOG.md opens on at a commit (`## vX.Y.Z (YYYY-MM-DD)`), empty when it has none.
 latest() {
-  { git show "$1:CHANGELOG.md" 2>/dev/null || true; } | sed -nE 's/^## (v[0-9]+\.[0-9]+\.[0-9]+) \([0-9]{4}-[0-9]{2}-[0-9]{2}\)[[:space:]]*$/\1/p' |
-    head -n 1
+  local text
+  text=$(content "$1" CHANGELOG.md) || return 1
+  sed -nE 's/^## (v[0-9]+\.[0-9]+\.[0-9]+) \([0-9]{4}-[0-9]{2}-[0-9]{2}\)[[:space:]]*$/\1/p' <<<"$text" | head -n 1
 }
 
 # a > b for two vX.Y.Z (b may be empty).
@@ -67,7 +76,10 @@ git cat-file -e "$head^{commit}" 2>/dev/null || fail "head $head is not in the c
 nd=$(not_delivered)
 rc=0; printf '' | grep -Eq "$nd" 2>/dev/null || rc=$?
 [ "$rc" -le 1 ] || fail "NOT_DELIVERED is not a valid extended regex"
-delivered=$(git diff --no-renames --name-only "$base...$head" | grep -Ev "$nd" || true)
+# A failed comparison must not read as "nothing changed" (GH-96): no common ancestor, or any other error of git.
+git merge-base "$base" "$head" >/dev/null || fail "$head shares no history with the base $base: nothing to compare"
+changed=$(git diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
+delivered=$(grep -Ev "$nd" <<<"$changed" | sed '/^$/d' || true)
 vbase=$(latest "$base"); vhead=$(latest "$head")
 
 if [ -z "$delivered" ]; then
@@ -79,7 +91,8 @@ say "delivered paths changed: $(tr '\n' ' ' <<<"$delivered")"
 
 # 5 and 6, at the head.
 [ -n "$vhead" ] || fail "delivered paths changed but CHANGELOG.md has no version: run tools/pret.sh"
-left=$(git ls-tree --name-only "$head" .changes/unreleased/ 2>/dev/null | grep -v '/\.gitkeep$' || true)
+left=$(git ls-tree --name-only "$head" .changes/unreleased/) || fail "git cannot read .changes/unreleased at $head"
+left=$(grep -v '/\.gitkeep$' <<<"$left" || true)
 [ -z "$left" ] || fail "fragments left in .changes/unreleased: $(tr '\n' ' ' <<<"$left")(run tools/pret.sh)"
 git cat-file -e "$head:.changes/$vhead.md" 2>/dev/null || fail ".changes/$vhead.md is missing"
 links=$(git ls-tree -r "$head" -- .changes CHANGELOG.md | awk '$1 != "100644" && $1 != "100755" {print $4}')
@@ -100,7 +113,8 @@ rel=$(git log --format='%H %s' "$base..$head" |
 [ -n "$rel" ] || fail "delivered paths changed but the branch has no \"Release vX.Y.Z\" commit: run tools/pret.sh"
 v=$(git log -1 --format=%s "$rel" | cut -d' ' -f2)
 [ "$(git rev-list --count --min-parents=2 "$rel^!")" = 0 ] || fail "release commit $rel is a merge"
-outside=$(git diff --no-renames --name-only "$rel^" "$rel" | grep -Ev '^(\.changes/|CHANGELOG\.md$)' || true)
+outside=$(git diff --no-renames --name-only "$rel^" "$rel") || fail "git cannot read the release commit $rel"
+outside=$(grep -Ev '^(\.changes/|CHANGELOG\.md$)' <<<"$outside" | sed '/^$/d' || true)
 [ -z "$outside" ] || fail "release commit $rel changes more than .changes/ and CHANGELOG.md: $(tr '\n' ' ' <<<"$outside")"
 
 # 2. Nothing delivered, and no changie file, after it.

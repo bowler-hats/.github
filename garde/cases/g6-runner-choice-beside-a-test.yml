@@ -1,0 +1,3 @@
+why: "A job that needs the runner choice and a test, and runs whatever they gave: only the runner choice is left out, the test's result must be read."
+patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  runner:\n    uses: bowler-hats/.github/.github/workflows/runner-choice.yml@0000000000000000000000000000000000000000 # v1.0.0\n    permissions: {}\n  check:\n    needs: [runner, build]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "sensitive", "blocks": ["G6"]}

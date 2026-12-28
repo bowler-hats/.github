@@ -1,0 +1,21 @@
+why: 'GH-32. The called workflow uses an input named otherwise in its runs-on: the guard reads the called file, not the name, and a bare custom label is self-hosted.'
+base_patch:
+  .github/workflows/reusable.yml:
+  - - "  workflow_call:\npermissions: {}\njobs:\n  work:\n    runs-on: ubuntu-24.04\n"
+    - "  workflow_call:\n    inputs:\n      where:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.where) }}\n"
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: read\n    with:\n      where: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - '      where: ''"ubuntu-24.04"''
+
+      '
+    - '      where: ''docker''
+
+      '
+expect:
+  level: sensitive
+  blocks: []

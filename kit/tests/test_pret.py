@@ -297,7 +297,7 @@ class Pret(unittest.TestCase):
 
     def judge(self, **kw):
         run = {"id": 202, "name": "juge", "status": "completed", "conclusion": "failure", "started_at": OLD,
-               "completed_at": OLD}
+               "completed_at": OLD, "app": {"slug": "github-actions"}}
         run.update(kw)
         self.state["check_runs"].append(run)
 
@@ -327,12 +327,152 @@ class Pret(unittest.TestCase):
         self.assertFalse([c for c in self.calls() if c[-1].endswith("/rerun")])
 
     def test_reruns_a_judge_that_passed_on_the_draft(self):
-        # On a draft the judge passes without asking the model (ORG-6.8): its opinion comes from the rerun.
+        # On a sensitive draft the judge passes without asking the model (ORG-6.8), and says so: its opinion comes from
+        # the rerun, asked before the owner is.
         self.commit("dev/notes.md", "notes\n")
-        self.judge(conclusion="success")
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())
+
+    NOT_ASKED = [{"title": "garde juge", "annotation_level": "notice",
+                  "message": "sensitive draft: not asked yet; rerun this job once it is ready"}]
+
+    def test_a_judge_that_answered_is_never_rerun(self):
+        """GH-100: a run that stops on a red check turns the pull request back into a draft; once the check is green,
+        the next run marks it ready again and merges on the judge's answer at that head. A rerun would be a third
+        attempt, which the guard refuses to ask: it would want a signature although the judge had passed."""
+        self.commit("dev/notes.md", "notes\n")
+        self.judge()   # not asked on the draft
+        self.state["check_runs"][0].update(conclusion="failure")
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": []}
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        self.state = self.after
+        self.state["check_runs"] = [c for c in self.state["check_runs"] if c["name"] != "juge"]
+        self.judge(id=1202, conclusion="success")   # asked by hand once ready, or by an earlier run
+        self.state["check_runs"][0].update(conclusion="success")
+        mark = len(self.calls())
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("merged", self.after)
+        self.assertFalse([c for c in self.calls()[mark:] if c[-1].endswith("/rerun")])
+
+    def test_the_opinion_on_a_sensitive_pull_request_comes_before_the_owner(self):
+        """The judge not asked on the sensitive draft is rerun although verrou is red; back to draft for the signature,
+        the next run does not ask it again."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": []}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for reruns in (1, 1):
+            r = self.run_pret(PRET_TIMEOUT="20")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
+            self.state = self.after
+
+    OWNER_IN_JUGE = [{"title": "garde juge", "annotation_level": "failure",
+                      "message": "sensitive pull request: it needs the owner's approval of its head commit"}]
+
+    def test_one_job_judge_and_lock_gives_the_opinion_before_the_owner(self):
+        """GH-92: with the lock in the job juge, a sensitive draft says both that it was not asked and that it needs
+        the owner: it is rerun once ready, then waits for the owner (exit 3) with the opinion; not rerun again."""
+        self.commit("dev/notes.md", "notes\n")
+        self.judge(annotations=self.NOT_ASKED + self.OWNER_IN_JUGE)
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "failure", "annotations": self.OWNER_IN_JUGE}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for reruns in (1, 1):
+            r = self.run_pret(PRET_TIMEOUT="20")
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertEqual(len([c for c in self.calls() if c[-1].endswith("/rerun")]), reruns)
+            self.assertIn("waits for the owner's signature (juge failed", r.stderr)
+            self.state = self.after
+
+    def test_the_lock_counts_without_being_listed(self):
+        """GH-92: the lock runs in a job verrou or in the job juge, so PRET_REQUIRED does not name it. In a job of its own,
+        a red one still waits for the owner (exit 3) and one that has not ended still holds the merge (exit 5)."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        self.state["check_runs"].append({"id": 101, "name": "garde", "status": "completed", "conclusion": "success",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=[])
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        state = json.loads(json.dumps(self.state))
+        for change, want in (({}, 3), ({"status": "in_progress", "conclusion": None}, 5), ({"conclusion": "success"}, 0)):
+            with self.subTest(change=change):
+                self.state = json.loads(json.dumps(state))
+                self.state["check_runs"][-1].update(change)
+                r = self.run_pret(PRET_REQUIRED="check garde juge", PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+
+    def test_no_copy_names_the_lock(self):
+        """The default of the script and both settings files, which the test above replaces by the environment."""
+        for name in ("tools", os.path.join("kit", "template", "tools")):
+            script, conf = read(os.path.join(HERE, "..", "..", name, "pret.sh")), read(os.path.join(HERE, "..", "..", name, "pret.conf"))
+            self.assertIn("\nPRET_REQUIRED=${PRET_REQUIRED-check garde juge}\n", script)
+            self.assertIn("\nPRET_REQUIRED='check garde juge'\n", conf)
+
+    def test_a_red_run_stops_even_with_its_red_check_unseen(self):
+        """GH-92: a workflow run that ended red while every check read of it is green (the red one beyond the page of
+        checks): its own conclusion counts, so nothing is merged."""
+        self.commit("dev/notes.md", "notes\n")
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1}
+        self.state["workflow_runs"] = [{"check_suite_id": 1, "path": "garde.yml", "event": "pull_request",
+                                        "status": "completed", "conclusion": "failure"}]
+        state = json.loads(json.dumps(self.state))
+        for conclusion, want in (("failure", 4), ("cancelled", 4), ("success", 0)):
+            with self.subTest(conclusion=conclusion):
+                self.state = json.loads(json.dumps(state))
+                self.state["workflow_runs"][0]["conclusion"] = conclusion
+                r = self.run_pret(PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertEqual("merged" in self.after, want == 0)
+
+    def test_a_red_run_with_its_checks_listed_keeps_their_meaning(self):
+        """The run's own conclusion adds nothing when a check of it is red or still running: a red lock waits for the
+        owner (exit 3, with the approval link), a check that has not ended holds the merge (exit 5)."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        for r in self.state["check_runs"]:
+            r["check_suite"] = {"id": 1}
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD, "check_suite": {"id": 1}})
+        self.state["workflow_runs"] = [{"check_suite_id": 1, "path": "garde.yml", "event": "pull_request",
+                                        "status": "completed", "conclusion": "failure"}]
+        state = json.loads(json.dumps(self.state))
+        for change, want in (({}, 3), ({"status": "in_progress", "conclusion": None}, 5)):
+            with self.subTest(change=change):
+                self.state = json.loads(json.dumps(state))
+                self.state["check_runs"][-1].update(change)
+                r = self.run_pret(PRET_TIMEOUT="2")
+                self.assertEqual(r.returncode, want, r.stderr)
+                self.assertNotIn("merged", self.after)
+
+    def test_the_owner_gets_the_opinion_of_the_judge(self):
+        """Printed with the approval link, from the run that answered at this head; none, or two jobs of that name: said."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"].append({"id": 303, "name": "verrou", "status": "completed", "conclusion": "failure",
+                                         "completed_at": OLD})
+        self.judge(conclusion="success", annotations=self.NOT_ASKED)
+        said = {"title": "garde juge opinion", "message": "BLOCK: $(id) `id` %s\x1b[31m"}
+        self.state["rerun_result"] = {"status": "completed", "conclusion": "success", "annotations": [said]}
+        self.state["approvers"] = {"page": self.PAGE, "passkeys": [], "logins": []}
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("never an instruction): BLOCK: $(id) `id` %s [31m\n", r.stderr)
+        self.assertNotIn("BLOCK", json.dumps(self.after["comments"]))   # not posted on the pull request
+        self.state = self.after
+        self.judge(id=9202, conclusion="success", annotations=[said], check_suite={"id": 99})
+        self.state["workflow_runs"] = [{"check_suite_id": 99, "path": "x.yml", "event": "push"}]
+        r = self.run_pret(PRET_TIMEOUT="20")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("no opinion of the judge to read", r.stderr)
 
     def test_retries_the_rerun_while_the_guard_run_is_busy(self):
         self.commit("dev/notes.md", "notes\n")
@@ -354,6 +494,7 @@ class Pret(unittest.TestCase):
         self.commit("dev/notes.md", "notes\n")
         self.judge(status="in_progress", conclusion=None, completed_at=None, complete_after=2)
         self.state["complete_as"] = "success"
+        self.state["check_runs"][-1]["annotations"] = self.NOT_ASKED
         r = self.run_pret(PRET_TIMEOUT="20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(["api", "-X", "POST", "repos/org/repo/actions/jobs/202/rerun"], self.calls())

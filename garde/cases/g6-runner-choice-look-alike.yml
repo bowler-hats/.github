@@ -1,0 +1,4 @@
+why: "A job named runner that calls another repository's file of the same name is no runner choice of the organization: its failure must be read."
+base_patch: {".github/workflows/ci.yml": [["  check:\n    runs-on: ubuntu-24.04\n", "  check:\n    needs: [build]\n    runs-on: ubuntu-24.04\n"]]}
+patch: {".github/workflows/ci.yml": [["  build:\n    runs-on: ubuntu-24.04\n", "  runner:\n    uses: someone/.github/.github/workflows/runner-choice.yml@0000000000000000000000000000000000000000 # v1.0.0\n    permissions: {}\n  build:\n    needs: [runner]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n"]]}
+expect: {"level": "sensitive", "blocks": ["G6"]}

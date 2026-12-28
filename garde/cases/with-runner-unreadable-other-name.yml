@@ -1,0 +1,10 @@
+why: 'GH-32. A reusable workflow of another repository cannot be read offline: every input it is given counts as a runner, whatever its name.'
+patch:
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: other-org/tools/.github/workflows/build.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n    permissions:\n      contents: read\n    with:\n      os: docker\n  check:\n"
+expect:
+  level: sensitive
+  blocks: []

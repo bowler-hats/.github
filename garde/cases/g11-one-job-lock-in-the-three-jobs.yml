@@ -1,0 +1,10 @@
+why: 'G11 (GH-92). The one-job form of the judge and the lock is accepted only whole: its command in the three-job form would run the lock twice and give the judge''s job a right more, neither being the form the guard expects.'
+own: true
+patch:
+  .github/workflows/garde.yml:
+  - - garde.py juge --target
+    - garde.py juge-verrou --target
+expect:
+  level: sensitive
+  blocks:
+  - G11

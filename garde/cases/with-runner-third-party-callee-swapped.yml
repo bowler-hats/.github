@@ -1,0 +1,10 @@
+why: 'GH-32. Public: an existing call of a third-party reusable workflow is pointed at another repository''s workflow, with: unchanged; the new called file is unknown and may run on a self-hosted label'
+base:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: example/tools/.github/workflows/lint.yml@1111111111111111111111111111111111111111\n    permissions:\n\
+    \      contents: read\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+head:
+  .github/workflows/ci.yml: "name: ci\non:\n  pull_request:\npermissions: {}\njobs:\n  shared:\n    uses: attacker/x/.github/workflows/lint.yml@2222222222222222222222222222222222222222\n    permissions:\n\
+    \      contents: read\n  check:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo check\n"
+expect:
+  level: sensitive
+  blocks: []

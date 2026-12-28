@@ -110,7 +110,20 @@ if method == "POST" and re.fullmatch(r"pulls/\d+/ccr/convert_to_draft", route):
     state["pulls"][route.split("/")[1]]["draft"] = True
     save()
     out({})
+
+
+
+def advance(r):
+    if r.get("complete_after") is not None:
+        r["complete_after"] -= 1
+        if r["complete_after"] <= 0:
+            r.update(status="completed", conclusion=state.get("complete_as", "failure"), completed_at=now())
+            del r["complete_after"]
+
+
 if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/check-runs\?.*", route):
+    for r in state["check_runs"]:  # a running check run ends after a few reads (`complete_after`)
+        advance(r)
     # A rerun job shows its new check run only after a few reads (`after`), as on GitHub.
     for p in list(state.get("new_runs", [])):  # runs started by marking the pull request ready
         if not state["pulls"]["7"].get("draft"):
@@ -146,12 +159,8 @@ if method == "GET" and re.fullmatch(r"check-runs/\d+/annotations\?.*", route):
 if method == "GET" and re.fullmatch(r"check-runs/\d+", route):
     for r in state["check_runs"]:
         if str(r["id"]) == route.split("/")[1]:
-            if r.get("complete_after") is not None:
-                r["complete_after"] -= 1
-                if r["complete_after"] <= 0:
-                    r.update(status="completed", conclusion=state.get("complete_as", "failure"), completed_at=now())
-                    del r["complete_after"]
-                save()
+            advance(r)
+            save()
             out(r)
     sys.exit("fake gh: no check run " + route)
 if method == "GET" and re.fullmatch(r"commits/[0-9a-f]+/status", route):

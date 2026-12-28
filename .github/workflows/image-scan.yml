@@ -1,5 +1,5 @@
 # Container images of the organization (rule 7), every week (the calling repository's schedule): Trivy on the image
-# of the latest release; read-only (packages: read to pull a private image).
+# of the latest release, or on its `latest` tag; read-only (packages: read to pull a private image).
 # One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
 # asks for, a skipped one included, or the run does not start.
 # The calling repository's files are its own: the Dockerfile and its build context are built, its Trivy policy
@@ -26,6 +26,10 @@ on:
         description: Rego policy of the repository that leaves out Trivy findings, relative to the repository
         type: string
         default: ''
+      latest:
+        description: scan the image's `latest` tag, for a repository whose releases do not all rebuild it (default the version of the latest release)
+        type: boolean
+        default: false
 permissions: {}
 env:
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
@@ -71,17 +75,22 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Trivy on the image of the latest release
+      - name: Trivy on the published image
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
           IMAGE: ${{ inputs.image }}
           TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
           TRIVY_ROOT: target
+          LATEST: ${{ inputs.latest }}
         run: |
           set -euo pipefail
-          v=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          [[ $v =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no release to scan ('$v')"; exit 1; }
+          if [ "$LATEST" = true ]; then
+            v=latest
+          else
+            v=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ $v =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no release to scan ('$v')"; exit 1; }
+          fi
           ref="ghcr.io/${OWNER,,}/$IMAGE:${v#v}"
           docker pull -q "$ref"
           bash .common/release/trivy.sh "$ref"

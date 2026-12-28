@@ -1,18 +1,19 @@
 # Container images of the organization (rule 7), one image per call, on GHCR (`ghcr.io/<owner>/<image>:X.Y.Z`): on
-# a push to the default branch, once version-plan.yml said the version is new, builds, runs Trivy, then pushes it
-# with its SBOM and its provenance (mode max), and attests the provenance of its digest (Sigstore; a public
-# repository only: below Enterprise Cloud, GitHub has no attestation for a private one); a version already
-# on GHCR is never overwritten. Every platform of `platforms` is built (QEMU for a foreign one), loaded and scanned by
-# Trivy just before the push, one multi-platform build that reuses their layers
-# through the builder's cache (a second build, not the same artifact). The published digest then takes the
-# moving tags `latest`, `X` and `X.Y`, each only when the version is the highest of its scope on GHCR (moving_tags.py:
-# a fix of an older line moves its `X.Y` alone, a late run nothing; no `0` for 0.x), with no second build; a failed
-# tagging step leaves an error on the run without holding back the release and the delivery, is not run again by a
-# rerun (the version is published) and is made good by the next version of the same scope. Outputs `digest` and `ref`
+# a push to the default branch, once version-plan.yml said the version is new, in two jobs, so that the machine that runs
+# the calling repository's Dockerfile never holds the right to publish or to sign:
+# - `build` (read only) builds every platform of `platforms` once (QEMU for a foreign one), with the SBOM and the
+#   provenance (mode max), has Trivy scan each, and hands the image over as an artifact of the run, emptied once it is published;
+# - `publish` checks nothing out of the calling repository; it pushes that same image, digest unchanged
+#   (push-layout.sh), and attests the provenance of its digest (Sigstore; a public repository only: below Enterprise
+#   Cloud, GitHub has no attestation for a private one). A version already on GHCR is never overwritten.
+# The published digest then takes the moving tags `latest`, `X` and `X.Y`, each only when the version is the highest
+# of its scope on GHCR (moving_tags.py: a fix of an older line moves its `X.Y` alone, a late run nothing; no `0` for
+# 0.x), with no second build; a failed tagging step leaves an error on the run without holding back the release and the
+# delivery, and is made good by the next version of the same scope. Outputs `digest` and `ref`
 # (name:version@digest), which the calling repository writes in the compose it attaches to the release and delivers
 # (deliver.yml), pinned by digest. No secret: GHCR takes the job's token. The pull request's build is image-build.yml,
 # the weekly scan image-scan.yml.
-# One file per job, each with only its rights: a caller must grant every permission any job of the workflow it calls
+# Each file asks only for the rights its work needs: a caller must grant every permission any job of the workflow it calls
 # asks for, a skipped one included, or the run does not start.
 # The calling repository's files are its own: the Dockerfile and its build context are built, its Trivy policy
 # (`trivy-ignore`, Rego) leaves out findings that cannot concern it; each path stays inside its checkout (paths.sh).
@@ -60,20 +61,14 @@ env:
   BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 jobs:
-  publish:
+  build:
+    # Runs the calling repository's Dockerfile: no right but reading the code, nothing to publish with.
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    concurrency:
-      group: image-publish-${{ github.repository }}-${{ inputs.image }}
-      cancel-in-progress: false
     permissions:
       contents: read
-      packages: write # push to GHCR
-      id-token: write # provenance attestation (Sigstore)
-      attestations: write
     outputs:
-      digest: ${{ steps.push.outputs.digest }}
-      ref: ${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Source of this workflow, inputs
         id: src
@@ -95,15 +90,6 @@ jobs:
           [[ $VERSION =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version '$VERSION' is not X.Y.Z"; exit 1; }
           [[ $PLATFORMS =~ ^[a-z0-9._/-]+(,[a-z0-9._/-]+)*$ ]] || { echo "::error::platforms '$PLATFORMS' refused"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - name: Image name
-        id: name
-        env:
-          OWNER: ${{ github.repository_owner }}
-          IMAGE: ${{ inputs.image }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          echo "name=ghcr.io/${OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
-          echo "ref=ghcr.io/${OWNER,,}/$IMAGE:${VERSION#v}" >> "$GITHUB_OUTPUT"
       - name: Scripts at the commit of this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,46 +113,102 @@ jobs:
           image: ${{ env.BINFMT_IMAGE }}
           cache-image: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build every platform
+        id: build
+        env:
+          CONTEXT: target/${{ inputs.context }}
+          FILE: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          PLATFORMS: ${{ inputs.platforms }}
+          LAYOUT: ${{ runner.temp }}/image
+        run: bash .common/release/platforms.sh build
+      - name: Trivy before publishing
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          LAYOUT: ${{ runner.temp }}/image
+          TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
+          TRIVY_ROOT: target
+        run: bash .common/release/platforms.sh scan
+      - name: The scanned image, for publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ inputs.image }}
+          path: ${{ runner.temp }}/image/
+          compression-level: 0 # image layers are already compressed
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true # a new attempt of the run
+
+  publish:
+    # Holds the rights and runs nothing of the calling repository: no checkout of it, no build; the image is data. Its
+    # name and version come from the run and the inputs; the build job gives the image, its digest and, by succeeding,
+    # the verdict of the scan.
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    concurrency:
+      group: image-publish-${{ github.repository }}-${{ inputs.image }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # provenance attestation (Sigstore)
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      ref: ${{ steps.name.outputs.ref }}@${{ steps.push.outputs.digest }}
+    steps:
+      - name: Source of this workflow, inputs
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::image workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the image workflow ('$sha')"; exit 1; }
+          [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::publishing runs on a push to the default branch"; exit 1; }
+          [[ $IMAGE =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || { echo "::error::image name '$IMAGE' refused"; exit 1; }
+          [[ $VERSION =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version '$VERSION' is not X.Y.Z"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Image name
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "name=ghcr.io/${OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/${OWNER,,}/$IMAGE:${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - name: Scripts at the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ inputs.image }}
+          path: ${{ runner.temp }}/image
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Never overwrite a published version
+      - name: Publish the scanned image, digest unchanged
+        id: push
         env:
           REF: ${{ steps.name.outputs.ref }}
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
-          if out=$(docker buildx imagetools inspect "$REF" 2>&1); then
-            echo "::error::$REF is already on GHCR: a version is published once"; exit 1
-          fi
-          grep -qiE 'not found|manifest unknown' <<<"$out" || { echo "::error::cannot tell whether $REF exists: $out"; exit 1; }
-      - name: Build every platform
-        env:
-          CONTEXT: target/${{ inputs.context }}
-          FILE: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
-          BUILD_ARGS: ${{ inputs.build-args }}
-          IMAGE: ${{ inputs.image }}
-          PLATFORMS: ${{ inputs.platforms }}
-        run: bash .common/release/platforms.sh build
-      - name: Trivy before publishing
-        env:
-          IMAGE: ${{ inputs.image }}
-          PLATFORMS: ${{ inputs.platforms }}
-          TRIVY_IGNORE: ${{ inputs.trivy-ignore != '' && format('target/{0}', inputs.trivy-ignore) || '' }}
-          TRIVY_ROOT: target
-        run: bash .common/release/platforms.sh scan
-      - name: Publish, with SBOM and provenance
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: target/${{ inputs.context }}
-          file: ${{ inputs.file != '' && format('target/{0}', inputs.file) || '' }}
-          build-args: ${{ inputs.build-args }}
-          platforms: ${{ inputs.platforms }}
-          push: true
-          tags: ${{ steps.name.outputs.ref }}
-          provenance: mode=max
-          sbom: true
+          bash .common/release/push-layout.sh "$RUNNER_TEMP/image"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
       - name: Attest the provenance of the digest
         # A private image keeps the SBOM and the provenance of the build above, unsigned; its compose pins the digest.
         if: ${{ !github.event.repository.private }}
@@ -197,3 +239,12 @@ jobs:
             done
           fi
           echo "Moving tags of ${VERSION#v}: ${tags[*]:-none (a higher version holds them)}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Empty the artifact, which counts in the storage of a private repository
+        # Last, so that a job that failed above finds the image again when it is run again.
+        continue-on-error: true # the version is published; the artifact expires within a day anyway
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ inputs.image }}
+          path: ${{ runner.temp }}/image/oci-layout # a file of a few bytes in place of the image
+          retention-days: 1
+          overwrite: true
