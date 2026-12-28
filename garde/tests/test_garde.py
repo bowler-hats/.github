@@ -688,16 +688,25 @@ def two_jobs(yml):
 class OneJobJudgeAndLock(unittest.TestCase):
     """GH-92: G11 accepts garde.yml with the judge and the lock in one job, exactly, beside the three-job form."""
 
-    def core(self, yml):
+    MODES = 'choices=["garde", "juge", "verrou", "analyse"]'
+
+    def core(self, yml, mode=True):
         with tempfile.TemporaryDirectory() as tmp:
             repo = new_repo(tmp)
             files = own_files()
             write_tree(repo, files)
             base = commit(repo, "base")
             write_tree(repo, {".github/workflows/garde.yml": yml(files[".github/workflows/garde.yml"])})
+            if mode:                         # the pull request that moves garde.yml brings the mode
+                script = files["garde/garde.py"]
+                self.assertEqual(script.count(self.MODES), 1)
+                write_tree(repo, {"garde/garde.py": script.replace(self.MODES, self.MODES[:-1] + ', "juge-verrou"]')})
             head = commit(repo, "head")
             a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
             return [b for b in a.blocks if b[0] == "G11"]
+
+    def test_without_the_mode_the_two_job_form_blocks(self):
+        self.assertEqual(len(self.core(two_jobs, mode=False)), 1)
 
     def test_the_two_job_form_passes(self):
         self.assertEqual(self.core(two_jobs), [])
@@ -715,6 +724,10 @@ class OneJobJudgeAndLock(unittest.TestCase):
                 "      pull-requests: read\n      id-token: write\n",
                 "      pull-requests: read\n      issues: read\n      id-token: write\n", 1),
             "garde and verrou only": lambda y: y[:y.index("  juge:")] + y[y.index("  verrou:"):],
+            "two jobs and one more": lambda y: two_jobs(y) + (
+                "  other:\n    runs-on: ubuntu-slim\n    permissions: {}\n    steps:\n      - run: echo\n"),
+            "two jobs and an empty one": lambda y: two_jobs(y) + "  verrou:\n",
+            "an empty judge": lambda y: y[:y.index("  juge:")] + "  juge:\n",
             "a condition on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    if: false\n", 1),
             "needs on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    needs: garde\n", 1),
             "a job named as another": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    name: verrou\n", 1),

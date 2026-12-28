@@ -2111,8 +2111,7 @@ JOB_RUNS = {
                PY + "verrou --target target --garde .garde"]}
 # GH-92: the judge and the lock in one job, which computes the level itself (no third-party tool runs there, unlike in
 # garde): two jobs a head instead of three. Accepted beside the three-job form, exactly, so that garde.yml can move to it
-# in a pull request of its own, which brings the mode juge-verrou too: until then that command does not exist and the
-# job fails. Its rights are the union of the two jobs' rights; neither form may mix with the other.
+# in a pull request of its own, which brings the mode juge-verrou too: without it in the proposed script, G11 blocks. Its rights are the union of the two jobs' rights; neither form may mix with the other.
 JOB_PERMISSIONS_2 = {"garde": JOB_PERMISSIONS["garde"],
                      "juge": {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write"}}
 JOB_RUNS_2 = {"garde": JOB_RUNS["garde"],
@@ -2176,7 +2175,10 @@ def noyau(a, head):
     elif set(jobs) != set(JOB_PERMISSIONS):
         bad("jobs must be garde, juge and verrou, or garde and juge (GH-92), found %s" % sorted(jobs))
     for name, job in jobs.items():
-        if not isinstance(job, dict) or name not in permissions:
+        if not isinstance(job, dict):
+            bad("job %s: not a job" % name)
+            continue
+        if name not in permissions:
             continue
         # No job name: a job named as another would mislead the tools that read check runs by name.
         extra = set(job) - {"runs-on", "timeout-minutes", "permissions", "steps"}
@@ -2217,6 +2219,11 @@ def noyau(a, head):
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     consts = {c.value for c in ast.walk(funcs["run_tools"]) if isinstance(c, ast.Constant)} if "run_tools" in funcs \
         else set()
+    # The two-job form with a script that has no juge-verrou would fail on every later pull request, its repair included.
+    modes = {c.value for c in ast.walk(funcs["main_modes"]) if isinstance(c, ast.Constant)} if "main_modes" in funcs \
+        else set()
+    if permissions is JOB_PERMISSIONS_2 and "juge-verrou" not in modes:
+        bad("garde.yml runs juge-verrou, a mode the proposed garde.py does not have")
     for marker in SCRIPT_MARKERS:
         if marker not in consts:
             bad("garde.py lost %s in run_tools" % marker)
