@@ -1,0 +1,3 @@
+kind: Feature
+body: A new shared workflow, runner-choice.yml, tells a private repository whether to run its jobs on its self-hosted runner or on GitHub's, from the runners online. It reads an empty list again for 45 seconds before falling back, since a runner re-registers for a few seconds after each job and the copies it replaces fell back on that.
+time: 2026-12-26T23:29:21.838090556Z
