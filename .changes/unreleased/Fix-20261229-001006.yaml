@@ -1,0 +1,3 @@
+kind: Fix
+body: The shared delivery workflow no longer presents an image override as the way to roll back. It works only when the delivered compose still reads the variable; where the compose names its images by digest, setting it does nothing, and going back takes an earlier compose or a new version.
+time: 2026-12-29T00:10:05.658040182Z

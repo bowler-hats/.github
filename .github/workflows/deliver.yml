@@ -23,7 +23,7 @@ on:
         type: string
         default: deploy
       keep-commented:
-        description: names of env.example left commented in the `.env.example` (an image override, for a rollback only)
+        description: names of env.example left commented in the `.env.example` (an optional setting; an image override only when the delivered compose still reads it, else it does nothing)
         type: string
         default: ''
       header:
