@@ -1,0 +1,67 @@
+# Versions of this repository, which publishes an image (rule 7): after a merge to the default branch, when the version
+# CHANGELOG.md opens on has no tag yet, the organization's shared workflows, called at a pinned commit that Renovate advances,
+# build, scan and publish the image, then `render`, this repository's own job, pins the compose by digest, `release`
+# publishes the immutable GitHub release with it and `deliver` writes it on the `deploy` branch that Dockhand follows.
+name: release
+on:
+  push:
+    branches: [main]
+permissions: {}
+concurrency: # one version at a time, each waiting its turn: without queue, a newer one replaces the one that waits
+  group: release
+  queue: max
+  cancel-in-progress: false
+jobs:
+  plan:
+    uses: bowler-hats/.github/.github/workflows/version-plan.yml@<commit of bowler-hats/.github> # <its version tag>
+    permissions:
+      contents: read
+  image:
+    needs: plan
+    if: needs.plan.outputs.new == 'true'
+    uses: bowler-hats/.github/.github/workflows/image.yml@<commit of bowler-hats/.github> # <its version tag>
+    with:
+      image: <image name>
+      version: ${{ needs.plan.outputs.version }}
+    # The rights of every job of image.yml, a skipped one included.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+  render:
+    needs: [plan, image]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Files of the release, the compose pinned by digest
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REF: ${{ needs.image.outputs.ref }}
+        run: <this repository's rendering, which writes docker-compose.yml and env.example in deploy-files/>
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-files
+          path: deploy-files/
+          if-no-files-found: error
+          retention-days: 7
+  release:
+    needs: [plan, render]
+    uses: bowler-hats/.github/.github/workflows/version.yml@<commit of bowler-hats/.github> # <its version tag>
+    with:
+      assets: deploy-files
+    permissions:
+      contents: write # tag and GitHub release
+  deliver:
+    needs: [plan, release]
+    uses: bowler-hats/.github/.github/workflows/deliver.yml@<commit of bowler-hats/.github> # <its version tag>
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      files: deploy-files
+    permissions:
+      contents: write # the deploy branch

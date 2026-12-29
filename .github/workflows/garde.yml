@@ -9,9 +9,9 @@
 #   Sensitive: an opinion (ORG-6.8). Judged: fails on an objection or no verdict until a comment holds the owner's
 #   signed approval of its head (GH-100); an outage gives a warning. Not asked on a draft (red when judged); rerun this job after marking the pull request ready,
 #   and after the approval comment.
-# - verrou: a sensitive pull request fails until a comment holds the owner's approval of its head commit, signed by a
-#   passkey of approvers.json (garde/approval.py; no typed fallback while its logins are empty); rerun this job after
-#   the comment.
+#   The same job then runs the lock (mode juge-verrou, GH-92): a sensitive pull request fails until a comment holds the
+#   owner's approval of its head commit, signed by a passkey of approvers.json (garde/approval.py; no typed fallback
+#   while its logins are empty); a head so signed is not judged again. Rerun this job after the comment.
 # The core of this file (triggers, permissions, source check, own checkout, no condition) is checked by G11.
 # Runner: ubuntu-slim (one CPU in a container, 15 minutes at most per job, a third of the price per minute of a full
 # runner in a private repository); to go back, see garde/README.md.
@@ -42,6 +42,7 @@ jobs:
           repository: bowler-hats/.github
           ref: ${{ steps.src.outputs.sha }}
           path: .garde
+          fetch-depth: 0
           persist-credentials: false
       - name: Pull request, whole history (read as data)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +60,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      issues: read
       id-token: write
     steps:
       - name: Source of the guard
@@ -72,6 +74,7 @@ jobs:
           repository: bowler-hats/.github
           ref: ${{ steps.src.outputs.sha }}
           path: .garde
+          fetch-depth: 0
           persist-credentials: false
       - name: Pull request (read as data)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,7 +84,7 @@ jobs:
           persist-credentials: false
       - name: Python environment
         run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
-      - name: Judge
+      - name: Judge, then the owner's approval of a sensitive pull request
         env:
           GH_TOKEN: ${{ github.token }}
           GARDE_FEDERATION_RULE_ID: ${{ vars.GARDE_FEDERATION_RULE_ID }}
@@ -89,36 +92,4 @@ jobs:
           GARDE_SERVICE_ACCOUNT_ID: ${{ vars.GARDE_SERVICE_ACCOUNT_ID }}
           GARDE_WORKSPACE_ID: ${{ vars.GARDE_WORKSPACE_ID }}
           GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge --target target --garde .garde'
-  verrou:
-    runs-on: ubuntu-slim
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-    steps:
-      - name: Source of the guard
-        id: src
-        run: |
-          test "$GITHUB_WORKFLOW_REF" = "$GARDE_SOURCE" || { echo "::error::guard started from $GITHUB_WORKFLOW_REF"; exit 1; }
-          echo "sha=$GITHUB_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
-      - name: Guard files at the commit that started it
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bowler-hats/.github
-          ref: ${{ steps.src.outputs.sha }}
-          path: .garde
-          persist-credentials: false
-      - name: Pull request (read as data)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: target
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Python environment
-        run: bash .garde/garde/install-tools.sh "$RUNNER_TEMP/garde-tools" --python-only
-      - name: Owner approval of a sensitive pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py verrou --target target --garde .garde'
+        run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .garde/garde/garde.py juge-verrou --target target --garde .garde'

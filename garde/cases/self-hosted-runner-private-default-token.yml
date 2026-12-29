@@ -1,0 +1,5 @@
+why: "GH-112. In a private repository, a job given no permissions holds the repository's default token, which may write: moved to the organization's runners, sensitive."
+private: true
+base_patch: {".github/workflows/ci.yml": [["permissions: {}\n", ""], ["    permissions:\n      contents: write\n", ""]]}
+patch: {".github/workflows/ci.yml": [["  release:\n    runs-on: ubuntu-24.04\n", "  release:\n    runs-on: [self-hosted, linux]\n"]]}
+expect: {"level": "sensitive", "blocks": []}

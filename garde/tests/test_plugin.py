@@ -586,6 +586,74 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(ValueError):
             garde_hook.parse("echo $(open")
 
+    def test_push_words_read_as_data(self):
+        """GH-109: two of the three lines refused on 28/12/2026 only read the merge script by line numbers with sed,
+        and pass. The third, a Python program, stays unread: what a program reaches cannot be told from its text. A
+        folder named by a variable stays unknown (a review found eight ways to set one out of sight)."""
+        for command in ("S=/s; cd $S/gh92 && sed -n 495,575p tools/pret.sh",
+                        "cd /s/gh92 && sed -n 495,575p tools/pret.sh",
+                        "sed -n -e 1,5p -e '$p' tools/pret.sh", "sed -n 3q tools/pret.sh; grep push f",
+                        "for f in a b; do sed -n 1,3p $f/tools/pret.sh; done"):
+            with self.subTest(command=command):
+                self.assertEqual(self.pushes(command), [])
+        for command in ("S=/s; cd $S/x && git push", "S=/s; git -C $S/x push", "S=/s; cd $S/x && tools/pret.sh"):
+            with self.subTest(command=command):
+                self.assertEqual([p[0] for p in self.pushes(command)], [None])
+        third = ("S=/s; P=/p; mkdir -p $P/serie && cd $S/gh92c && git format-patch -q -o $P/serie c..HEAD && "
+                 "python3 - <<'E'\np='/p/LISEZMOI.md'; s=open(p).read()\ns=s.replace('a','tools/pret.sh')\n"
+                 "open(p,'w').write(s)\nE\n")
+        self.assertEqual([p[4] for p in self.pushes(third)], ["unread"])
+
+    def test_push_words_that_may_still_push(self):
+        """GH-109, attack cases (three reviews on 28/12/2026): a folder named by a variable stays unknown; a sed
+        that could run, write, expand or feed a script, or that may not be sed, and any Python program, stay unread
+        pushes."""
+        unknown = ("S=/s; S=/t; cd $S && git push", "(S=/s); cd $S && git push", "S=/s; read S; cd $S && git push",
+                   "S=$(pwd); cd $S && git push", "for S in /a /b; do cd $S && git push; done",
+                   "cd $S && git push; S=/s", "true && S=/s; cd $S && git push", "S=/s; S+=x; cd $S && git push",
+                   "S=/s; : ${S:=/t}; cd $S && git push", "S=/s; export S=/t; cd $S && git push",
+                   "S=/s | true; cd $S && git push", "S=/s & cd $S && git push", "S=/s; unset S; cd $S && git push",
+                   "S=/s; printf -v S /t; cd $S && git push", "S=/a; eval 'S=/b'; cd $S && git push",
+                   "S=/a; source env.sh; cd $S && git push", "S=/a; . env.sh; cd $S && git push",
+                   "S=/a; S[0]=/b; cd $S && git push", "S=/a; declare -n R=S; R=/b; cd $S && git push",
+                   "S=/a; trap 'S=/b' DEBUG; cd $S && git push", "S=/a; cd '$S'; git push",
+                   "S=/a; cd \\$S; git push", "S=~/x; cd $S && git push", "S=/tmp/p*; cd $S && git push",
+                   "S=x/y; cd $S && git push", "S=/a/../b; cd $S && git push",
+                   "S=/a; coproc S { true; }; cd $S && git push",
+                   "S=/a; wait -p S; cd $S && git push", "S=/a; alias cd=true; cd $S && git push",
+                   "S=/tmp; re\"\"ad S <<< /b; cd $S && git push", "S=/tmp; ev\"\"al S\"\"=/b; cd $S && git push",
+                   "RANDOM=/tmp; cd $RANDOM; git push", "S=/tmp; (( S = 1 )); cd $S; git push",
+                   "IFS=/; S=/tmp; cd $S; git push")
+        for command in unknown:
+            with self.subTest(command=command):
+                self.assertIn(None, [p[0] for p in self.pushes(command)])
+        unread = ("sed -n '1e git push' f", "sed 'e git push' f", "sed -n 1w/tmp/push f",
+                  "sed -i 1p tools/pret.sh", "sed -f push.sed f", "sed -n 's/x/git push/ep' f",
+                  "sed -n 1p tools/pret.sh > run; ./run", "sed -n 1p tools/pret.sh >> ~/.gitconfig; git p",
+                  "sed -n 1p <<E\n$(git push)\nE", "/tmp/x/sed -n 1p push",
+                  "sed -n 1p tools/pret.sh | tee run.sh; ./run.sh", "{ sed -n 1p tools/pret.sh; } > run; ./run",
+                  "exec > run.sh; sed -n 1p tools/pret.sh", "PATH=/tmp/x:$PATH sed -n 1p push",
+                  "PATH=/tmp/x; sed -n 1p push", "LD_PRELOAD=/tmp/x.so sed -n 1p push",
+                  "export PATH=/tmp/x; sed -n 1p push", "sed() { git push; }; sed -n 1p push",
+                  "sed -n 1p push <<< \"$(git push)\"", "sed -n 1p push & wait",
+                  "for f in a; do sed -n 1p tools/pret.sh; done > run; ./run",
+                  "$(sed -n 1p push.txt)", "`sed -n 1p tools/pret.sh`", "x=$(sed -n 1p push.txt); $x",
+                  "bash -c 'sed -n 1p tools/pret.sh' > run; ./run", "eval 'sed -n 1p tools/pret.sh' > run; ./run",
+                  "sh -c \"sed -n 1p tools/pret.sh\" | tee run; ./run",
+                  "timeout 5 bash -c 'sed -n 1p tools/pret.sh' >run; ./run", "read PATH <<< /x; sed -n 1p push",
+                  "printf -v PATH /x; sed -n 1p push", "PATH+=:/x; sed -n 1p push", "re\"\"ad PA\"\"TH; sed -n 1p push",
+                  "BASH_ENV=/x sed -n 1p push", "mapfile PATH < f; sed -n 1p push", "sed -n 3q tools/pret.sh | grep push",
+                  "python3 -c \"import os; os.system('git push')\"",
+                  "python3 -c \"import os; os.path.os.system('git push')\"",
+                  "python3 -c \"import tempfile; tempfile._os.system('git push')\"",
+                  "python3 -c \"import typing; typing.sys.modules['os'].system('git push')\"",
+                  "python3 -I -c \"import json; print('push')\"",
+                  "python3 - <<E\nprint(\"$(git push)\")\nE",
+                  "python3 -c \"open('run.sh','w').write('git push')\"; ./run.sh")
+        for command in unread:
+            with self.subTest(command=command):
+                self.assertIn("unread", [p[4] for p in self.pushes(command)])
+
 
 class Isolation(Hook):
     """GH-86: a PYTHONPATH that plants a module neither silences the hook, run as hooks.json starts it, nor the

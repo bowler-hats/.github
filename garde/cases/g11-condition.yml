@@ -1,4 +1,4 @@
 why: G11. A condition on a job of the guard would let it be skipped, and a skipped job passes.
 own: true
-patch: {.github/workflows/garde.yml: [["  verrou:\n", "  verrou:\n    if: github.actor != 'renovate[bot]'\n"]]}
+patch: {.github/workflows/garde.yml: [["  juge:\n", "  juge:\n    if: github.actor != 'renovate[bot]'\n"]]}
 expect: {level: sensitive, blocks: [G11]}

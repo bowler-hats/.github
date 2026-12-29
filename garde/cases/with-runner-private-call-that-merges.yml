@@ -1,0 +1,22 @@
+why: GH-112. A call that holds contents write and passes the organization's machine through `with:` is sensitive, in a private repository too.
+private: true
+base_patch:
+  .github/workflows/reusable.yml:
+  - - "  workflow_call:\npermissions: {}\njobs:\n  work:\n    runs-on: ubuntu-24.04\n"
+    - "  workflow_call:\n    inputs:\n      runner:\n        type: string\n        default: '\"ubuntu-24.04\"'\npermissions: {}\njobs:\n  work:\n    runs-on: ${{ fromJSON(inputs.runner) }}\n"
+  .github/workflows/ci.yml:
+  - - '  check:
+
+      '
+    - "  shared:\n    uses: ./.github/workflows/reusable.yml\n    permissions:\n      contents: write\n    with:\n      runner: '\"ubuntu-24.04\"'\n  check:\n"
+patch:
+  .github/workflows/ci.yml:
+  - - '      runner: ''"ubuntu-24.04"''
+
+      '
+    - '      runner: ''["self-hosted","linux"]''
+
+      '
+expect:
+  level: sensitive
+  blocks: []

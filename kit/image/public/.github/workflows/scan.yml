@@ -1,0 +1,13 @@
+# Weekly scan of the published image (Trivy, critical vulnerabilities that have a fix), by the organization's shared
+# workflow, called at a pinned commit that Renovate advances.
+name: scan
+on:
+  schedule: [{cron: '17 4 * * 1'}]
+permissions: {}
+jobs:
+  scan:
+    uses: bowler-hats/.github/.github/workflows/image-scan.yml@<commit of bowler-hats/.github> # <its version tag>
+    with: {image: <image name>}
+    permissions:
+      contents: read
+      packages: read

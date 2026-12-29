@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       runner:
-        description: the runner, as JSON (`"ubuntu-26.04"` or `["self-hosted", "docker"]`), GitHub's by default; a private repository may pass its own self-hosted runner, so that it spends no GitHub minutes
+        description: no effect, kept for the callers that still pass it; this job writes in the repository, a right that also merges, so it always runs on GitHub's runner
         type: string
         default: '"ubuntu-26.04"'
       assets:
@@ -31,7 +31,7 @@ on:
 permissions: {}
 jobs:
   release:
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ubuntu-26.04 # never an input: a machine of the organization must not hold contents: write
     timeout-minutes: 10
     concurrency:
       group: version-release-${{ github.repository }}

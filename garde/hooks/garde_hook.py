@@ -610,6 +610,60 @@ SAFE_COMMANDS = {"grep", "rg", "egrep", "fgrep", "cat", "head", "tail", "wc", "l
                  "cut", "tr", "diff", "jq", "less", "more", "test", "[", "true", "false", "cd", "pushd", "popd", "pwd",
                  "nl", "column", "mkdir", "touch", "date", "sleep", "which", "type", "basename", "dirname", "realpath"}
 
+# GH-109: sed that prints lines by number names a push word only as data (`sed -n 1,5p tools/pret.sh`). Only in its
+# plainest form: a command of the line itself (not in a substitution, `bash -c`, `eval`, a script), run by its bare
+# name, with no assignment before it, no option that writes or reads a script (-i, -f), no command but p, q and = (its
+# e, w, r and s///e run or write), alone (no pipeline, background job or group, whose output could become a script
+# the line runs later), with no redirection and no unquoted heredoc (its substitutions run), on a line that names none
+# of PATH, BASH_ENV, ENV, LD_*, DYLD_*, defines no function, runs no command that can set a variable or change how
+# commands are found (`read`, `printf`, `eval`, `alias`, `hash`, `exec`...) and sends no block's output to a file
+# (`{ ...; } > f`). Anything else stays an unread push. A Python program is not read this way: what it reaches cannot
+# be told from its text (a review found five ways around a syntax-tree check, 28/12/2026).
+SED_OPTIONS = {"-n", "--quiet", "--silent", "-E", "-r", "--regexp-extended", "-s", "--separate", "-u", "--unbuffered",
+               "-z", "--null-data", "--posix"}
+SED_LINES = re.compile(r"\s*(?:(?:\d+|\$)(?:\s*,\s*(?:\d+|\$|\+\d+))?\s*[pq=]?\s*)?(?:;\s*(?:(?:\d+|\$)(?:\s*,\s*"
+                       r"(?:\d+|\$|\+\d+))?\s*[pq=]?\s*)?)*")
+LOOKUP_NAME = re.compile(r"(?<![\w$])(?:PATH|BASH_ENV|ENV|LD_\w*|DYLD_\w*)(?!\w)")
+SETS_NAMES = {"eval", "source", ".", "trap", "declare", "typeset", "local", "export", "readonly", "read", "mapfile",
+              "readarray", "unset", "printf", "let", "set", "getopts", "coproc", "wait", "exec", "alias", "hash",
+              "enable", "function", "builtin", "command"}
+
+
+def plain_line(segs):
+    """The line changes neither how commands are found nor where their output goes (see read_only_sed)."""
+    for seg in all_segments(segs):
+        if seg.defines or any(LOOKUP_NAME.search(w) for w in seg.words):
+            return False                                    # PATH, LD_PRELOAD... named anywhere, set or not
+        env, words = command(seg.words)
+        if seg.outputs and not words:
+            return False                                    # `{ ...; } > f`, `done > f`: a block's output to a file
+        if words and os.path.basename(words[0]) in SETS_NAMES:
+            return False                                    # a command that may set a variable or change a lookup
+    return True
+
+
+def read_only_sed(env, words, seg, state):
+    if words[0] != "sed" or id(seg) not in state.get("top", ()) or env or seg.apart or seg.group or seg.outputs or \
+            seg.inputs or seg.herestrings or any(seg.open_heredocs) or not state.get("plain"):
+        return False
+    scripts, i = [], 1
+    while i < len(words):
+        w = words[i]
+        if w in ("-e", "--expression") and i + 1 < len(words):
+            scripts.append(words[i + 1])
+            i += 2
+            continue
+        if w.startswith("--expression="):
+            scripts.append(w.split("=", 1)[1])
+        elif w in SED_OPTIONS:
+            pass
+        elif w.startswith("-") and w != "-":
+            return False                                    # -i, -f, -l and the rest: not a plain read
+        elif not scripts:
+            scripts.append(w)
+        i += 1
+    return bool(scripts) and all(SED_LINES.fullmatch(x) for x in scripts)
+
 
 def git(d, *args, configs=(), timeout=30):
     """stdout of a git command in `d` (with -c configs), stripped; None when it fails."""
@@ -784,6 +838,9 @@ def pushes(command, cwd, depth=0, state=None, pubs=None):
         return [Push(cwd, None, kind="unread")] if names_push(command) else []
     moves = moves_repository(segs)
     found = []
+    state["plain"] = plain_line(segs) and state.get("plain", True)
+    if depth == 0:
+        state["top"] = {id(s) for s in segs}    # a sed passes only here: not in a substitution, bash -c, eval...
     walk(segs, cwd, depth, found, moves, {}, command, state)
     return found
 
@@ -954,7 +1011,8 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             if text is not None and depth < 4:
                 found += pushes_in(text, d, depth + 1, state)
                 continue
-        elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]):
+        elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]) or \
+                read_only_sed(env, words, seg, state):
             continue
         if names_push(seg.text()):
             found.append(Push(d, None, kind="unread"))

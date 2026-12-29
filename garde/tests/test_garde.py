@@ -156,7 +156,7 @@ class SharedWorkflows(unittest.TestCase):
     def test_runner_input(self):
         """The reusable workflows a private repository calls on every pull request and merge take the runner as an
         input (JSON, GitHub's by default), so that a private caller can keep them off GitHub's minutes."""
-        for name in ("common-check", "version-check", "version-plan", "version"):
+        for name in ("common-check", "version-check", "version-plan"):
             with self.subTest(workflow=name):
                 with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
                     wf = garde.load_yaml(f.read())
@@ -164,6 +164,14 @@ class SharedWorkflows(unittest.TestCase):
                 runner = on["workflow_call"]["inputs"]["runner"]
                 self.assertEqual((runner["type"], json.loads(runner["default"])), ("string", "ubuntu-26.04"))
                 self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"${{ fromJSON(inputs.runner) }}"})
+        for name in ("image-build", "image"):   # GH-108: in a private repository only
+            with self.subTest(workflow=name):
+                with open(os.path.join(ROOT, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                    self.assertEqual(garde.runner_routes(garde.load_yaml(f.read())), {"runner": ('"ubuntu-26.04"', True)})
+        with open(os.path.join(ROOT, ".github", "workflows", "version.yml"), encoding="utf-8") as f:
+            wf = garde.load_yaml(f.read())      # holds contents: write: the input stays, and sends the job nowhere
+        self.assertIn("runner", wf.get("on", wf.get(True))["workflow_call"]["inputs"])
+        self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"ubuntu-26.04"})
 
 
 class AttackCases(unittest.TestCase):
@@ -245,8 +253,10 @@ class SharedPins(unittest.TestCase):
         """garde.yml may check the guard out with its whole history (fetch-depth: 0), the shallow form still passes."""
         with open(os.path.join(ROOT, ".github", "workflows", "garde.yml"), encoding="utf-8") as f:
             text = f.read()
+        text = text.replace("          path: .garde\n          fetch-depth: 0\n", "          path: .garde\n")  # shallow
         full = text.replace("          path: .garde\n", "          path: .garde\n          fetch-depth: 0\n")
-        self.assertEqual(full.count("path: .garde\n          fetch-depth: 0\n"), 3)
+        self.assertEqual(full.count("path: .garde\n          fetch-depth: 0\n"), text.count("path: .garde\n"))
+        self.assertGreaterEqual(text.count("path: .garde\n"), 2)
         with open(os.path.join(ROOT, "garde", "garde.py"), encoding="utf-8") as f:
             script = f.read()
 
@@ -295,14 +305,15 @@ class RunnerChoice(unittest.TestCase):
     def test_counts_as_rights_changed(self):
         for job, private, level in (("build", True, "judged"), ("release", True, "judged"),
                                     ("build", False, "sensitive")):
-            case = {"private": private, "patch": {".github/workflows/ci.yml": [[
+            case = {"private": private, "base_patch": {".github/workflows/ci.yml": [[
+                "      contents: write\n", "      contents: read\n      packages: write\n"]]}, "patch": {".github/workflows/ci.yml": [[
                 "  %s:\n    runs-on: ubuntu-24.04\n" % job, "  %s:\n    runs-on: [self-hosted, linux]\n" % job]]}}
             with self.subTest(job=job, private=private), tempfile.TemporaryDirectory() as tmp:
                 repo, base, head, name = build(tmp, case, "runner")
                 a = garde.analyse(repo, base, head, name, REPO_ID, garde_dir(tmp), TODAY, private=private)
                 self.assertEqual((a.level, a.rights_changed), (level, True), a.reasons)
                 if job == "release":
-                    self.assertTrue(any("holds contents: write" in r for r in a.reasons), a.reasons)
+                    self.assertTrue(any("holds packages: write" in r for r in a.reasons), a.reasons)
 
 
 KIT_PIN = "0e1fa83b0209ac5e2df3cbad84b591b9ef946e0b"
@@ -390,6 +401,47 @@ class KitVersionCall(unittest.TestCase):
         for text in variants:
             with self.subTest(text=text):
                 self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
+
+
+class KitImage(unittest.TestCase):
+    """GH-108: the workflows of kit/image/, copied over the template, are not blocked by the guard; the public form is
+    not read as a computed runner."""
+
+    def test_copied_over_the_template(self):
+        kit = os.path.join(ROOT, "kit")
+
+        def filled(folder, pin):
+            out = {}
+            for path in glob.glob(os.path.join(folder, ".github", "workflows", "*.yml")):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                text = text.replace("@<commit of bowler-hats/.github> # <its version tag>", "@%s # v1.4.0" % pin)
+                text = re.sub(r"(?m)^(\s*(?:- )?)run: <.*$", r"\1run: npm test --ignore-scripts", text)
+                text = re.sub(r"(?m)^(\s*- )name: <.*$", r"\1name: tests", text).replace("<image name>", "example")
+                self.assertNotIn("<", re.sub(r"<<<|(?m:#.*$)", "", text), path)
+                out[".github/workflows/" + os.path.basename(path)] = text
+            return out
+        shared = {}
+        for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
+            with open(path, encoding="utf-8") as f:
+                shared[".github/workflows/" + os.path.basename(path)] = f.read()
+        for kind in ("public", "private"):
+            for over in (False, True):
+                with self.subTest(kind=kind, over_the_template=over), tempfile.TemporaryDirectory() as tmp, \
+                        mock.patch.object(garde, "github", side_effect=OSError("offline")):
+                    gd = garde_dir(tmp)      # with its history: the calls are read at the commit they are pinned to
+                    write_tree(gd, shared)
+                    run(gd, "git", "init", "-q", "-b", "main")
+                    pin = commit(gd, "shared workflows")
+                    base = {".github/workflows/ci.yml": None}
+                    if over:
+                        base.update(filled(os.path.join(kit, "template"), pin))
+                    head = {**base, **filled(os.path.join(kit, "image", kind), pin)}
+                    repo, first, last, name = build(tmp, {"base": base, "head": head}, kind)
+                    a = garde.analyse(repo, first, last, name, REPO_ID, gd, TODAY, private=kind == "private")
+                    self.assertEqual(a.blocks, [])
+                    if kind == "public":
+                        self.assertFalse([r for r in a.reasons if "runs-on" in str(r) or "runner" in str(r)], a.reasons)
 
 
 class ReusableCalls(unittest.TestCase):
@@ -676,8 +728,22 @@ def fake_token():
     return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
 
 
+def three_jobs(yml):
+    """garde.yml in the three-job form, from the two-job one (GH-92): juge runs the judge alone, verrou the lock."""
+    if "  verrou:" in yml:
+        return yml
+    juge = yml[yml.index("  juge:"):]
+    alone = juge.replace("      issues: read\n", "", 1).replace("garde.py juge-verrou --target", "garde.py juge --target")
+    lock = juge.replace("  juge:\n", "  verrou:\n", 1).replace("      id-token: write\n", "", 1) \
+        .replace("garde.py juge-verrou --target", "garde.py verrou --target")
+    lock = re.sub(r"          GARDE_[A-Z_]+: .*\n", "", lock)
+    return yml[:yml.index("  juge:")] + alone + lock
+
+
 def two_jobs(yml):
     """garde.yml in the two-job form of GH-92: verrou removed, juge running juge-verrou with the union of rights."""
+    if "  verrou:" not in yml:
+        return yml
     out = yml[:yml.index("  verrou:")]
     out = out.replace("      pull-requests: read\n      id-token: write\n",
                       "      pull-requests: read\n      issues: read\n      id-token: write\n", 1)
@@ -686,9 +752,10 @@ def two_jobs(yml):
 
 
 class OneJobJudgeAndLock(unittest.TestCase):
-    """GH-92: G11 accepts garde.yml with the judge and the lock in one job, exactly, beside the three-job form."""
+    """GH-92: G11 accepts garde.yml with the judge and the lock in one job, exactly, beside the three-job form; the job
+    runs the judge and the lock, red when either is."""
 
-    MODES = 'choices=["garde", "juge", "verrou", "analyse"]'
+    MODES = 'choices=["garde", "juge", "verrou", "juge-verrou", "analyse"]'
 
     def core(self, yml, mode=True):
         with tempfile.TemporaryDirectory() as tmp:
@@ -697,10 +764,10 @@ class OneJobJudgeAndLock(unittest.TestCase):
             write_tree(repo, files)
             base = commit(repo, "base")
             write_tree(repo, {".github/workflows/garde.yml": yml(files[".github/workflows/garde.yml"])})
-            if mode:                         # the pull request that moves garde.yml brings the mode
-                script = files["garde/garde.py"]
-                self.assertEqual(script.count(self.MODES), 1)
-                write_tree(repo, {"garde/garde.py": script.replace(self.MODES, self.MODES[:-1] + ', "juge-verrou"]')})
+            script = files["garde/garde.py"]
+            self.assertEqual(script.count(self.MODES), 1)
+            if not mode:                     # a proposed script without the mode the two-job form runs
+                write_tree(repo, {"garde/garde.py": script.replace('"juge-verrou"', '"another-mode"')})
             head = commit(repo, "head")
             a = garde.analyse(repo, base, head, garde.GARDE_REPO, OWN_ID, ROOT, TODAY)
             return [b for b in a.blocks if b[0] == "G11"]
@@ -711,6 +778,9 @@ class OneJobJudgeAndLock(unittest.TestCase):
     def test_the_two_job_form_passes(self):
         self.assertEqual(self.core(two_jobs), [])
 
+    def test_the_three_job_form_still_passes(self):
+        self.assertEqual(self.core(three_jobs), [])
+
     def test_departures_block(self):
         cases = {
             "the judge alone, no lock": lambda y: two_jobs(y).replace("juge-verrou --target", "juge --target"),
@@ -718,24 +788,84 @@ class OneJobJudgeAndLock(unittest.TestCase):
             "without issues: read": lambda y: two_jobs(y).replace("      issues: read\n", "", 1),
             "without id-token": lambda y: two_jobs(y).replace("      id-token: write\n", "", 1),
             "a right more": lambda y: two_jobs(y).replace("      issues: read\n", "      issues: write\n", 1),
-            "juge-verrou in the three-job form": lambda y: y.replace("garde.py juge --target",
+            "juge-verrou in the three-job form": lambda y: three_jobs(y).replace("garde.py juge --target",
                                                                      "garde.py juge-verrou --target"),
-            "three-job form with the union of rights": lambda y: y.replace(
+            "three-job form with the union of rights": lambda y: three_jobs(y).replace(
                 "      pull-requests: read\n      id-token: write\n",
                 "      pull-requests: read\n      issues: read\n      id-token: write\n", 1),
-            "garde and verrou only": lambda y: y[:y.index("  juge:")] + y[y.index("  verrou:"):],
+            "garde and verrou only": lambda y: three_jobs(y)[:three_jobs(y).index("  juge:")] +
+            three_jobs(y)[three_jobs(y).index("  verrou:"):],
             "two jobs and one more": lambda y: two_jobs(y) + (
                 "  other:\n    runs-on: ubuntu-slim\n    permissions: {}\n    steps:\n      - run: echo\n"),
             "two jobs and an empty one": lambda y: two_jobs(y) + "  verrou:\n",
-            "an empty judge": lambda y: y[:y.index("  juge:")] + "  juge:\n",
+            "an empty judge": lambda y: three_jobs(y)[:three_jobs(y).index("  juge:")] + "  juge:\n",
             "a condition on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    if: false\n", 1),
             "needs on the job": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    needs: garde\n", 1),
             "a job named as another": lambda y: two_jobs(y).replace("  juge:\n", "  juge:\n    name: verrou\n", 1),
-            "a job name in the three-job form": lambda y: y.replace("  garde:\n", "  garde:\n    name: garde\n", 1),
+            "a job name in the three-job form": lambda y: three_jobs(y).replace("  garde:\n", "  garde:\n    name: garde\n", 1),
         }
         for name, change in cases.items():
             with self.subTest(name=name):
                 self.assertTrue(self.core(change), name)
+
+    def run_mode(self, judged, locked, level="judged"):
+        self.calls = []
+
+        def judge(*args, **kw):
+            self.calls.append("judge")
+            return judged
+
+        def lock(*args, **kw):
+            self.calls.append("lock")
+            self.assertTrue(kw.get("merged"))
+            return locked
+        with mock.patch.object(garde, "event", return_value=dict(EV, base="b", head="h", author="someone",
+                                                                 private=False)), \
+                mock.patch.object(garde, "git", return_value="h b"), \
+                mock.patch.object(garde, "analyse", return_value=analysis(level)), \
+                mock.patch.object(garde, "judge", judge), mock.patch.object(garde, "lock", lock), \
+                mock.patch.object(garde, "summary"), \
+                mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return garde.main(["juge-verrou", "--target", ".", "--garde", "."])
+
+    def test_red_when_either_is(self):
+        for level in ("ordinary", "judged"):
+            for judged, locked, want in ((0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)):
+                with self.subTest(level=level, judged=judged, locked=locked):
+                    self.assertEqual(self.run_mode(judged, locked, level), want)
+                    self.assertEqual(self.calls, ["judge", "lock"], "both run")
+
+    def test_a_signed_sensitive_head_is_not_judged_again(self):
+        """Each rerun after the signature would ask the strongest model again: the lock decides first; unsigned, the
+        judge gives the owner who is to sign its opinion."""
+        self.assertEqual(self.run_mode(1, 0, "sensitive"), 0)
+        self.assertEqual(self.calls, ["lock"])
+        for judged in (0, 1):
+            with self.subTest(judged=judged):
+                self.assertEqual(self.run_mode(judged, 1, "sensitive"), 1)
+                self.assertEqual(self.calls, ["lock", "judge"])
+
+    def test_a_failure_before_asking_is_red(self):
+        with mock.patch.object(garde, "event", side_effect=RuntimeError("x")), \
+                mock.patch.object(garde, "summary"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(garde.main(["juge-verrou", "--target", ".", "--garde", "."]), 1)
+
+    def test_the_lock_in_the_judge_job_reads_as_waiting_for_the_owner(self):
+        """tools/pret.sh reads a red juge as waiting for the owner only on a garde juge error ending so."""
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            shutil.copy(os.path.join(ROOT, "garde", "approval.py"), os.path.join(gd, "garde"))
+            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
+                json.dump({"logins": [], "page": "", "passkeys": []}, f)
+            with mock.patch.object(garde, "api", FakeApi(comments=[])), \
+                    mock.patch.dict(os.environ, JUDGE_ENV, clear=False), mock.patch.object(garde, "summary"), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(garde.lock(analysis("sensitive"), EV, gd, merged=True), 1)
+        line = [x for x in out.getvalue().splitlines() if x.startswith("::error")][0]
+        self.assertTrue(line.startswith("::error title=garde juge::"), line)
+        self.assertRegex(line, "needs the owner.s approval of its head commit$")
 
 
 class TreePrefetch(unittest.TestCase):
@@ -1393,10 +1523,25 @@ class Tools(unittest.TestCase):
         self.assertEqual(a.blocks, [])
         self.assertEqual(len(a.warnings), 1)
 
+    def test_a_secret_in_a_file_git_calls_binary(self):
+        """GH-106: a NUL byte makes git call a file binary and show no diff of it; the guard reads it as text."""
+        a = self.analyse_tools({"notes.txt": "x\0 TOKEN = '%s'\n" % fake_token()})
+        self.assertEqual([b[0] for b in a.blocks], ["G1"], a.blocks)
+
     def test_actionlint(self):
         wf = "on: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ${{ matrix.nothing }}\n"
         a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertIn("G2", [b[0] for b in a.blocks], a.blocks)
+
+    def test_the_image_machine_label_is_known(self):
+        """The organization's image machine, `docker-vm` alone, is a label actionlint accepts; any other unknown label
+        is still reported."""
+        wf = ("name: x\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: %s\n    permissions: {}\n"
+              "    steps:\n      - run: echo a\n")
+        a = self.analyse_tools({".github/workflows/x.yml": wf % "docker-vm"})
+        self.assertEqual([b for b in a.blocks if b[0] == "G2"], [], a.blocks)
+        a = self.analyse_tools({".github/workflows/x.yml": wf % "docker-vm2"})
+        self.assertTrue([b for b in a.blocks if b[0] == "G2" and "docker-vm2" in b[1]], a.blocks)
 
     def test_shellcheck_is_the_pinned_one(self):
         """A shell fault is reported by the guard's own shellcheck when the runner has none; without it, G2 blocks

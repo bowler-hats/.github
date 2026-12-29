@@ -2,11 +2,8 @@ why: 'G11 (GH-92). The judge and the lock in one job: a job that runs only the j
 own: true
 patch:
   .github/workflows/garde.yml:
-  - - "  verrou:\n    runs-on: ubuntu-slim\n    timeout-minutes: 10\n    permissions:\n      contents: read\n      pull-requests: read\n      issues: read\n    steps:\n      - name: Source of the guard\n        id: src\n        run: |\n          test \"$GITHUB_WORKFLOW_REF\" = \"$GARDE_SOURCE\" || { echo \"::error::guard started from $GITHUB_WORKFLOW_REF\"; exit 1; }\n          echo \"sha=$GITHUB_WORKFLOW_SHA\" >> \"$GITHUB_OUTPUT\"\n      - name: Guard files at the commit that started it\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: bowler-hats/.github\n          ref: ${{ steps.src.outputs.sha }}\n          path: .garde\n          persist-credentials: false\n      - name: Pull request (read as data)\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          path: target\n          fetch-depth: 0\n          persist-credentials: false\n     \
-      \ - name: Python environment\n        run: bash .garde/garde/install-tools.sh \"$RUNNER_TEMP/garde-tools\" --python-only\n      - name: Owner approval of a sensitive pull request\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: '\"$RUNNER_TEMP/garde-tools/venv/bin/python\" .garde/garde/garde.py verrou --target target --garde .garde'\n"
-    - ''
-  - - "      pull-requests: read\n      id-token: write\n"
-    - "      pull-requests: read\n      issues: read\n      id-token: write\n"
+  - - garde.py juge-verrou --target
+    - garde.py juge --target
 expect:
   level: sensitive
   blocks:
