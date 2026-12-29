@@ -105,6 +105,17 @@ class VersionCheck(unittest.TestCase):
         r = self.check()
         self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
 
+    def test_the_notes_are_compared_as_text(self):
+        """Whatever the attributes of the files, the notes are those changie writes."""
+        self.feature(files={"app.txt": "y\n", ".gitattributes": "CHANGELOG.md -diff\n.changes/** -diff\n"})
+        v = self.release()
+        self.assertEqual(self.check().returncode, 0)
+        for p in (".changes/%s.md" % v, "CHANGELOG.md"):
+            with open(os.path.join(self.d, p), "a", encoding="utf-8") as f:
+                f.write("Another sentence.\n")
+        git(self.d, "commit", "-qa", "--amend", "--no-edit")
+        self.assertFails(self.check(), "is not what changie writes")
+
     def test_no_common_history_with_the_base(self):
         """GH-96: git refuses to compare, which used to read as nothing changed."""
         git(self.d, "checkout", "-q", "--orphan", "work2")
@@ -344,6 +355,9 @@ class VersionCheckByHand(unittest.TestCase):
         text = self.workflow()
         self.assertIn("\n          EVENT: ${{ github.event_name }}\n          BASE: ", text)
         self.assertIn("\n          DEFAULT: ${{ github.event.repository.default_branch }}\n", text)
+        # The event's commit of the base can be an old one (GH-116).
+        self.assertIn("\n          BASE_REF: ${{ github.event.pull_request.base.ref }}\n", text)
+        self.assertNotIn("pull_request.base.sha", text)
         # Never --squashed from outside for a run by hand: a typed number would pass without its release commit.
         self.assertIn("\n          SQUASHED: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') "
                       "&& '--squashed' || '' }}\n", text)
@@ -363,7 +377,7 @@ class VersionCheckByHand(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('no "Release vX.Y.Z" commit', r.stdout + r.stderr, v)
 
-    def step(self, event, default="main"):
+    def step(self, event, default="main", base="", base_ref="main"):
         text = self.workflow()
         run = re.search(r"- name: Version computed by changie on the base\n.*?run: \|\n(.*?)(?=\n  [a-z]|\Z)", text,
                         re.S).group(1)
@@ -374,8 +388,9 @@ class VersionCheckByHand(unittest.TestCase):
             os.symlink(ROOT, os.path.join(ws, ".common"))
         out = os.path.join(self.tmp, "output")
         open(out, "w").close()
-        git(self.d, "update-ref", "refs/remotes/origin/main", git(self.d, "rev-parse", "main"))
-        env = {"EVENT": event, "BASE": "", "DEFAULT": default, "SQUASHED": "", "GITHUB_WORKSPACE": ws,
+        for name in {"main", base_ref} & set(git(self.d, "branch", "--format=%(refname:short)").split()):
+            git(self.d, "update-ref", "refs/remotes/origin/" + name, git(self.d, "rev-parse", name))
+        env = {"EVENT": event, "BASE": base, "BASE_REF": base_ref, "DEFAULT": default, "SQUASHED": "", "GITHUB_WORKSPACE": ws,
                "GITHUB_OUTPUT": out}
         r = sh(self.d, "bash", "-c", script, env=env, check=False)
         with open(out, encoding="utf-8") as f:
@@ -415,6 +430,61 @@ class VersionCheckByHand(unittest.TestCase):
         commit(self.d, "delivered", {"src.txt": "late"})
         r, _ = self.step("workflow_dispatch")
         self.assertNotEqual(r.returncode, 0, "a version typed on a branch behind fails by hand")
+
+
+    def test_a_pull_request_brought_up_to_date_is_checked_against_the_base_as_it_is_now(self):
+        """GH-116: the event keeps the base's commit of the opening; the base then changed changie's files and a
+        delivered path, and was merged into the branch."""
+        opened = git(self.d, "rev-parse", "main")
+        self.feature()
+        git(self.d, "checkout", "-q", "main")
+        commit(self.d, "elsewhere", {".changes/header.tpl.md": "# Changelog\n\nMoved on.\n", "src.txt": "theirs"})
+        git(self.d, "checkout", "-q", "work")
+        git(self.d, "merge", "-q", "--no-edit", "-X", "ours", "main")
+        r, _ = self.step("pull_request", base=opened)
+        self.assertNotEqual(r.returncode, 0, "a missing version is still seen")
+        v = self.release()
+        r, out = self.step("pull_request", base=opened)
+        self.assertEqual((r.returncode, out), (0, "version=" + v), r.stderr)
+
+    def test_a_pull_request_behind_its_base(self):
+        self.feature()
+        self.release()
+        git(self.d, "checkout", "-q", "main")
+        started = git(self.d, "rev-parse", "main")
+        git(self.d, "merge", "-q", "--squash", "work")
+        commit(self.d, "squashed")
+        git(self.d, "checkout", "-q", "-b", "other", started)
+        commit(self.d, "notes", {"README.md": "late"})
+        r, _ = self.step("pull_request", base=started)
+        self.assertEqual(r.returncode, 0, "it changes no version: " + r.stderr)
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## v9.0.0 (2026-12-09)\nTyped.\n"})
+        r, _ = self.step("pull_request", base=started)
+        self.assertNotEqual(r.returncode, 0, "a typed version fails")
+        git(self.d, "checkout", "-q", "-B", "late", started)
+        git(self.d, "cherry-pick", "main..work")
+        r, _ = self.step("pull_request", base=started)
+        self.assertNotEqual(r.returncode, 0, "a version written on an older base than today's fails")
+
+    def test_a_pull_request_into_another_branch(self):
+        """Compared with the branch it goes into, not the default one; a branch that does not exist fails."""
+        self.feature()
+        self.release()
+        git(self.d, "branch", "next")
+        git(self.d, "checkout", "-q", "main")       # the default branch moves on: against it, this version is a late one
+        git(self.d, "merge", "-q", "--squash", "work")
+        commit(self.d, "squashed")
+        git(self.d, "checkout", "-q", "work")
+        commit(self.d, "notes", {"README.md": "notes"})
+        r, _ = self.step("pull_request", base_ref="next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r, _ = self.step("pull_request", base_ref="main")
+        self.assertNotEqual(r.returncode, 0, "the default branch would give another answer")
+        commit(self.d, "typed", {"CHANGELOG.md": "# Changelog\n\n## v9.0.0 (2026-12-09)\nTyped.\n"})
+        r, _ = self.step("pull_request", base_ref="next")
+        self.assertNotEqual(r.returncode, 0)
+        r, _ = self.step("pull_request", base_ref="gone")
+        self.assertNotEqual(r.returncode, 0)
 
 
 class FakeGh(unittest.TestCase):
