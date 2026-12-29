@@ -8,10 +8,11 @@
 # self-hosted runners: read), passed explicitly by the caller, never inherited. A self-hosted runner that has just
 # finished or lost a job re-registers for a few seconds, so an empty list is read again a few times before falling back
 # (four reads over 45 seconds, none started past 150 seconds); an unreadable list falls back at once. The variable
-# RUNNER_DOCKER=no, of the organization or of the calling repository, sends everything to GitHub. A self-hosted runner
-# really down adds 45 seconds to every run: past a short outage, set that variable. If this job cannot start (no GitHub
-# minutes, GitHub's runners down), the caller's jobs that need it are skipped, unless they run whatever its result and
-# read it (pattern: release/README.md), which sends them to the self-hosted runner then.
+# RUNNER_DOCKER=no, of the organization or of the calling repository, sends everything to GitHub. So does a calling
+# repository that the event does not say is private: GitHub's runner, whatever its secrets, without reading the list. A
+# self-hosted runner really down adds 45 seconds to every run: past a short outage, set that variable. If this job
+# cannot start (no GitHub minutes, GitHub's runners down), the caller's jobs that need it are skipped, unless they run
+# whatever its result and read it (pattern: release/README.md), which sends them to the self-hosted runner then.
 # No checkout, no right, nothing of the calling repository read.
 name: runner-choice
 on:
@@ -54,6 +55,7 @@ jobs:
         id: choose
         env:
           TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          PRIVATE: ${{ github.event.repository.private }}
           ORG: ${{ github.repository_owner }}
           SWITCH: ${{ vars.RUNNER_DOCKER }}
           RUNNER: ${{ inputs.runner }}
@@ -73,6 +75,7 @@ jobs:
           RUNNER=$(jq -sc '.[0]' <<<"$RUNNER"); FALLBACK=$(jq -sc '.[0]' <<<"$FALLBACK")
           labels=$(jq -c 'if type == "array" then . else [.] end | map(ascii_downcase)' <<<"$RUNNER")
           choose() { echo "runner=$1" >> "$GITHUB_OUTPUT"; echo "Runner chosen: $1"; exit 0; }
+          [ "$PRIVATE" = true ] || { echo "::warning::calling repository not known as private: GitHub's runner"; choose "$FALLBACK"; }
           [ "${SWITCH,,}" != no ] || { echo "RUNNER_DOCKER=no: GitHub's runner"; choose "$FALLBACK"; }
           [ -n "$TOKEN" ] || { echo "::warning::secret RUNNER_STATUS_TOKEN absent: GitHub's runner"; choose "$FALLBACK"; }
           # Each read is bounded (two tries, 20 s in all, Retry-After included), and no pause starts past the deadline:

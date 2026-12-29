@@ -1412,7 +1412,7 @@ class RunnerChoice(unittest.TestCase):
     TOKEN = "never-printed"
 
     def run_step(self, reads, token=TOKEN, switch="", runner='["self-hosted", "docker"]', fallback='"ubuntu-26.04"',
-                 deadline="150"):
+                 deadline="150", private="true"):
         """`reads`: one item per call of curl: a runners list (status, labels), None for a refused call, or a string
         written as the body of a call that succeeds."""
         script = step_run(jobs(read("runner-choice.yml"))["choose"], "Runner chosen")
@@ -1435,7 +1435,8 @@ class RunnerChoice(unittest.TestCase):
             out = os.path.join(d, "out")
             env = {**os.environ, "PATH": d + os.pathsep + os.environ["PATH"], "D": d, "GITHUB_OUTPUT": out,
                    "TOKEN": token, "ORG": "bowler-hats", "SWITCH": switch, "RUNNER": runner, "FALLBACK": fallback,
-                   "API": "https://api.github.com", "READS": "4", "PAUSE": "15", "DEADLINE": deadline}
+                   "API": "https://api.github.com", "READS": "4", "PAUSE": "15", "DEADLINE": deadline,
+                   "PRIVATE": private}
             r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], env=env,
                                capture_output=True, text=True)
             files = {}
@@ -1454,6 +1455,18 @@ class RunnerChoice(unittest.TestCase):
         self.assertNotIn("sleep", log)
         self.assertEqual(headers, "Authorization: Bearer %s\n" % self.TOKEN)
         self.assertNotIn(self.TOKEN, log + r.stdout + r.stderr, "the token is never in curl's arguments or the log")
+
+    def test_only_a_private_repository(self):
+        """Anything but a private repository gets GitHub's runner, a matching runner online and the token given; the list
+        is not read (GH-118)."""
+        self.assertIn("\n          PRIVATE: ${{ github.event.repository.private }}\n",
+                      jobs(read("runner-choice.yml"))["choose"])
+        for private in ("false", "", "null", "True"):
+            with self.subTest(private=private):
+                r, got, log, headers = self.run_step([[("online", ["self-hosted", "docker"])]], private=private)
+                self.assertEqual((r.returncode, got), (0, "runner=%s\n" % self.GH), r.stderr)
+                self.assertEqual((log, headers), ("", ""), "no read, the token unused")
+                self.assertIn("not known as private", r.stdout)
 
     def test_read_again_while_the_runners_register(self):
         """The false fallbacks of December: none online a few seconds after a cancelled run, back on a later read."""
