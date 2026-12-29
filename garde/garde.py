@@ -24,6 +24,7 @@ that started it. Standard library and PyYAML only.
 
 import argparse
 import base64
+import bisect
 import collections
 import concurrent.futures
 import copy
@@ -104,10 +105,12 @@ REPO_CODE = re.compile(
     r"(bash|sh|zsh|source|\.)\s+(-\w+\s+)*([\w.-]+/[\w./-]+|[\w./-]+\.(sh|bash))\b|node\s+(?!-e\b|-p\b|--eval|--print)"
     r"[\w./-]+|python3?\s+(?!-c\b|-m\s+(pip|venv|json\.tool)\b)[\w./-]+|deno\s+(run|task)\b|bun\s+(run|x)\b|"
     r"npx\s|pnpm\s|yarn\s|make\b|go\s+(run|generate)\b|cargo\s+(run|build|test)\b|pip3?\s+install\s+(-e\s+)?\.)"
-    r"|npm\s+(?:-\S+\s+(?:(?!-)[^\s;&|]+\s+)?)*(run|run-script|test|start|exec|install|i|ci|install-test|it|"
-    r"install-ci-test|cit|rebuild|rb|add|update|up|dedupe|pack|publish|version)\b"
-    r"(?![^\n;&|#]*--ignore-scripts(?:=true)?(?![=\w-]))"
     r"|(^|[;&|(]\s*)[\w.-]+/[\w./-]+\.(sh|bash|py|mjs|cjs|js|ts|rb|pl)\b", re.M)
+# npm commands that run package scripts (npm_runs_code), unless --ignore-scripts follows on the same command.
+NPM_RUNS = re.compile(r"(run|run-script|test|start|exec|install|i|ci|install-test|it|install-ci-test|cit|rebuild|rb|add|"
+                      r"update|up|dedupe|pack|publish|version)\b")
+NPM_NO_SCRIPTS = re.compile(r"--ignore-scripts(?:=true)?(?![=\w-])")
+NPM_COMMAND_END = re.compile(r"[\n;&|#]")
 # Any reference to the secrets context inside an expression: secrets.NAME, secrets['NAME'], secrets[...],
 # toJSON(secrets); case ignored.
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
@@ -177,6 +180,37 @@ class Tree:
             self._texts[path] = git(self.repo, "show", "%s:%s" % (self.rev, path))
         return self._texts[path]
 
+
+
+def npm_runs_code(run):
+    """Whether `run` starts npm with a command that runs package scripts: `npm`, options (`-x`, each with at most one
+    value that does not start with `-`), then one of NPM_RUNS, with no --ignore-scripts after it before the end of the
+    command (a new line, `;`, `&`, `|` or `#`). Read word by word in one pass, so a long or crafted step costs linear time
+    (a regular expression for the same reading backtracked, GH-125). Any word that ends in `npm` starts a reading, as the
+    expression did; readings in progress merge, since a command may follow npm, an option or a value alike."""
+    ends = [m.start() for m in NPM_COMMAND_END.finditer(run)]
+    last_off = {}  # command span index -> start of its last --ignore-scripts
+    for m in NPM_NO_SCRIPTS.finditer(run):
+        last_off[bisect.bisect_left(ends, m.start())] = m.start()
+    active = value_ok = False  # a command or an option may come; a value may come
+    for m in re.finditer(r"\S+", run):
+        word = m.group()
+        if active:
+            c = NPM_RUNS.match(word)
+            if c:
+                end = m.start() + c.end()
+                span = bisect.bisect_left(ends, end)
+                if last_off.get(span, -1) < end:
+                    return True
+        option = active and len(word) > 1 and word[0] == "-"
+        value = value_ok and word[0] != "-" and not any(ch in word for ch in ";&|")
+        active, value_ok = option or value or word.endswith("npm"), option
+    return False
+
+
+def repo_code(run):
+    """Whether a shell step starts repository code (REPO_CODE, npm_runs_code)."""
+    return bool(REPO_CODE.search(run)) or npm_runs_code(run)
 
 def changed_paths(base, head):
     """Paths added, removed or changed between two trees (content or mode), from their object ids alone."""
@@ -455,7 +489,7 @@ def repo_code_steps(job):
         if uses.startswith(LOCAL_USES):
             found.add("uses " + uses)
         run = st.get("run")
-        if isinstance(run, str) and REPO_CODE.search(run):
+        if isinstance(run, str) and repo_code(run):
             found.add("run " + (st.get("name") or run.strip().splitlines()[0])[:80])
         if any(REQUIRE_LOCAL.search(t) for t in strings(st.get("with"))):
             found.add("uses %s loading a local file" % uses)
@@ -3780,12 +3814,25 @@ def release_files(target, rev, base):
     if any(kind != "D" or not re.fullmatch(r"\.changes/unreleased/[^/]+\.ya?ml", path) for path, kind in status.items()):
         return None
     lines = set((Tree(target, rev).read(note) or "").splitlines()) | {""}
-    diff = git(target, "diff", "--no-color", "--unified=0", parents[1], rev, "--", "CHANGELOG.md").splitlines()
+    # As text, whatever attributes say (a NUL byte would hide every line behind "Binary files differ"). The header
+    # holds only diff, index, --- and +++ (a mode change is refused); every line after the first hunk is compared.
+    diff = git(target, "diff", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", parents[1], rev,
+               "--", "CHANGELOG.md").splitlines()
+    hunk = False
     for line in diff:
-        if line.startswith(("---", "+++", "@@", "diff ", "index ")):
+        if line.startswith("@@"):
+            hunk = True
+            continue
+        if not hunk:
+            if not line.startswith(("diff --git ", "index ", "--- ", "+++ ")):
+                return None
+            continue
+        if line.startswith("\\"):
             continue
         if line.startswith("-") or (line.startswith("+") and line[1:] not in lines):
             return None
+    if not hunk:
+        return None
     return [note, "CHANGELOG.md"] + sorted(status)
 
 

@@ -509,7 +509,27 @@ class PublishedPins(unittest.TestCase):
                           ("npm rebuild --ignore-scripts", False), ("npm view x", False),
                           ("npm --silent ci", True), ("npm --prefix web ci", True), ("npm ci --ignore-scripts=false", True),
                           ("npm ci # --ignore-scripts", True), ("npm pack", True), ("npm --version", False)):
-            self.assertEqual(bool(garde.REPO_CODE.search(cmd)), runs, cmd)
+            self.assertEqual(garde.repo_code(cmd), runs, cmd)
+
+    def test_npm_commands_read_word_by_word(self):
+        """The npm reading of a step: options with one value each, readings that merge, the end of a command."""
+        for cmd, runs in (("npm --prefix web --silent ci", True), ("npm --prefix web extra ci", False),
+                          ("npm --prefix install", True), ("npm -! npm ci", True), ("npm --x=npm ci", True),
+                          ("npm ci; echo --ignore-scripts", True), ("npm ci --ignore-scripts; npm ci", True),
+                          ("npm ci --ignore-scripts && npm ci --ignore-scripts", False), ("npm - ci", False),
+                          ("npm ci\n--ignore-scripts", True), ("/usr/bin/npm ci", True), ("npm i18n", False),
+                          ("npm ci --ignore-scripts=true", False), ("npm ci --ignore-scriptsx", True),
+                          ("npm --a;b ci", True), ("npm --a b;c ci", False)):
+            self.assertEqual(garde.repo_code(cmd), runs, cmd)
+
+    def test_shell_step_reading_takes_linear_time(self):
+        """A long or crafted step does not slow the guard (CodeQL: a regular expression backtracked on `npm -! ` repeated)."""
+        for text in ("npm -! " * 20000, "npm " * 40000, "npm --x v " * 20000, "npm ci " * 20000 + "--ignore-scripts",
+                     "npm -x " * 20000 + "ci --ignore-scripts", "bash -x " * 20000, "./" * 40000, "sh " * 40000 + "-a",
+                     "python3 " * 40000, "a/" * 40000 + "b.sh"):
+            started = time.monotonic()
+            garde.repo_code(text)
+            self.assertLess(time.monotonic() - started, 1.0, text[:20])
 
     def test_npm_settings_read_through_a_link(self):
         """G7: an .npmrc that is a link is read where it ends."""
@@ -1147,9 +1167,9 @@ class Core(unittest.TestCase):
                 "npx something", "make", "cargo test --locked", "pip install -e ."]
         misses = ["npm ci --ignore-scripts", "echo hello", "python3 -m pip install x", "node -e 1", "git status"]
         for cmd in hits:
-            self.assertTrue(garde.REPO_CODE.search(cmd), cmd)
+            self.assertTrue(garde.repo_code(cmd), cmd)
         for cmd in misses:
-            self.assertFalse(garde.REPO_CODE.search(cmd), cmd)
+            self.assertFalse(garde.repo_code(cmd), cmd)
 
     def test_exception_windows(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3263,6 +3283,35 @@ class CarriedSignature(unittest.TestCase):
                                "CHANGELOG.md": self.log("v1.2.0", "v1.1.0").replace("x\n", "run: evil\n", 1)})
         h = commit(self.repo, "Release v1.2.0")
         self.assertIsNone(self.approval(s, m1, h)[1][0])
+
+    def test_a_release_commit_line_that_looks_like_a_diff_header_is_compared(self):
+        """A CHANGELOG.md line starting with `++` added, or one starting with `--` removed, is still compared."""
+        b0, s, m1, h = self.build(changie=True, after=None)
+        self.git("reset", "-q", "--hard", "HEAD^")
+        note = {".changes/v1.2.0.md": "## v1.2.0\n\nx\n", ".changes/unreleased/Fix-1.yaml": None}
+        write_tree(self.repo, note | {"CHANGELOG.md": self.log("v1.2.0")})
+        self.assertIsNotNone(garde.release_files(self.repo, commit(self.repo, "Release v1.2.0"), m1))  # the fixture
+        self.git("reset", "-q", "--hard", "HEAD^")
+        write_tree(self.repo, note | {"CHANGELOG.md": self.log("v1.2.0").replace("x\n", "x\n++ run: evil\n")})
+        self.assertIsNone(garde.release_files(self.repo, commit(self.repo, "Release v1.2.0"), m1))
+        self.git("reset", "-q", "--hard", "HEAD^")
+        write_tree(self.repo, {"CHANGELOG.md": self.log() + "-- kept\n"})
+        commit(self.repo, "a line to keep")
+        write_tree(self.repo, note | {"CHANGELOG.md": self.log("v1.2.0")})
+        self.assertIsNone(garde.release_files(self.repo, commit(self.repo, "Release v1.2.0"), m1))
+
+    def test_a_release_commit_changelog_binary_or_mode_does_not(self):
+        """A CHANGELOG.md with a NUL byte (git would call it binary) or a mode change is not a release commit."""
+        b0, s, m1, h = self.build(changie=True, after=None)
+        self.git("reset", "-q", "--hard", "HEAD^")
+        note = {".changes/v1.2.0.md": "## v1.2.0\n\nx\n", ".changes/unreleased/Fix-1.yaml": None}
+        write_tree(self.repo, note | {"CHANGELOG.md": "\0 anything\n" + self.log("v1.2.0")})
+        self.assertIsNone(garde.release_files(self.repo, commit(self.repo, "Release v1.2.0"), m1))
+        self.git("reset", "-q", "--hard", "HEAD^")
+        write_tree(self.repo, note | {"CHANGELOG.md": self.log("v1.2.0")})
+        path = os.path.join(self.repo, "CHANGELOG.md")
+        os.chmod(path, os.stat(path).st_mode | 0o100)    # owner execute only: git records the file as 100755
+        self.assertIsNone(garde.release_files(self.repo, commit(self.repo, "Release v1.2.0"), m1))
 
     def test_a_release_commit_a_workflow_reads_does_not(self):
         wf = self.WF1.replace("- run: scripts/run.sh", "- run: scripts/run.sh && cat CHANGELOG.md")
