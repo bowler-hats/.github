@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The guard runs the judge and the owner''s lock in one job, which still computes its own level with no third-party tool, so each pull request starts two jobs instead of three; a sensitive head the owner has signed is not sent to the judge again. The check run verrou no longer exists: a tool that waits for it by name must stop listing it.'
-time: 2026-12-28T08:55:00.000000000Z

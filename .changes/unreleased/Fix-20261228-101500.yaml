@@ -1,3 +1,0 @@
-kind: Fix
-body: The plugin's hook no longer takes for a push a plain sed that prints lines by number of a file whose name or text says push, such as the merge script. A session working ahead of the default branch could not read its own files; any other command that names a push, a Python program included, is still read as a push.
-time: 2026-12-28T10:15:00.000000000Z
