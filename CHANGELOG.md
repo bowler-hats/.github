@@ -2,6 +2,13 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.7.1 (2026-12-29)
+The guard checks that every action or shared workflow a pull request adds or moves is pinned to a published version of its repository, the one its comment names, and asks for the owner's signature otherwise. An action moved to another published version in a job that holds rights is judged, whoever opened the pull request.
+The shared version check compares a pull request with its base branch as it is now, not with the commit the event names. That commit can stay where it was after the base is merged into the branch, and the check then refused, as the pull request's own, what others had merged since.
+The shared delivery workflow no longer presents an image override as the way to roll back. It works only when the delivered compose still reads the variable; where the compose names its images by digest, setting it does nothing, and going back takes an earlier compose or a new version.
+The shared runner choice serves private repositories. For any other calling repository, or when the event does not say, it answers with GitHub's runner at once, as the shared image workflows do.
+The guard reads the result of its workflow check from its exit code, and holds an npm settings file to one plain form, a name and its value per line. An exclusion from the adoption delay, a fixed date, another settings file or another registry is refused.
+
 ## v1.7.0 (2026-12-29)
 In a private repository, the shared image workflows can build and publish on a self-hosted machine that has Docker, given by their new input runner, so that an image spends no GitHub minutes; a public repository, and the job that signs, now apart from the one that publishes, always stay on GitHub's runners. The runner choice counts the runners that hold every label asked for, and the starter kit gains the workflows of a repository that publishes an image.
 The guard's actionlint knows the label docker-vm, the organization's machine that builds container images, used alone. The guard still rates a job that runs there as a runner other than a GitHub-hosted one.
