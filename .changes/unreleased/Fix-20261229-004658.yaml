@@ -1,3 +1,0 @@
-kind: Fix
-body: When a pull request is larger than the judge's room, the judge reads the files a sensitive reason named first and tests last, and a file that does not fit is left out whole instead of cut. The files left out are named to the owner before signing.
-time: 2026-12-29T00:46:58.704494093Z
