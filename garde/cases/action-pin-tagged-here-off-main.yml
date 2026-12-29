@@ -1,0 +1,4 @@
+why: "GH-9. A tag of this repository counts only when its commit is on its main."
+tags: {"bowler-hats/.github": {"v9.9.9": "1111111111111111111111111111111111111111"}}
+patch: {".github/workflows/ci.yml": [["  check:\n", "  shared:\n    uses: bowler-hats/.github/.github/workflows/common-check.yml@1111111111111111111111111111111111111111 # v9.9.9\n    permissions:\n      contents: read\n  check:\n"]]}
+expect: {"level": "sensitive", "blocks": []}

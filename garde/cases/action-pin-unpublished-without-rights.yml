@@ -1,0 +1,4 @@
+why: "GH-9. The same rule in a job without rights."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1"}}
+patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n      - {uses: \"actions/checkout@2222222222222222222222222222222222222222\", with: {persist-credentials: false}}\n"]]}
+expect: {"level": "sensitive", "blocks": []}

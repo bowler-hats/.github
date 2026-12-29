@@ -11,4 +11,4 @@ shared:
         steps:
           - run: echo deliver
 patch: {.github/workflows/ci.yml: [["permissions: {}\n", ""], ["  check:\n", "  deliver:\n    uses: bowler-hats/.github/.github/workflows/deliver.yml@0123456789abcdef0123456789abcdef01234567\n  check:\n"]]}
-expect: {level: sensitive, blocks: [], warnings: 2}
+expect: {level: sensitive, blocks: [], warnings: 3}

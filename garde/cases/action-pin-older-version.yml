@@ -1,0 +1,5 @@
+why: "GH-9. An action goes back to an older published version, in a workflow the check does not need: judged, where a higher one stays ordinary."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v6.0.0": "1111111111111111111111111111111111111111"}}
+base: {".github/workflows/x.yml": "name: x\non: push\npermissions: {}\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"}
+patch: {".github/workflows/x.yml": [["3d3c42e5aac5ba805825da76410c181273ba90b1", "1111111111111111111111111111111111111111"]]}
+expect: {"level": "judged", "blocks": []}

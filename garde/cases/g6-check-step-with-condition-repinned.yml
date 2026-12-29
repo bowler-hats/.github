@@ -1,0 +1,5 @@
+why: "GH-9. A step of the check that already had a condition moves its action alone to another published version: judged, not blocked; the condition is not new."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1"}, "some/test-action": {"v3.0.0": "1111111111111111111111111111111111111111", "v3.1.0": "2222222222222222222222222222222222222222"}}
+base_patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n      - uses: some/test-action@1111111111111111111111111111111111111111\n        if: github.event_name == 'push'\n"]]}
+patch: {".github/workflows/ci.yml": [["some/test-action@1111111111111111111111111111111111111111", "some/test-action@2222222222222222222222222222222222222222"]]}
+expect: {"level": "judged", "blocks": []}

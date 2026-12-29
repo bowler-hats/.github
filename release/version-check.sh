@@ -77,13 +77,15 @@ nd=$(not_delivered)
 rc=0; printf '' | grep -Eq "$nd" 2>/dev/null || rc=$?
 [ "$rc" -le 1 ] || fail "NOT_DELIVERED is not a valid extended regex"
 # A failed comparison must not read as "nothing changed" (GH-96): no common ancestor, or any other error of git.
-git merge-base "$base" "$head" >/dev/null || fail "$head shares no history with the base $base: nothing to compare"
+fork=$(git merge-base "$base" "$head") || fail "$head shares no history with the base $base: nothing to compare"
 changed=$(git diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
 delivered=$(grep -Ev "$nd" <<<"$changed" | sed '/^$/d' || true)
 vbase=$(latest "$base"); vhead=$(latest "$head")
 
 if [ -z "$delivered" ]; then
-  [ "$vbase" = "$vhead" ] || fail "the version changes ($vbase -> $vhead) but no delivered path does"
+  # Against the commit the branch left the base at: a branch behind a release of the base changes no version itself.
+  vfork=$(latest "$fork")
+  [ "$vfork" = "$vhead" ] || fail "the version changes ($vfork -> $vhead) but no delivered path does"
   say "no delivered path changed: no version"
   exit 0
 fi
@@ -149,8 +151,8 @@ next=$(cd "$work" && "$CHANGIE" next auto 2>/dev/null) || fail "changie cannot c
 (cd "$work" && "$CHANGIE" batch auto >/dev/null && "$CHANGIE" merge >/dev/null) || fail "changie cannot batch the fragments before $rel"
 git -C "$work" add -A .changes CHANGELOG.md
 undated() { sed -E '/^index [0-9a-f]+\.\.[0-9a-f]+/d; s/[0-9]{4}-[0-9]{2}-[0-9]{2}/DATE/g'; }
-if ! diff <(git -C "$work" diff --cached --no-renames --no-ext-diff | undated) \
-  <(git diff --no-renames --no-ext-diff "$rel^" "$rel" | undated) >&2; then
+if ! diff <(git -C "$work" diff --cached --no-renames --no-ext-diff --text | undated) \
+  <(git diff --no-renames --no-ext-diff --text "$rel^" "$rel" | undated) >&2; then
   fail "release commit $rel is not what changie writes from the fragments before it (notes edited by hand?): run tools/pret.sh again"
 fi
 say "$v, computed by changie"

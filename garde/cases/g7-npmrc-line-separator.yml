@@ -1,0 +1,3 @@
+why: "G7. Only CR and LF end a line, as for npm: the delay is no longer set."
+patch: {.npmrc: [["min-release-age=3", "fund=x\u2028min-release-age=3"]]}
+expect: {level: ordinary, blocks: [G7]}

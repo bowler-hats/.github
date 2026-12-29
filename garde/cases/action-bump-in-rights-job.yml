@@ -1,4 +1,4 @@
-why: "Ordinary, as designed: Renovate bumps a pinned action in a job that holds rights (with its delay)."
-author: "renovate[bot]"
+why: "GH-9. A pinned action of a job that holds rights moves to another published version: judged, whoever opened the pull request."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.2": "1111111111111111111111111111111111111111"}}
 patch: {".github/workflows/ci.yml": [["  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n", "  release:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@1111111111111111111111111111111111111111 # v7.0.2\n"]]}
-expect: {"level": "ordinary", "blocks": []}
+expect: {"level": "judged", "blocks": []}

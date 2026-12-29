@@ -1,0 +1,5 @@
+why: "GH-9. A comment may name a major version alone: any version under it conforms."
+tags: {"actions/checkout": {"v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7": "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.2": "1111111111111111111111111111111111111111"}}
+base_patch: {".github/workflows/ci.yml": [["      - run: echo check\n", "      - run: echo check\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n"]]}
+patch: {".github/workflows/ci.yml": [["checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n", "checkout@1111111111111111111111111111111111111111 # v7\n"]]}
+expect: {"level": "judged", "blocks": []}
