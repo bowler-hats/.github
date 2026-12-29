@@ -3210,7 +3210,8 @@ def judge_parts(a, base, head):
     for i, path in enumerate(a.judge_files):
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
-        test = bool(TEST_PATH.search(path))
+        test = bool(TEST_PATH.search(path)) and not path.startswith(".github/") and \
+            not path.endswith(("action.yml", "action.yaml"))
         text = "=== %s (diff against the base)\n%s" % (path, diff)
         if ht and path.endswith((".yml", ".yaml")) and not test:
             text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
@@ -3237,12 +3238,21 @@ def judge_text(a, base, head):
     return "\n\n".join(text for _, text in judge_parts(a, base, head))
 
 
-def unjudged_line(a):
-    """The files the judge did not read, for the owner (summary, annotation, verrou's message), or ''."""
+def unjudged_line(a, room=None):
+    """The files the judge did not read, for the owner (summary, verrou's message: all of them; the annotation: as many
+    as `room` characters hold, then how many more, said in the summary), or ''."""
     if not a.unjudged:
         return ""
-    return "not read by the judge, for want of room (over %d characters): %s" % (
-        JUDGE_LIMIT, ", ".join("`%s` (%d characters)" % u for u in a.unjudged))
+    names, left = [], list(a.unjudged)
+    while left:
+        name = "`%s` (%d characters)" % left[0]
+        if room is not None and names and sum(len(n) + 2 for n in names) + len(name) > room:
+            break
+        names.append(name)
+        left.pop(0)
+    more = " and %d more, listed in the summary of this job" % len(left) if left else ""
+    return "not read by the judge, for want of room (over %d characters), %d file(s): %s%s" % (
+        JUDGE_LIMIT, len(a.unjudged), ", ".join(names), more)
 
 
 def judge_payload(a, target, base_rev, head_rev):
@@ -3255,8 +3265,8 @@ def judge_payload(a, target, base_rev, head_rev):
         facts = ("Checked by the guard on GitHub, not claimed by the pull request: these pinned commits are published "
                  "by the repository of their action.\n%s\n\n" % "\n".join("- " + f for f in a.facts))
     if left:
-        facts += ("Files of the pull request not sent to you for want of room (the owner reviews them): %s\n\n" %
-                  ", ".join(path for path, _ in left))
+        facts += ("%d file(s) of the pull request were not sent to you for want of room; the owner reviews them.\n\n" %
+                  len(left))
     return "%s<%s>\n%s\n</%s>" % (facts, tag, text, tag)
 
 
@@ -3590,7 +3600,8 @@ def judge(a, ev, target, garde_dir=None):
     tail = ["", unjudged[0].upper() + unjudged[1:] + "."] if unjudged else []
     summary("\n".join(lines + ["- " + s for s in said] + tail))
     # tools/pret.sh hands this line to the owner; what the judge did not read comes first, never cut by one_line
-    print("::notice title=garde juge opinion::" + one_line(" / ".join(([unjudged] if unjudged else []) + said)))
+    short = unjudged_line(a, room=600)
+    print("::notice title=garde juge opinion::" + one_line(" / ".join(([short] if short else []) + said)))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")
@@ -3600,12 +3611,15 @@ def judge(a, ev, target, garde_dir=None):
 
 # ---------------------------------------------------------------- a signature carried to a head brought up to date
 
-def release_stripped(target, rev):
+def release_stripped(target, rev, base):
     """`rev` without its last commit when that commit is the release commit tools/pret.sh writes in a repository that
     versions with changie: one parent, a subject that starts with "Release v", only `.changes/` and `CHANGELOG.md`
-    touched (version-check, part of the required `check`, holds its content to what changie makes). Else `rev`."""
+    touched (version-check, part of the required `check`, holds its content to what changie makes). The repository
+    versions with changie when `base` (the base branch, not the pull request) has `.changie.yaml`, the same as the
+    commit before the release: a pull request that adds or changes it gets no release commit left out. Else `rev`."""
     parents = git(target, "rev-list", "--parents", "-n", "1", rev).split()
-    if len(parents) != 2 or Tree(target, parents[1]).read(".changie.yaml") is None:
+    config = Tree(target, base).read(".changie.yaml")
+    if len(parents) != 2 or config is None or Tree(target, parents[1]).read(".changie.yaml") != config:
         return rev
     files = git(target, "diff", "--name-only", "--no-renames", parents[1], rev).splitlines()
     subject = git(target, "log", "-1", "--format=%s", rev).strip()
@@ -3645,10 +3659,10 @@ def carry_check(a, ev, target, garde_dir, signed):
     if new_base == old_base:
         return "the base it was merged with did not move: the head holds commits of its own"
     merged = subprocess.run(["git", "-C", target, "merge-tree", "--write-tree", "--no-messages",
-                             release_stripped(target, signed), new_base], capture_output=True, text=True)
+                             release_stripped(target, signed, old_base), new_base], capture_output=True, text=True)
     if merged.returncode:
         return "merging it with the base again does not merge cleanly"
-    if merged.stdout.split()[0] != git(target, "rev-parse", release_stripped(target, head) + "^{tree}").strip():
+    if merged.stdout.split()[0] != git(target, "rev-parse", release_stripped(target, head, new_base) + "^{tree}").strip():
         return "the head holds more than that commit brought up to date with the base"
     old = analyse(target, old_base, signed, ev["repo"], ev["repo_id"], garde_dir, private=ev.get("private"),
                   online=True)
@@ -3658,10 +3672,18 @@ def carry_check(a, ev, target, garde_dir, signed):
         return "its level or reasons were not the head's (%s, %d reasons; now %s, %d)" % (
             old.level, len(old.reasons), a.level, len(a.reasons))
     moved = git(target, "diff", "--name-only", "--no-renames", old_base, new_base).splitlines()
-    named = "\n".join(Tree(target, head).read(p) or "" for p in a.changed
-                      if p.startswith(".github/") and p.endswith((".yml", ".yaml")))
-    hit = [p for p in moved if p in a.judge_files or p.startswith(".github/") or p.endswith("action.yml")
-           or p.endswith("action.yaml") or (p in named)]
+    tree = Tree(target, head)
+    workflows = [p for p in a.changed if p.startswith(".github/") and p.endswith((".yml", ".yaml"))]
+    named = "\n".join(tree.read(p) or "" for p in workflows)
+    started = set()
+    for p in workflows:
+        wf = load_yaml(tree.read(p))
+        jobs = wf.get("jobs") if isinstance(wf, dict) else None
+        for job in (jobs.values() if isinstance(jobs, dict) else []):
+            if isinstance(job, dict):
+                started |= set(started_files(job, moved, wf, tree))
+    hit = [p for p in moved if p in a.judge_files or p in started or p.startswith(".github/")
+           or p.endswith(("action.yml", "action.yaml")) or p in named]
     if hit:
         return "the base changed what the pull request reads, runs or calls: %s" % ", ".join(hit[:10])
     return None
@@ -3670,7 +3692,8 @@ def carry_check(a, ev, target, garde_dir, signed):
 def approval_of(a, ev, target, garde_dir, comments, who):
     """(found, how, notes): the owner's approval of the head, or of an earlier head carried to it (GH-115)."""
     found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
-    if found or target is None:
+    # Not in a merge queue: a sensitive pull request is merged without it (README), its commit is not a head.
+    if found or target is None or ev.get("action") == "merge_group":
         return found, how, []
     notes = []
     for signed in signed_heads(comments, ev["head_sha"]):
