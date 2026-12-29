@@ -3198,6 +3198,7 @@ JUDGE_LIMIT = 150000
 
 # A test or an attack case, by its path in any repository: read after the code, as a diff only (GH-119). Its changed
 # lines stay in that diff, so a test weakened or removed is still seen; only the copy of the whole file is left out.
+WORKFLOW_OR_ACTION = re.compile(r"(^|/)\.github/|(^|/)action\.ya?ml$")
 TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/|(^|/)test_[^/]*$|_test\.[^/.]+$"
                        r"|\.(test|spec)\.[^/.]+$", re.I)
 
@@ -3210,8 +3211,7 @@ def judge_parts(a, base, head):
     for i, path in enumerate(a.judge_files):
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
-        test = bool(TEST_PATH.search(path)) and not path.startswith(".github/") and \
-            not path.endswith(("action.yml", "action.yaml"))
+        test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
         text = "=== %s (diff against the base)\n%s" % (path, diff)
         if ht and path.endswith((".yml", ".yaml")) and not test:
             text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
@@ -3246,6 +3246,8 @@ def unjudged_line(a, room=None):
     names, left = [], list(a.unjudged)
     while left:
         name = "`%s` (%d characters)" % left[0]
+        if room is not None and len(name) > room:
+            name = "`…%s` (%d characters)" % (left[0][0][-(room // 2):], left[0][1])
         if room is not None and names and sum(len(n) + 2 for n in names) + len(name) > room:
             break
         names.append(name)
@@ -3611,22 +3613,48 @@ def judge(a, ev, target, garde_dir=None):
 
 # ---------------------------------------------------------------- a signature carried to a head brought up to date
 
-def release_stripped(target, rev, base):
-    """`rev` without its last commit when that commit is the release commit tools/pret.sh writes in a repository that
-    versions with changie: one parent, a subject that starts with "Release v", only `.changes/` and `CHANGELOG.md`
-    touched (version-check, part of the required `check`, holds its content to what changie makes). The repository
-    versions with changie when `base` (the base branch, not the pull request) has `.changie.yaml`, the same as the
-    commit before the release: a pull request that adds or changes it gets no release commit left out. Else `rev`."""
+RELEASE_SUBJECT = re.compile(r"Release (v\d+\.\d+\.\d+)")
+
+
+def release_files(target, rev, base):
+    """The files of `rev`'s last commit when it is exactly the release commit `changie batch` and `changie merge` make
+    (tools/pret.sh) in a repository that versions with changie, else None. Exactly: one parent; the subject
+    `Release vX.Y.Z` and nothing else; `.changes/vX.Y.Z.md` added; `CHANGELOG.md` changed by added lines only, each a
+    line of that file or empty; nothing else but fragments removed from `.changes/unreleased/`. The repository versions
+    with changie when `base` (the base branch, not the pull request) has `.changie.yaml`, the same as the commit before
+    the release: a pull request that adds or changes it gets no release commit left out. What these files may still do
+    is checked by the caller (a workflow that reads them)."""
     parents = git(target, "rev-list", "--parents", "-n", "1", rev).split()
     config = Tree(target, base).read(".changie.yaml")
     if len(parents) != 2 or config is None or Tree(target, parents[1]).read(".changie.yaml") != config:
+        return None
+    m = RELEASE_SUBJECT.fullmatch(git(target, "log", "-1", "--format=%B", rev).strip())
+    if not m:
+        return None
+    note = ".changes/%s.md" % m.group(1)
+    status = {}
+    for line in git(target, "diff", "--name-status", "--no-renames", parents[1], rev).splitlines():
+        kind, _, path = line.partition("\t")
+        status[path] = kind
+    if status.pop(note, None) != "A" or status.pop("CHANGELOG.md", None) != "M":
+        return None
+    if any(kind != "D" or not re.fullmatch(r"\.changes/unreleased/[^/]+\.ya?ml", path) for path, kind in status.items()):
+        return None
+    lines = set((Tree(target, rev).read(note) or "").splitlines()) | {""}
+    diff = git(target, "diff", "--no-color", "--unified=0", parents[1], rev, "--", "CHANGELOG.md").splitlines()
+    for line in diff:
+        if line.startswith(("---", "+++", "@@", "diff ", "index ")):
+            continue
+        if line.startswith("-") or (line.startswith("+") and line[1:] not in lines):
+            return None
+    return [note, "CHANGELOG.md"] + sorted(status)
+
+
+def release_stripped(target, rev, base):
+    """`rev` without its last commit when that commit is a release commit (release_files), else `rev`."""
+    if release_files(target, rev, base) is None:
         return rev
-    files = git(target, "diff", "--name-only", "--no-renames", parents[1], rev).splitlines()
-    subject = git(target, "log", "-1", "--format=%s", rev).strip()
-    if files and subject.startswith("Release v") and all(f == "CHANGELOG.md" or f.startswith(".changes/")
-                                                         for f in files):
-        return parents[1]
-    return rev
+    return git(target, "rev-parse", rev + "^").strip()
 
 
 def signed_heads(comments, head_sha):
@@ -3672,6 +3700,9 @@ def carry_check(a, ev, target, garde_dir, signed):
         return "its level or reasons were not the head's (%s, %d reasons; now %s, %d)" % (
             old.level, len(old.reasons), a.level, len(a.reasons))
     moved = git(target, "diff", "--name-only", "--no-renames", old_base, new_base).splitlines()
+    # The release commits left out: nothing the pull request reads, runs or names may be in them either.
+    for rev, base in ((signed, old_base), (head, new_base)):
+        moved += [p for p in (release_files(target, rev, base) or []) if p not in moved]
     tree = Tree(target, head)
     workflows = [p for p in a.changed if p.startswith(".github/") and p.endswith((".yml", ".yaml"))]
     named = "\n".join(tree.read(p) or "" for p in workflows)
@@ -3682,10 +3713,9 @@ def carry_check(a, ev, target, garde_dir, signed):
         for job in (jobs.values() if isinstance(jobs, dict) else []):
             if isinstance(job, dict):
                 started |= set(started_files(job, moved, wf, tree))
-    hit = [p for p in moved if p in a.judge_files or p in started or p.startswith(".github/")
-           or p.endswith(("action.yml", "action.yaml")) or p in named]
+    hit = [p for p in moved if p in a.judge_files or p in started or WORKFLOW_OR_ACTION.search(p) or p in named]
     if hit:
-        return "the base changed what the pull request reads, runs or calls: %s" % ", ".join(hit[:10])
+        return "the base or a release commit changed what the pull request reads, runs or calls: %s" % ", ".join(hit[:10])
     return None
 
 
