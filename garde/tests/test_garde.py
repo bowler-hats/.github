@@ -3324,7 +3324,7 @@ class Event(unittest.TestCase):
                 json.dump(payload, f)
             self.addCleanup(os.remove, f.name)
             with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": f.name, "GITHUB_EVENT_NAME": "pull_request"}), \
-                    mock.patch.object(garde, "lock", lambda a, ev, g: seen.update(ev) or 0):
+                    mock.patch.object(garde, "lock", lambda a, ev, g, target=None: seen.update(ev) or 0):
                 garde.main(["verrou", "--target", repo, "--garde", garde_dir(tmp)])
             self.assertEqual(seen["base"], newer)
 
