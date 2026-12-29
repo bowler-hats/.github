@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.8.0 (2026-12-29)
+The settings GitHub keeps per repository are one data file, kit/repo-settings.json, that the kit sends and reads back, and that the organization's control will compare; GitHub's auto-merge joins it, off. Two hand-kept copies of the list had already drifted apart once.
+
 ## v1.7.1 (2026-12-29)
 The guard checks that every action or shared workflow a pull request adds or moves is pinned to a published version of its repository, the one its comment names, and asks for the owner's signature otherwise. An action moved to another published version in a job that holds rights is judged, whoever opened the pull request.
 The shared version check compares a pull request with its base branch as it is now, not with the commit the event names. That commit can stay where it was after the base is merged into the branch, and the check then refused, as the pull request's own, what others had merged since.

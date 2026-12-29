@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -9,16 +10,17 @@ import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SCRIPT = os.path.join(ROOT, "kit", "repo-settings.sh")
+SETTINGS = os.path.join(ROOT, "kit", "repo-settings.json")
 
 # A fake gh: logs its arguments, keeps one JSON state per repository, answers GET, PATCH and POST.
 FAKE = r'''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
 open(os.environ["FAKE_LOG"], "a").write(json.dumps(args) + "\n")
 state = json.load(open(os.environ["FAKE_STATE"]))
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 path = args[1] if args[1] != "-X" else args[3]
-fields = {}
+fields = json.load(open(args[args.index("--input") + 1])) if "--input" in args else {}
 for i, a in enumerate(args):
     if a in ("-f", "-F"):
         k, v = args[i + 1].split("=", 1)
@@ -26,7 +28,7 @@ for i, a in enumerate(args):
 if method == "POST":
     if os.environ.get("FAKE_POST_FAILS") == "1":
         sys.exit(1)
-    state[fields["name"]] = {"delete_branch_on_merge": False, "allow_squash_merge": True, "allow_merge_commit": True,
+    state[fields["name"]] = {"delete_branch_on_merge": False, "allow_squash_merge": True, "allow_merge_commit": True, "allow_auto_merge": False,
                              "allow_rebase_merge": True, "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
                              "squash_merge_commit_message": "COMMIT_MESSAGES"}
     state[fields["name"]].update({k: v for k, v in fields.items() if k not in ("name", "visibility")})
@@ -40,13 +42,9 @@ if method == "PATCH":
     if os.environ.get("FAKE_IGNORE_PATCH") != "1":
         state[repo].update(fields)
     json.dump(state, open(os.environ["FAKE_STATE"], "w")); print("1"); sys.exit(0)
-r = state[repo]
-if "--jq" in args and args[args.index("--jq") + 1] == ".id":
-    print("1"); sys.exit(0)
-# the read-back expression: every field it names, in its order, as jq would print them
-expr = args[args.index("--jq") + 1]
-names = re.findall(r"\\\(\.(\w+)\)", expr)
-print(" ".join(str(r[n]).lower() if isinstance(r[n], bool) else r[n] for n in names))
+# gh evaluates --jq itself; jq reads the same expressions
+p = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(dict(state[repo], id=1)), text=True)
+sys.exit(p.returncode)
 '''
 
 
@@ -59,7 +57,7 @@ class RepoSettings(unittest.TestCase):
         os.chmod(self.gh, os.stat(self.gh).st_mode | stat.S_IEXEC)
         self.state = os.path.join(self.dir, "state.json")
         self.log = os.path.join(self.dir, "log")
-        self.write({"old": {"delete_branch_on_merge": False, "allow_squash_merge": True, "allow_merge_commit": True,
+        self.write({"old": {"delete_branch_on_merge": False, "allow_squash_merge": True, "allow_merge_commit": True, "allow_auto_merge": False,
                             "allow_rebase_merge": True, "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
                             "squash_merge_commit_message": "COMMIT_MESSAGES"}})
 
@@ -78,16 +76,47 @@ class RepoSettings(unittest.TestCase):
     def test_existing_repository_is_set_and_read_back(self):
         p = self.run_script("old")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("old: true true false false PR_TITLE PR_BODY", p.stdout)
-        patch = [c for c in self.calls() if "PATCH" in c][0]
-        self.assertIn("delete_branch_on_merge=true", patch)
-        self.assertEqual(patch[patch.index("delete_branch_on_merge=true") - 1], "-F")  # a JSON boolean, not a string
+        self.assertIn("old: settings applied and read back", p.stdout)
+        with open(self.state) as f, open(SETTINGS) as g:
+            state, wanted = json.load(f)["old"], json.load(g)
+        self.assertEqual({k: state[k] for k in wanted}, wanted)
+
+    def test_the_list(self):
+        # A change here changes every repository of the organization, and what its control calls right.
+        with open(SETTINGS) as f:
+            self.assertEqual(json.load(f), {
+                "allow_auto_merge": False, "allow_merge_commit": False, "allow_rebase_merge": False,
+                "allow_squash_merge": True, "delete_branch_on_merge": True,
+                "squash_merge_commit_message": "PR_BODY", "squash_merge_commit_title": "PR_TITLE"})
+
+    def test_each_setting_not_kept_is_named(self):
+        with open(SETTINGS) as f:
+            wanted = json.load(f)
+        for key, value in wanted.items():
+            wrong = (not value) if isinstance(value, bool) else "OTHER"
+            for got in (dict(wanted, **{key: wrong}), {k: v for k, v in wanted.items() if k != key}):
+                self.write({"old": got})
+                p = self.run_script("old", FAKE_IGNORE_PATCH="1")
+                self.assertEqual(p.returncode, 1, key)
+                self.assertRegex(p.stderr, rf": {key}=(true|false|OTHER|null)\n$")
+
+    def test_the_list_missing_empty_or_broken(self):
+        for content, code in ((None, 2), ("", 2), ("{}", 1), ("{", 1)):
+            with tempfile.TemporaryDirectory() as d:
+                script = shutil.copy(SCRIPT, d)
+                if content is not None:
+                    with open(os.path.join(d, "repo-settings.json"), "w") as f:
+                        f.write(content)
+                e = dict(os.environ, GH=self.gh, FAKE_STATE=self.state, FAKE_LOG=self.log, ORG="org")
+                p = subprocess.run(["bash", script, "old"], capture_output=True, text=True, env=e)
+                self.assertEqual(p.returncode, code, (content, p.stderr))
+                self.assertNotIn("applied", p.stdout)
 
     def test_create_then_set(self):
         p = self.run_script("--create", "private", "fresh")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(any("POST" in c and "visibility=private" in c and "auto_init=true" in c for c in self.calls()))
-        self.assertIn("fresh: true true false false PR_TITLE PR_BODY", p.stdout)
+        self.assertIn("fresh: settings applied and read back", p.stdout)
 
     def test_create_skips_an_existing_repository(self):
         p = self.run_script("--create", "public", "old")
@@ -97,13 +126,13 @@ class RepoSettings(unittest.TestCase):
     def test_setting_not_kept_fails(self):
         p = self.run_script("old", FAKE_IGNORE_PATCH="1")
         self.assertEqual(p.returncode, 1)
-        self.assertIn("expected", p.stderr)
+        self.assertIn("read back with another value", p.stderr)
 
     def test_missing_repository_fails_but_others_go_on(self):
         p = self.run_script("missing", "old")
         self.assertEqual(p.returncode, 1)
         self.assertIn("missing: settings not applied", p.stderr)
-        self.assertIn("old: true true false false PR_TITLE PR_BODY", p.stdout)
+        self.assertIn("old: settings applied and read back", p.stdout)
 
     def test_usage(self):
         self.assertEqual(self.run_script().returncode, 2)
@@ -111,11 +140,6 @@ class RepoSettings(unittest.TestCase):
         for bad in ("org/x", "x?y", "-x", "..", ""):
             self.assertEqual(self.run_script(bad).returncode, 2, bad)
         self.assertEqual(self.run_script("old", "--create", "public").returncode, 2)
-
-    def test_creation_carries_the_settings(self):
-        self.run_script("--create", "public", "fresh")
-        post = [c for c in self.calls() if "POST" in c][0]
-        self.assertIn("delete_branch_on_merge=true", post)
 
     def test_creation_failure(self):
         p = self.run_script("--create", "private", "fresh", FAKE_POST_FAILS="1")
