@@ -1752,6 +1752,7 @@ def renovate_relaxed(a, bj, hj, hpath, blocked):
 NPM_LINE = re.compile(r"""[ \t]*([A-Za-z0-9_-]+|(?://|@)[A-Za-z0-9_:/.-]+)[ \t]*"""
                       r"""(?:(=)((?:(?![#;"'\\])[\t -~])*)(?:[#;][^\u2028\u2029]*)?|[#;][^=\u2028\u2029]*)?""")
 NPM_BLANK = re.compile(r"[ \t]*(?:[#;].*)?", re.S)
+NPM_LINK = re.compile(r"(?:\.\./)*(?:(?!\.\.?/)[A-Za-z0-9_.@-]+/)*\.npmrc")
 NPM_DAYS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6})?")
 # Settings that change nothing in what npm installs or runs; another one is judged.
 NPM_PLAIN = ("min-release-age", "ignore-scripts", "allow-git", "allow-remote", "fund", "loglevel", "progress", "color",
@@ -1773,12 +1774,13 @@ def npm_settings(text):
 
 
 def npm_file(tree, path):
-    """The text npm reads at a path of a tree, through its links; None when nothing is there. A link that ends on no
-    file of the repository is a line in another form."""
-    if path not in tree.paths:
-        return None
-    end = tree_realpath(tree, path)[0]
-    return tree.read(end) if end in tree.paths else "[a link to %s]" % end
+    """The text npm reads at a path of a tree; None when nothing is there. A link is held to one plain form too: up
+    the folders, then down to another .npmrc that is a file; any other is a line in another form."""
+    text = tree.read(path)
+    if text is None or not tree.objects.get(path, "").startswith("120000 "):
+        return text
+    end = os.path.normpath(os.path.join(os.path.dirname(path), text)) if NPM_LINK.fullmatch(text) else ""
+    return tree.read(end) if tree.objects.get(end, "").startswith("100") else "[a link to %s]" % text[:60]
 
 
 def npm_floor(text):
@@ -1821,7 +1823,7 @@ def relaxations(a, base, head, exceptions):
 
     for path in sorted(p for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"):
         bt, ht = npm_file(base, path), npm_file(head, path)
-        if bt == ht:
+        if bt == ht and not (ht or "").startswith("[a link to "):       # such a link is refused as long as it is there
             continue
         if bt is None:
             # A new .npmrc in a sub-folder overrides the root one for that folder.

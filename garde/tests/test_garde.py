@@ -337,12 +337,13 @@ class PublishedPins(unittest.TestCase):
                 (flat.replace("age=3", "age=nan"), True, "ordinary"), (flat.replace("age=3", "age=inf"), True, "ordinary"),
                 (flat.replace("age=3", "age=3_0"), True, "ordinary"), (flat.replace("age=3", "age"), True, "ordinary"),
                 (flat.replace("git=none", "git"), True, "ordinary"),
+                (flat.replace("remote=none", "remote=all"), True, "ordinary"),
                 (flat.replace("allow-git=none", "allow-git[]=none"), True, "ordinary"),
                 *((flat + line + "\nfund=false\n", True, "ordinary") for line in (
                     "[x", "[a]b=1", " [x]", "[x] # c", "[allow-git.x]", "omit[]=dev", "fund='false'", "fu\\nd=x", "\ufefffund=x",
                     "before=2026-01-01", "min-release-age-exclude=x", "globalconfig=./x", "userconfig=./x",
                     "@corp:registry=https://registry.example.org/", "registry=${X}", "allow-git.x=null", "engine-strict # a=b",
-                    "fund=x # \u2028"))):
+                    "fund=x # \u2028", "fund # \u2028", 'fund="x"', "fund=x\\", "fund=\u00e9", "fund=\x0bx"))):
             with self.subTest(text=text[-60:]), tempfile.TemporaryDirectory() as tmp:
                 repo = new_repo(tmp)
                 write_tree(repo, {".npmrc": flat})
@@ -360,6 +361,9 @@ class PublishedPins(unittest.TestCase):
                 (plain.replace("=true", "='true'"), plain.replace("=true", "=false"), True, "ordinary"),
                 (plain + "[x]\nmin-release-age=0\n", plain.replace("=3", "=0"), True, "ordinary"),
                 (plain.replace("=3", "=7") + "[x]\n", plain, True, "ordinary"),
+                (plain.replace("git=none", "git='none'"), plain.replace("git=none", "git=all"), True, "ordinary"),
+                (plain.replace("remote=none", "remote='none'"), plain.replace("remote=none", "remote=all"), True,
+                 "ordinary"),
                 (plain + "omit=dev\n", plain, False, "judged")):
             with self.subTest(was=was, now=now), tempfile.TemporaryDirectory() as tmp:
                 repo = new_repo(tmp)
@@ -373,12 +377,26 @@ class PublishedPins(unittest.TestCase):
         """G7: an .npmrc that is a link is read where it ends."""
         plain = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
         for name, target, change, blocked in (
-                ("to the root one", "../.npmrc", {}, False), ("to nothing", "../none", {}, True),
-                ("out of the repository", "/etc/npmrc", {}, True), ("to a loop", ".npmrc", {}, True),
-                ("to weaker settings", "conf", {}, True), ("its end changes", "good", {"web/good": "fund=x\n"}, True)):
+                ("to the root one", "../.npmrc", {}, False), ("down a folder", "good/.npmrc", {}, False),
+                ("to nothing", "../none/.npmrc", {}, True), ("absolute", "/.npmrc", {}, True),
+                ("to a loop", ".npmrc", {}, True), ("to a file of another name", "good/conf", {}, True),
+                ("by a folder that is not there", "none/../good/.npmrc", {}, True),
+                ("by a file", "../.npmrc/../.npmrc", {}, True), ("with a slash at its end", "../.npmrc/", {}, True),
+                ("out and back", "../../target/.npmrc", {}, True), ("by a linked folder", "to/.npmrc", {}, True),
+                ("to a link", "again/.npmrc", {}, True), ("to weaker settings", "weak/.npmrc", {}, True),
+                ("to a link whose text reads as settings", "odd/.npmrc", {}, True),
+                ("an old link of another form", "good/conf", {"README.md": "x\n"}, True),
+                ("an old link of the plain form", "good/.npmrc", {"README.md": "x\n"}, False),
+                ("its end changes", "good/.npmrc", {"web/good/.npmrc": "fund=x\n"}, True)):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 repo = new_repo(tmp)
-                write_tree(repo, {".npmrc": plain, "web/conf": "min-release-age=0\n", "web/good": plain})
+                write_tree(repo, {".npmrc": plain, "web/weak/.npmrc": "min-release-age=0\n", "web/good/.npmrc": plain,
+                                  "web/good/conf": plain, "web/again/x": "x"})
+                os.symlink("good", os.path.join(repo, "web", "to"))
+                if target == "odd/.npmrc":
+                    os.makedirs(os.path.join(repo, "web", "odd"))
+                    os.symlink(plain, os.path.join(repo, "web", "odd", ".npmrc"))
+                os.symlink("../../.npmrc", os.path.join(repo, "web", "again", ".npmrc"))
                 if change:
                     os.symlink(target, os.path.join(repo, "web", ".npmrc"))
                 base = commit(repo, "base")
@@ -387,7 +405,7 @@ class PublishedPins(unittest.TestCase):
                 else:
                     os.symlink(target, os.path.join(repo, "web", ".npmrc"))
                 a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
-                self.assertEqual({b[0] for b in a.blocks}, {"G7"} if blocked else set(), a.blocks)
+                self.assertEqual(any(b[0] == "G7" and b[1].startswith("web/.npmrc") for b in a.blocks), blocked, a.blocks)
 
     def test_a_link_is_followed_name_by_name(self):
         """`..` in a link leaves the folder another link leads to; the file it ends on counts as the action."""
