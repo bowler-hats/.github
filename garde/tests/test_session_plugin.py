@@ -284,7 +284,7 @@ class Manifest(unittest.TestCase):
     def test_hooks_file(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
-        self.assertEqual(set(hooks), {"PreToolUse"})
+        self.assertEqual(set(hooks), {"PreToolUse", "SessionStart"})
         [group] = [g for g in hooks["PreToolUse"] if "session_guard" in json.dumps(g)]
         self.assertEqual(group["matcher"], "^(Agent|Task)$")
         [h] = group["hooks"]
@@ -308,6 +308,52 @@ class Manifest(unittest.TestCase):
 
     def test_standard_library_only(self):
         with open(HOOK, encoding="utf-8") as f:
+            src = f.read()
+        imports = {line.split()[1].split(".")[0] for line in src.splitlines() if line.startswith(("import ", "from "))}
+        self.assertEqual(imports - set(sys.stdlib_module_names), set())
+
+
+class NpmAge(unittest.TestCase):
+    """The session-start check of npm (hooks/npm_age.py): one line when npm would ignore the delay, nothing otherwise."""
+    SCRIPT = os.path.join(PLUGIN, "hooks", "npm_age.py")
+
+    def run_with(self, npm):
+        with tempfile.TemporaryDirectory() as d:
+            if npm is not None:
+                path = os.path.join(d, "npm")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\n" + npm)
+                os.chmod(path, 0o755)
+            env = {"PATH": d, "HOME": d}
+            p = subprocess.run([sys.executable, "-I", self.SCRIPT], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout
+
+    def test_old_npm_says_one_line(self):
+        out = self.run_with('[ "$1" = --version ] && echo 10.9.9 || echo 3\n')
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("npm 10.9.9 ignores min-release-age", out)
+
+    def test_npm_without_delay_says_one_line(self):
+        for age in ("null", "0", "", "x"):
+            out = self.run_with(f'[ "$1" = --version ] && echo 11.21.3 || echo "{age}"\n')
+            self.assertEqual(len(out.splitlines()), 1, age)
+            self.assertIn("has no min-release-age", out)
+
+    def test_silent_when_fine_absent_or_unreadable(self):
+        self.assertEqual(self.run_with('[ "$1" = --version ] && echo 11.21.3 || echo 3\n'), "")
+        self.assertEqual(self.run_with('[ "$1" = --version ] && echo 11.10.0 || echo 0.5\n'), "")
+        self.assertEqual(self.run_with(None), "")                       # no npm: nothing to say
+        self.assertEqual(self.run_with("exit 1\n"), "")                  # npm that fails: not this check's business
+        self.assertEqual(self.run_with("echo garbage\n"), "")
+
+    def test_hook_entry(self):
+        with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
+            [group] = json.load(f)["hooks"]["SessionStart"]
+        [h] = group["hooks"]
+        self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/npm_age.py"')
+        self.assertEqual(h["onFailure"], "continue")    # never blocks a session
+        with open(self.SCRIPT, encoding="utf-8") as f:
             src = f.read()
         imports = {line.split()[1].split(".")[0] for line in src.splitlines() if line.startswith(("import ", "from "))}
         self.assertEqual(imports - set(sys.stdlib_module_names), set())

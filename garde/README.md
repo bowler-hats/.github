@@ -83,10 +83,13 @@ One asynchronous `PreToolUse` handler on `Agent` and `Task` (in `hooks/hooks.jso
 
 The control ids are shared with the maintainers' rules and journals, so they stay as they are.
 
+
 - Definitions are looked up in the `.claude/agents/` folders of the session's folder and of each parent up to its git root (nearest first), then `~/.claude/agents/` (or `$CLAUDE_CONFIG_DIR/agents/`), by frontmatter `name` or file name; for `plugin:name`, first this plugin's own `agents/` when the name is `garde` (read from the copy that runs the script, wherever the session loaded it from; another plugin also named `garde` would be credited with this copy's definitions), then an `agents/` folder at the root of an installed plugin of that name (manifest `name`, else folder name) under `~/.claude/plugins/` (installed copies; `marketplaces/`, which holds sources that may not be installed, is not read), the most recently changed copy when there are several. Only regular files are read, at most 64 KiB each, and the walk stops after 20 000 entries. A built-in type (`general-purpose`, `Explore`, …) has no definition file: its model counts as not named.
 - `fork` runs on its parent's model and effort by design: both count as named, and its prompt is not read.
 - A failure of the hook itself, an event that is not an object included, is a journal line (`observation`, `skip`, `failure <error>`).
 - Control characters of the input are replaced by spaces in the journal, so that a line stays one line.
+
+One `SessionStart` handler (`hooks/npm_age.py`, standard library only, `onFailure: continue`) prints one line to the session when its npm would not hold back packages younger than the configured delay: npm older than 11.10.0, which ignores `min-release-age` without a word, or no positive `min-release-age`. Silent otherwise, also when npm is absent or cannot be read. Limits: the delay is read for the folder the session starts in (a `.npmrc` of another folder is not seen), and an npm missing from the `PATH` of Claude Code itself is not checked.
 
 ### Differences from the original rules
 
