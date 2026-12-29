@@ -882,6 +882,8 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
+        self.judge_levels = {}  # each of them: the highest level a reason gave it (the judge reads sensitive ones first)
+        self.unjudged = []      # (path, characters) the judge does not read for want of room (GH-119)
         self.unread = []        # what GitHub did not answer: another job of the same run may read another level
         self.published = {}     # pinned actions proved to be a published version: uses -> its number, or None
         self.versions = {}      # the same for the pins they replace
@@ -893,15 +895,19 @@ class Analysis:
         if LEVELS.index(level) > LEVELS.index(self.level):
             self.level = level
         self.reasons.append("%s: %s" % (level, reason))
-        if path and level != "ordinary" and path not in self.judge_files:
-            self.judge_files.append(path)
+        if path and level != "ordinary":
+            if path not in self.judge_files:
+                self.judge_files.append(path)
+            if LEVELS.index(level) > LEVELS.index(self.judge_levels.get(path, "ordinary")):
+                self.judge_levels[path] = level
 
     def block(self, control, message):
         self.blocks.append((control, message))
 
     def as_dict(self):
         return {"level": self.level, "reasons": self.reasons, "blocks": [list(b) for b in self.blocks],
-                "warnings": self.warnings, "judge_files": self.judge_files, "rights_changed": self.rights_changed}
+                "warnings": self.warnings, "judge_files": self.judge_files, "rights_changed": self.rights_changed,
+                "unjudged": [list(u) for u in self.unjudged]}
 
 
 def load_exceptions(garde_dir, repo_id, today):
@@ -962,8 +968,10 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
-    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's approval.
-    if a.level == "judged" and len(judge_text(a, base, head)) > JUDGE_LIMIT:
+    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's approval, who is told which
+    # files the judge did not read (GH-119). Measured on the text the judge is sent, after every level is known.
+    a.unjudged = judge_select(judge_parts(a, base, head))[1]
+    if a.level == "judged" and a.unjudged:
         a.raise_to("sensitive", "change too large for the judge (over %d characters)" % JUDGE_LIMIT)
     return a
 
@@ -3188,28 +3196,67 @@ nothing else:
 JUDGE_LIMIT = 150000
 
 
-def judge_text(a, base, head):
+# A test or an attack case, by its path in any repository: read after the code, as a diff only (GH-119). Its changed
+# lines stay in that diff, so a test weakened or removed is still seen; only the copy of the whole file is left out.
+TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/|(^|/)test_[^/]*$|_test\.[^/.]+$"
+                       r"|\.(test|spec)\.[^/.]+$", re.I)
+
+
+def judge_parts(a, base, head):
+    """The files the judge reads, as (path, text), in reading order (GH-119): those a sensitive reason named first, then
+    the others; within each, code before tests and attack cases; then the order the reasons were found in. A YAML
+    file that is not a test is also sent whole after its diff (where it runs, what it may do)."""
     parts = []
-    for path in a.judge_files:
+    for i, path in enumerate(a.judge_files):
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
-        parts.append("=== %s (diff against the base)\n%s" % (path, diff))
-        if ht and path.endswith((".yml", ".yaml")):
-            parts.append("=== %s (whole file after the change)\n%s" % (path, ht))
-    return "\n\n".join(parts)
+        test = bool(TEST_PATH.search(path))
+        text = "=== %s (diff against the base)\n%s" % (path, diff)
+        if ht and path.endswith((".yml", ".yaml")) and not test:
+            text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
+        parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, text))
+    return [(path, text) for _, path, text in sorted(parts)]
+
+
+def judge_select(parts, limit=JUDGE_LIMIT):
+    """What fits in the judge's room, file by file in reading order: a file that does not fit is left out whole, never
+    cut, and the next ones are still tried. Returns the text and the files left out, as (path, characters)."""
+    kept, left, size = [], [], 0
+    for path, text in parts:
+        add = len(text) + (2 if kept else 0)
+        if size + add <= limit:
+            kept.append(text)
+            size += add
+        else:
+            left.append((path, len(text)))
+    return "\n\n".join(kept), left
+
+
+def judge_text(a, base, head):
+    """Everything the judge would read, without the room's limit."""
+    return "\n\n".join(text for _, text in judge_parts(a, base, head))
+
+
+def unjudged_line(a):
+    """The files the judge did not read, for the owner (summary, annotation, verrou's message), or ''."""
+    if not a.unjudged:
+        return ""
+    return "not read by the judge, for want of room (over %d characters): %s" % (
+        JUDGE_LIMIT, ", ".join("`%s` (%d characters)" % u for u in a.unjudged))
 
 
 def judge_payload(a, target, base_rev, head_rev):
-    """The pull request's files, between delimiters it cannot guess; cut only for a sensitive change, which the owner
-    approves as well."""
-    text = judge_text(a, Tree(target, base_rev), Tree(target, head_rev))
-    if len(text) > JUDGE_LIMIT:
-        text = text[:JUDGE_LIMIT] + "\n[cut: the owner reviews the rest]"
+    """The pull request's files that fit, between delimiters it cannot guess; a file that does not fit is left out whole
+    and named (GH-119), only for a sensitive change, which the owner approves as well."""
+    text, left = judge_select(judge_parts(a, Tree(target, base_rev), Tree(target, head_rev)))
     tag = "pr-data-" + os.urandom(8).hex()
     facts = ""
     if a.facts:
         facts = ("Checked by the guard on GitHub, not claimed by the pull request: these pinned commits are published "
                  "by the repository of their action.\n%s\n\n" % "\n".join("- " + f for f in a.facts))
+    if left:
+        facts += ("Files of the pull request not sent to you for want of room (the owner reviews them): %s\n\n" %
+                  ", ".join(path for path, _ in left))
     return "%s<%s>\n%s\n</%s>" % (facts, tag, text, tag)
 
 
@@ -3539,8 +3586,11 @@ def judge(a, ev, target, garde_dir=None):
         reasons = v.get("reasons")
         reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
         said += ["%s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
-    summary("\n".join(lines + ["- " + s for s in said]))
-    print("::notice title=garde juge opinion::" + one_line(" / ".join(said)))   # tools/pret.sh hands it to the owner
+    unjudged = unjudged_line(a)
+    tail = ["", unjudged[0].upper() + unjudged[1:] + "."] if unjudged else []
+    summary("\n".join(lines + ["- " + s for s in said] + tail))
+    # tools/pret.sh hands this line to the owner; what the judge did not read comes first, never cut by one_line
+    print("::notice title=garde juge opinion::" + one_line(" / ".join(([unjudged] if unjudged else []) + said)))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")
@@ -3584,6 +3634,8 @@ def lock(a, ev, garde_dir, merged=False):
     if approval.typed_fallback(who):
         lines += ["- or an approver of `logins` comments himself, on GitHub: `Owner-approval: %s`;" % ev["head_sha"]]
     lines += ["", "then rerun this job."]
+    if a.unjudged:
+        lines += ["", "Before signing: " + unjudged_line(a) + "."]
     lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
     summary("\n".join(lines))
     if merged:

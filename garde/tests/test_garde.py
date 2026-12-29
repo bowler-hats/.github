@@ -2789,6 +2789,111 @@ def comment(body, assoc="MEMBER", kind="User", login="Approver-Login", app=None,
 ORIGIN, RP_ID = "https://approve.example", "approve.example"
 
 
+class JudgeRoom(unittest.TestCase):
+    """GH-119: what fits in the judge's room is read in order of importance, a file that does not fit is left out whole
+    and named to the owner, and a test keeps its changed lines in view."""
+
+    class Tree:
+        def __init__(self, files):
+            self.files = files
+
+        def read(self, path):
+            return self.files.get(path)
+
+    def analysis(self, files):
+        a = garde.Analysis()
+        for path, level in files:
+            a.raise_to(level, "x", path)
+        return a
+
+    def test_sensitive_first_then_code_then_tests(self):
+        a = self.analysis([("docs/a.md", "judged"), ("garde/cases/x.yml", "sensitive"), ("garde/garde.py", "sensitive"),
+                           ("lib/tests/test_x.py", "judged"), ("src/b.py", "judged")])
+        head = self.Tree({p: "line\n" for p in a.judge_files})
+        order = [p for p, _ in garde.judge_parts(a, self.Tree({}), head)]
+        self.assertEqual(order, ["garde/garde.py", "garde/cases/x.yml", "docs/a.md", "src/b.py", "lib/tests/test_x.py"])
+
+    def test_a_level_raised_later_counts(self):
+        """A file first named by a judged reason, then by a sensitive one, is read with the sensitive ones."""
+        a = self.analysis([("a.py", "judged"), ("b.py", "judged"), ("b.py", "sensitive")])
+        self.assertEqual([p for p, _ in garde.judge_parts(a, self.Tree({}), self.Tree({"a.py": "1\n", "b.py": "2\n"}))],
+                         ["b.py", "a.py"])
+
+    def test_tests_by_their_path(self):
+        for path in ("tests/x.py", "garde/cases/a.yml", "src/__tests__/a.js", "pkg/a_test.go", "web/a.test.ts",
+                     "test_a.py", "spec/a.rb", "Tests/A.yml"):
+            self.assertTrue(garde.TEST_PATH.search(path), path)
+        for path in ("garde/garde.py", ".github/workflows/test.yml", "contest/a.py", "latest/x.py", "tools/pret.sh",
+                     "testing.md"):
+            self.assertFalse(garde.TEST_PATH.search(path), path)
+
+    def test_a_test_is_sent_as_its_diff_with_its_removed_lines(self):
+        """A test or a case is no longer sent whole, but a weakened or removed test stays in view: its diff."""
+        a = self.analysis([("garde/cases/a.yml", "sensitive"), (".github/workflows/w.yml", "sensitive")])
+        base = self.Tree({"garde/cases/a.yml": "expect: sensitive\nkeep: 1\n", ".github/workflows/w.yml": "on: push\n"})
+        head = self.Tree({"garde/cases/a.yml": "expect: ordinary\nkeep: 1\n",
+                          ".github/workflows/w.yml": "on: push\njobs: {}\n"})
+        parts = dict(garde.judge_parts(a, base, head))
+        self.assertIn("-expect: sensitive", parts["garde/cases/a.yml"])
+        self.assertIn("+expect: ordinary", parts["garde/cases/a.yml"])
+        self.assertNotIn("whole file", parts["garde/cases/a.yml"])
+        self.assertIn("whole file after the change", parts[".github/workflows/w.yml"])
+        gone = garde.judge_parts(self.analysis([("tests/test_a.py", "judged")]),
+                                 self.Tree({"tests/test_a.py": "def test_a():\n    assert check()\n"}), self.Tree({}))
+        self.assertIn("-    assert check()", gone[0][1])
+
+    def test_a_file_too_large_alone_is_named_not_dropped(self):
+        """A sensitive file larger than the room is left out whole and named; the files after it are still read."""
+        a = self.analysis([("garde/garde.py", "sensitive"), ("garde/hooks/h.py", "sensitive"), ("docs/a.md", "judged")])
+        head = self.Tree({"garde/garde.py": "x = 1\n" * 40000, "garde/hooks/h.py": "y = 2\n", "docs/a.md": "z\n"})
+        text, left = garde.judge_select(garde.judge_parts(a, self.Tree({}), head))
+        self.assertEqual([p for p, _ in left], ["garde/garde.py"])
+        self.assertGreater(left[0][1], garde.JUDGE_LIMIT)
+        self.assertIn("garde/hooks/h.py", text)
+        self.assertIn("docs/a.md", text)
+        self.assertNotIn("x = 1", text)
+        self.assertLessEqual(len(text), garde.JUDGE_LIMIT)
+
+    def test_never_cut_inside_a_file(self):
+        a = self.analysis([("a.py", "sensitive"), ("b.py", "sensitive")])
+        head = self.Tree({"a.py": "a\n" * 40000, "b.py": "b\n" * 40000})
+        text, left = garde.judge_select(garde.judge_parts(a, self.Tree({}), head))
+        self.assertEqual([p for p, _ in left], ["b.py"])
+        self.assertEqual(text.count("\n+b"), 0)
+        self.assertEqual(text.count("\n+a"), 40000)
+
+    def test_unjudged_reaches_the_owner(self):
+        """The judge's summary, its annotation (handed to the owner) and verrou's message name what was not read."""
+        a = analysis("sensitive")
+        a.unjudged = [("garde/garde.py", 200000)]
+        code, said, out = Judge().judge_out(a, FakeApi())
+        self.assertIn("`garde/garde.py` (200000 characters)", said)
+        note = [l for l in out.splitlines() if "garde juge opinion" in l]
+        self.assertTrue(note and "garde/garde.py" in note[0].split("::", 2)[2][:200], out)
+        summary = []
+        with tempfile.TemporaryDirectory() as tmp:
+            gd = garde_dir(tmp)
+            with open(os.path.join(gd, "garde", "approvers.json"), "w") as f:
+                json.dump({"logins": [], "page": "https://approve.example/", "passkeys": []}, f)
+            with mock.patch.object(garde, "api", FakeApi()), mock.patch.dict(os.environ, JUDGE_ENV, clear=False), \
+                    mock.patch.object(garde, "summary", summary.append), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(garde.lock(a, EV, gd), 1)
+        self.assertIn("Before signing: not read by the judge", summary[0])
+        self.assertIn("`garde/garde.py`", summary[0])
+
+    def test_analysis_lists_what_the_judge_will_not_read(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
+        repo = new_repo(tmp)
+        write_tree(repo, {"CLAUDE.md": "# x\n"})
+        base = commit(repo, "base")
+        write_tree(repo, {"CLAUDE.md": "# x\n" + "padding line\n" * 20000})
+        head = commit(repo, "head")
+        a = garde.analyse(repo, base, head, "example/example", REPO_ID, garde_dir(tmp), TODAY)
+        self.assertEqual([p for p, _ in a.unjudged], ["CLAUDE.md"])
+        self.assertEqual(a.as_dict()["unjudged"][0][0], "CLAUDE.md")
+
+
 class Passkey:
     """A software passkey that signs as a WebAuthn authenticator does (P-256, ES256)."""
 
