@@ -3543,10 +3543,10 @@ def judge(a, ev, target, garde_dir=None):
         if ev["number"] is None:
             summary("juge: judged change without a pull request number")
             return 1
-        found, _ = approval.find(owner_comments(ev), approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"],
-                                 ev["head_sha"])
+        found, how, _ = approval_of(a, ev, target, garde_dir, owner_comments(ev), approvers(garde_dir))
         if found:
-            summary("juge: judged pull request approved by the owner for head %s, not asked again" % ev["head_sha"][:12])
+            summary("juge: judged pull request approved by the owner for head %s, not asked again (%s)" % (
+                ev["head_sha"][:12], how))
             return 0
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
@@ -3598,6 +3598,93 @@ def judge(a, ev, target, garde_dir=None):
     return 0
 
 
+# ---------------------------------------------------------------- a signature carried to a head brought up to date
+
+def release_stripped(target, rev):
+    """`rev` without its last commit when that commit is the release commit tools/pret.sh writes in a repository that
+    versions with changie: one parent, a subject that starts with "Release v", only `.changes/` and `CHANGELOG.md`
+    touched (version-check, part of the required `check`, holds its content to what changie makes). Else `rev`."""
+    parents = git(target, "rev-list", "--parents", "-n", "1", rev).split()
+    if len(parents) != 2 or Tree(target, parents[1]).read(".changie.yaml") is None:
+        return rev
+    files = git(target, "diff", "--name-only", "--no-renames", parents[1], rev).splitlines()
+    subject = git(target, "log", "-1", "--format=%s", rev).strip()
+    if files and subject.startswith("Release v") and all(f == "CHANGELOG.md" or f.startswith(".changes/")
+                                                         for f in files):
+        return parents[1]
+    return rev
+
+
+def signed_heads(comments, head_sha):
+    """The other heads an approval line names, the latest comment first."""
+    seen = []
+    for c in reversed(comments):
+        for line in (c.get("body") or "").splitlines():
+            m = approval.LOOSE.match(line.strip())
+            if m and m.group(1).lower() != head_sha and m.group(1).lower() not in seen:
+                seen.append(m.group(1).lower())
+    return seen
+
+
+def carry_check(a, ev, target, garde_dir, signed):
+    """Why the owner's signature of an earlier head `signed` does not hold for the current head, or None (GH-115). It
+    holds only when the head is that commit brought up to date with the base and nothing else: the guard merges the
+    signed head (without its release commit) with the base the head took in itself, and the result must be exactly the
+    head's tree (without its release commit); a conflict, a commit slipped in, a merge edited by hand or anything else
+    loses it. The analysis of the signed head against its own base must give the same level and the same reasons, and
+    what the base brought in between must not touch a file the judge reads, a workflow or an action, or a file a
+    changed workflow names (a script the pull request runs could change its effect without changing its diff)."""
+    head = ev["head_sha"]
+    if subprocess.run(["git", "-C", target, "cat-file", "-e", signed + "^{commit}"], capture_output=True).returncode:
+        return "not a commit of this checkout"
+    if subprocess.run(["git", "-C", target, "merge-base", "--is-ancestor", signed, head],
+                      capture_output=True).returncode:
+        return "the head does not descend from it"
+    new_base = git(target, "merge-base", head, ev["base"]).strip()
+    old_base = git(target, "merge-base", signed, ev["base"]).strip()
+    if new_base == old_base:
+        return "the base it was merged with did not move: the head holds commits of its own"
+    merged = subprocess.run(["git", "-C", target, "merge-tree", "--write-tree", "--no-messages",
+                             release_stripped(target, signed), new_base], capture_output=True, text=True)
+    if merged.returncode:
+        return "merging it with the base again does not merge cleanly"
+    if merged.stdout.split()[0] != git(target, "rev-parse", release_stripped(target, head) + "^{tree}").strip():
+        return "the head holds more than that commit brought up to date with the base"
+    old = analyse(target, old_base, signed, ev["repo"], ev["repo_id"], garde_dir, private=ev.get("private"),
+                  online=True)
+    if old.unread:
+        return "GitHub did not answer about %s" % ", ".join(sorted(set(old.unread)))
+    if old.level != a.level or sorted(old.reasons) != sorted(a.reasons):
+        return "its level or reasons were not the head's (%s, %d reasons; now %s, %d)" % (
+            old.level, len(old.reasons), a.level, len(a.reasons))
+    moved = git(target, "diff", "--name-only", "--no-renames", old_base, new_base).splitlines()
+    named = "\n".join(Tree(target, head).read(p) or "" for p in a.changed
+                      if p.startswith(".github/") and p.endswith((".yml", ".yaml")))
+    hit = [p for p in moved if p in a.judge_files or p.startswith(".github/") or p.endswith("action.yml")
+           or p.endswith("action.yaml") or (p in named)]
+    if hit:
+        return "the base changed what the pull request reads, runs or calls: %s" % ", ".join(hit[:10])
+    return None
+
+
+def approval_of(a, ev, target, garde_dir, comments, who):
+    """(found, how, notes): the owner's approval of the head, or of an earlier head carried to it (GH-115)."""
+    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    if found or target is None:
+        return found, how, []
+    notes = []
+    for signed in signed_heads(comments, ev["head_sha"]):
+        earlier, _ = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], signed)
+        if not earlier:
+            continue
+        why = carry_check(a, ev, target, garde_dir, signed)
+        if why is None:
+            return earlier, "signature of head %s carried to head %s, the same change brought up to date with the " \
+                            "base (GH-115)" % (signed[:12], ev["head_sha"][:12]), []
+        notes.append("signature of head %s not carried: %s" % (signed[:12], why))
+    return None, how, notes
+
+
 # ---------------------------------------------------------------- lock (mode verrou)
 
 def approvers(garde_dir):
@@ -3608,7 +3695,7 @@ def approvers(garde_dir):
         return json.load(f)
 
 
-def lock(a, ev, garde_dir, merged=False):
+def lock(a, ev, garde_dir, merged=False, target=None):
     """`merged`: run by the job juge after the judge (mode juge-verrou, GH-92): its error is the judge's for
     tools/pret.sh, which reads a red juge as waiting for the owner only when the message ends as below."""
     if a.level != "sensitive":
@@ -3619,7 +3706,7 @@ def lock(a, ev, garde_dir, merged=False):
         return 1
     comments = owner_comments(ev)
     who = approvers(garde_dir)
-    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    found, how, notes = approval_of(a, ev, target, garde_dir, comments, who)
     if found:
         summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
@@ -3637,6 +3724,7 @@ def lock(a, ev, garde_dir, merged=False):
     if a.unjudged:
         lines += ["", "Before signing: " + unjudged_line(a) + "."]
     lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
+    lines += ["", "Earlier signatures:"] + ["- " + n for n in notes] if notes else []
     summary("\n".join(lines))
     if merged:
         print("::error title=garde juge::sensitive pull request: it needs the owner's approval of its head commit")
@@ -3699,16 +3787,16 @@ def main_modes(argv=None):
         # each rerun of this job (after the signature, from a draft) would ask the strongest model again. Otherwise
         # both run, so that the summary says all that is missing; red when either is.
         if a.level == "sensitive":
-            if lock(a, ev, args.garde, merged=True) == 0:
+            if lock(a, ev, args.garde, merged=True, target=args.target) == 0:
                 summary("juge: sensitive pull request signed by the owner for this head, not asked")
                 return 0
             judge(a, ev, args.target, args.garde)
             return 1
         judged = judge(a, ev, args.target, args.garde)
-        locked = lock(a, ev, args.garde, merged=True)
+        locked = lock(a, ev, args.garde, merged=True, target=args.target)
         return 1 if judged or locked else 0
     if args.mode == "verrou":
-        return lock(a, ev, args.garde)
+        return lock(a, ev, args.garde, target=args.target)
     raise SystemExit("unknown mode %r" % args.mode)                   # a mode added to the choices but not routed
 
 
