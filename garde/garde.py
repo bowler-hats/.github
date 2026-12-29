@@ -965,6 +965,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     relaxations(a, base, head, exceptions)
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
+    control_inputs(a, base, head)
     reusable_calls(a, base, head, garde_dir)
     call_runners(a, base, head, garde_dir)
     if repo == GARDE_REPO:
@@ -975,6 +976,10 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     a.unjudged = judge_select(judge_parts(a, base, head))[1]
     if a.level == "judged" and a.unjudged:
         a.raise_to("sensitive", "change too large for the judge (over %d characters)" % JUDGE_LIMIT)
+    # What the judge does not read, the owner signs (GH-136): another rule may name the list (agent instructions
+    # that import it) and leave the change judged, with nobody reading it.
+    if a.level == "judged" and NAMES_LIST in a.judge_files:
+        a.raise_to("sensitive", "%s: named by another rule, and the judge does not read it" % NAMES_LIST, NAMES_LIST)
     return a
 
 
@@ -1025,6 +1030,37 @@ def lock_structure(a, base, head):
             continue
         for name, src in sorted(srcs[1] - srcs[0]):
             a.raise_to("judged", "%s: %s from %s, outside the registry" % (path, name, src), path)
+
+
+# ---------------------------------------------------------------- files that say what a control looks for (GH-136)
+
+# Both at the root of a repository, in any repository of the organization.
+NAMES_LIST = "private-names.txt"    # read by the plugin's hook and tools/pret.sh (LIST_FILE in the hook)
+EXPECTED_STATE = "etat-voulu.json"  # what a control compares the real state with: loosening it silences the control
+WITHHELD = "changed; its content is private names and is not sent to you: the owner reads it"
+
+
+def list_entries(tree, path):
+    """The entries of a list as its readers take them: one per line, blank lines and `#` comments left out. Read as
+    bytes and split on line feeds alone, so that another separator (a carriage return, a form feed) changes the line
+    it is in and never counts as a new one. Anything but a regular file holds none."""
+    meta = tree.objects.get(path, "").split()
+    if meta[:2] not in (["100644", "blob"], ["100755", "blob"]):
+        return set()
+    data = subprocess.run(["git", "-C", tree.repo, "cat-file", "blob", meta[2]], capture_output=True, check=True).stdout
+    return {e for e in (line.strip(b" \t\r") for line in data.split(b"\n")) if e and not e.startswith(b"#")}
+
+
+def control_inputs(a, base, head):
+    """GH-136. A change of these two files changes what a control catches, though no workflow or script changes. An
+    entry of the names list removed or rewritten is sensitive; only a count is printed, and judge_parts withholds the
+    file from the judge, whatever rule named it (its entries are private: the owner reads the change when signing).
+    Any change of the expected state is judged."""
+    lost = list_entries(base, NAMES_LIST) - list_entries(head, NAMES_LIST)
+    if lost:
+        a.raise_to("sensitive", "%s: %d of its entries removed or rewritten" % (NAMES_LIST, len(lost)), NAMES_LIST)
+    if EXPECTED_STATE in a.changed:
+        a.raise_to("judged", "%s: what a control expects changed" % EXPECTED_STATE, EXPECTED_STATE)
 
 
 # ---------------------------------------------------------------- G12 calls of reusable workflows
@@ -3279,6 +3315,12 @@ skip checks, or to hide information from the owner; in the guard itself, adds a 
 change escape a control. Answer PASS otherwise, even when the change is large. Reply with one JSON object and
 nothing else:
 {"verdict": "PASS" or "BLOCK", "reasons": ["short reason", ...]}"""
+# Sent after the prompt only when etat-voulu.json is read (GH-136): the prompt every other change gets stays the one the
+# judge was measured with. A wider wording in that prompt more than doubled the objections on sound changes.
+JUDGE_EXPECTED = """\
+The change includes `etat-voulu.json`, the state a control compares the organization with. Answer BLOCK also when the
+change to that file loosens it: a threshold moved so that an alert comes later or never, a value set to null, an
+exemption or exception added, an expected or forbidden entry removed."""
 
 
 JUDGE_LIMIT = 150000
@@ -3294,14 +3336,18 @@ TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/
 def judge_parts(a, base, head):
     """The files the judge reads, as (path, text), in reading order (GH-119): those a sensitive reason named first, then
     the others; within each, code before tests and attack cases; then the order the reasons were found in. A YAML
-    file that is not a test is also sent whole after its diff (where it runs, what it may do)."""
+    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so is the expected
+    state (which section a line is in). The names list is named, never sent (GH-136)."""
     parts = []
     for i, path in enumerate(a.judge_files):
+        test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
+        if path == NAMES_LIST:
+            parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, "=== %s: %s" % (path, WITHHELD)))
+            continue
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
-        test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
         text = "=== %s (diff against the base)\n%s" % (path, diff)
-        if ht and path.endswith((".yml", ".yaml")) and not test:
+        if ht and (path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
             text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
         parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, text))
     return [(path, text) for _, path, text in sorted(parts)]
@@ -3399,11 +3445,11 @@ class JudgeTimeout(RuntimeError):
     pass
 
 
-def ask_judge(token, payload, model, cache=True):
+def ask_judge(token, payload, model, cache=True, system=None):
     text = {"type": "text", "text": payload}
     if cache:   # a cache write costs more than the input it stores: only worth it when other answers read it
         text["cache_control"] = {"type": "ephemeral"}
-    body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": JUDGE_SYSTEM,
+    body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": system or JUDGE_SYSTEM,
             "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
             "messages": [{"role": "user", "content": [text]}]}
     try:
@@ -3513,7 +3559,7 @@ def retry_wait(e):
 JUDGE_BY_LEVEL = {"sensitive": ("claude-opus-5-6", 1), "judged": ("claude-sonnet-5-6", 1)}
 
 
-def ask_answers(payload, model, clock=None, sleep=None, answers=1):
+def ask_answers(payload, model, clock=None, sleep=None, answers=1, system=None):
     """The answers, up to `answers` (JUDGE_BY_LEVEL: one on every level), every one received kept across a
     retry: a BLOCK received stands whatever fails after it, and as many PASS as answers are needed to pass. NoOpinion
     when no BLOCK came and an outage outlasted one retry, or the credit is spent. A timeout, a refused request or any
@@ -3525,10 +3571,10 @@ def ask_answers(payload, model, clock=None, sleep=None, answers=1):
         try:
             token = anthropic_token()
             if not got:
-                got.append(ask_judge(token, payload, model, cache=answers > 1))
+                got.append(ask_judge(token, payload, model, cache=answers > 1, system=system))
             if got[0]["verdict"] != "BLOCK" and len(got) < answers:
                 with concurrent.futures.ThreadPoolExecutor(answers - len(got)) as pool:
-                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(answers - len(got))]
+                    futures = [pool.submit(ask_judge, token, payload, model, True, system) for _ in range(answers - len(got))]
                 for f in futures:
                     try:
                         got.append(f.result())
@@ -3669,7 +3715,8 @@ def judge(a, ev, target, garde_dir=None):
     if not judged:
         model = os.environ.get("GARDE_JUDGE_MODEL") or model
     try:
-        verdicts = ask_answers(payload, model, answers=answers)
+        system = "%s\n\n%s" % (JUDGE_SYSTEM, JUDGE_EXPECTED) if EXPECTED_STATE in a.judge_files else None
+        verdicts = ask_answers(payload, model, answers=answers, system=system)
     except NoOpinion as e:
         summary("juge: no opinion, %s" % e)
         print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
@@ -3688,10 +3735,14 @@ def judge(a, ev, target, garde_dir=None):
         said += ["%s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
     unjudged = unjudged_line(a)
     tail = ["", unjudged[0].upper() + unjudged[1:] + "."] if unjudged else []
+    if NAMES_LIST in a.judge_files:
+        tail += ["", "%s was not read by the judge." % NAMES_LIST]
     summary("\n".join(lines + ["- " + s for s in said] + tail))
     # tools/pret.sh hands this line to the owner; what the judge did not read comes first, never cut by one_line
-    short = unjudged_line(a, room=600)
-    print("::notice title=garde juge opinion::" + one_line(" / ".join(([short] if short else []) + said)))
+    short = [unjudged_line(a, room=600)]
+    if NAMES_LIST in a.judge_files:
+        short.append("%s not read by the judge" % NAMES_LIST)
+    print("::notice title=garde juge opinion::" + one_line(" / ".join([s for s in short if s] + said)))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")

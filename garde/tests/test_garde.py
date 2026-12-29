@@ -129,6 +129,97 @@ def build(tmp, case, name):
     return repo, base, head, garde.GARDE_REPO if case.get("own") else "example/example"
 
 
+class ControlInputs(unittest.TestCase):
+    """GH-136: what a change of the files that say what a control looks for is told, and who reads it."""
+
+    def analysis(self, base_files, change):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, base_files)
+            base = commit(repo, "base")
+            change(repo)
+            head = commit(repo, "head")
+            return garde.analyse(repo, base, head, "example/example", REPO_ID, ROOT, TODAY, private=True)
+
+    def test_names_are_counted_never_shown_nor_sent_to_the_judge(self):
+        a = self.analysis({"private-names.txt": "Frobnitz\nZorglub\n"},
+                          lambda repo: write_tree(repo, {"private-names.txt": "Other\n"}))
+        self.assertEqual(a.level, "sensitive")
+        self.assertEqual(a.judge_files, ["private-names.txt"])
+        said = " ".join(a.reasons + a.warnings)
+        self.assertIn("2 of its entries", said)
+        for name in ("Frobnitz", "Zorglub", "Other"):
+            self.assertNotIn(name, said)
+
+    def payload(self, base_files, change):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, base_files)
+            base = commit(repo, "base")
+            change(repo)
+            head = commit(repo, "head")
+            a = garde.analyse(repo, base, head, "example/example", REPO_ID, ROOT, TODAY, private=True)
+            return a, garde.judge_payload(a, repo, base, head)
+
+    def test_the_list_is_never_sent_whatever_names_it(self):
+        def link(repo):
+            os.remove(os.path.join(repo, "private-names.txt"))
+            os.symlink("elsewhere", os.path.join(repo, "private-names.txt"))
+
+        def added(repo):
+            write_tree(repo, {"private-names.txt": "Frobnitz\nZorglub\n"})
+
+        imported = {"private-names.txt": "Frobnitz\n", "CLAUDE.md": "# x\n\n@private-names.txt\n"}
+        for name, files, change in (("link", {"private-names.txt": "Frobnitz\n"}, link), ("imported", imported, added)):
+            with self.subTest(name):
+                a, payload = self.payload(files, change)
+                self.assertEqual(a.level, "sensitive")
+                self.assertIn("private-names.txt", a.judge_files)
+                self.assertIn(garde.WITHHELD, payload)
+                for entry in ("Frobnitz", "Zorglub"):
+                    self.assertNotIn(entry, payload)
+
+    def test_expected_state_is_handed_whole_to_a_judge_told_what_it_is(self):
+        rest = "".join(' "k%d": 1,\n' % i for i in range(8))
+        a, payload = self.payload({"etat-voulu.json": '{\n "far_section": {},\n' + rest + ' "days": 7\n}\n'},
+                                  lambda repo: write_tree(repo, {"etat-voulu.json": '{\n "far_section": {},\n' + rest +
+                                                                 ' "days": 0\n}\n'}))
+        self.assertEqual((a.level, a.judge_files), ("judged", ["etat-voulu.json"]))
+        self.assertIn("etat-voulu.json (whole file after the change)", payload)
+        self.assertIn("far_section", payload)
+
+    def test_the_expected_state_clause_goes_only_with_that_file(self):
+        for files, told in ((["etat-voulu.json"], True), (["CLAUDE.md"], False)):
+            a, fake = analysis("sensitive"), FakeApi()
+            a.judge_files = files
+            Judge().judge_out(a, fake)
+            system = Judge().msgs(fake)[0][3]
+            system = (system if isinstance(system, dict) else json.loads(system))["system"]
+            self.assertEqual(system, "%s\n\n%s" % (garde.JUDGE_SYSTEM, garde.JUDGE_EXPECTED) if told else garde.JUDGE_SYSTEM)
+            self.assertNotIn("etat-voulu.json", garde.JUDGE_SYSTEM)
+
+    def test_the_opinion_says_the_list_was_not_read(self):
+        a = analysis("sensitive")
+        a.judge_files = ["private-names.txt"]
+        code, said, out = Judge().judge_out(a, FakeApi())
+        self.assertIn("private-names.txt was not read by the judge", said)
+        note = [li for li in out.splitlines() if "garde juge opinion" in li][0]
+        self.assertIn("private-names.txt not read by the judge", note)
+
+    def test_list_replaced_by_a_link_or_a_folder(self):
+        def link(repo):
+            os.remove(os.path.join(repo, "private-names.txt"))
+            os.symlink("Frobnitz", os.path.join(repo, "private-names.txt"))
+
+        def folder(repo):
+            os.remove(os.path.join(repo, "private-names.txt"))
+            write_tree(repo, {"private-names.txt/list": "Frobnitz\n"})
+
+        for change in (link, folder):
+            with self.subTest(change.__name__):
+                self.assertEqual(self.analysis({"private-names.txt": "Frobnitz"}, change).level, "sensitive")
+
+
 class SharedWorkflows(unittest.TestCase):
     """Every reusable workflow of this repository, and every file of this repository it runs (read at its own commit
     under .common/), is in the guard's sensitive list: a change of it runs in every calling repository."""

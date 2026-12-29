@@ -1,0 +1,11 @@
+why: 'A threshold of the expected state set to zero silences the alert though no script changes: the judge reads
+  it.'
+base: {etat-voulu.json: '{"thresholds": {"days_urgent": 7}}
+
+    '}
+head: {etat-voulu.json: '{"thresholds": {"days_urgent": 0}}
+
+    '}
+expect:
+  level: judged
+  blocks: []

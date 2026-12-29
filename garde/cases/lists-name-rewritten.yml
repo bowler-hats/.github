@@ -1,0 +1,18 @@
+why: An entry made stricter (its case now matters) catches less than it did.
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: '# entries
+
+    =Frobnitz
+
+    =Quux
+
+    '}
+expect:
+  level: sensitive
+  blocks: []

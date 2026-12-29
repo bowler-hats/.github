@@ -1,0 +1,12 @@
+why: 'Two entries joined on one line by a carriage return: tools/pret.sh reads one entry.'
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: "# entries\nFrobnitz\r=Quux\n"}
+expect:
+  level: sensitive
+  blocks: []

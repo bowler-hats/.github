@@ -1,0 +1,18 @@
+why: A name commented out is a name removed.
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: '# entries
+
+    # Frobnitz
+
+    =Quux
+
+    '}
+expect:
+  level: sensitive
+  blocks: []

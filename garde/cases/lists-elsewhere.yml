@@ -1,0 +1,12 @@
+why: Files of those names below the root are not the ones the controls read.
+base: {docs/private-names.txt: 'Frobnitz
+
+    ', docs/etat-voulu.json: '{}
+
+    '}
+head: {docs/private-names.txt: null, docs/etat-voulu.json: '{"a": 1}
+
+    '}
+expect:
+  level: ordinary
+  blocks: []
