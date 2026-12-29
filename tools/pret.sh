@@ -18,18 +18,18 @@
 #      it through the API at that exact head, the pull request's body as commit message; the guard's jobs must have run
 #      on GitHub's own runners. In a public repository, the
 #      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
-#      guard's `verrou` or `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
+#      guard's `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
 #      hold the queue.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
-# A sensitive pull request stops at step 6 on `verrou` (exit 3), and so does a judged one on `juge` when the judge
+# A sensitive pull request stops at step 6 on `juge` (exit 3), and so does a judged one when the judge
 # objects or gives no verdict (GH-100: the owner signs it the same way), after posting on it, once, a comment with the approval
 # link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
 # approval line in it; not posted again when a comment already holds that exact link): show the owner the judge's
 # opinion, which the script prints, the guard's summary and that link; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun
-# the job that failed (`verrou` or `juge`) once the guard's run is finished, and run this script again (the head
-# stays the same).
+# the job `juge` once the guard's run is finished, and run this script again (the head stays the same, unless the
+# base moved: the guard then carries the signature to the updated head when it finds the same change, GH-115).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -450,7 +450,7 @@ rerun_job() {
     run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
     if [ "$(jq -r .status <<<"$run")" = completed ]; then
       if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
-      # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
+      # GitHub refuses while another job of the same workflow run (garde) still runs.
       case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
     fi
     over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
@@ -571,7 +571,7 @@ wait_checks() {
     pending=$(jq -r '([.check_runs[] | select(.status != "completed" or .stale)] | length) + .running' <<<"$data")
     failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
-    # The guard's jobs that wait for the owner's signature: verrou (sensitive), juge (judged, GH-100).
+    # The guard's job that waits for the owner's signature: juge (verrou, its lock's former job, is still understood).
     case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
     # 5. A juge that did not ask the model because the pull request was a draft is rerun once, now that it is ready:
     # the guard asks on that rerun. One that answered on this head is never rerun, whatever it gave: the guard asks
