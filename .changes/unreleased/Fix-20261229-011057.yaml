@@ -1,3 +1,0 @@
-kind: Fix
-body: The guard reads the result of its workflow check from its exit code, and holds an npm settings file to one plain form, a name and its value per line. An exclusion from the adoption delay, a fixed date, another settings file or another registry is refused.
-time: 2026-12-29T01:10:57.132281834Z
