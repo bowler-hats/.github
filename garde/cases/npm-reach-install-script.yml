@@ -1,0 +1,3 @@
+why: "GH-125. An install script of a package.json runs on npm ci when scripts are not turned off on the command line."
+head: {"pkgs/a/package.json": "{\"name\": \"a\", \"scripts\": {\"postinstall\": \"sh x.sh\"}}\n"}
+expect: {level: judged, blocks: []}

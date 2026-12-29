@@ -1,0 +1,12 @@
+why: 'A name added, the order, a comment and the line endings changed: nothing is caught less.'
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: "# other comment\r\n=Quux\r\n\r\n  Frobnitz\r\nZorglub\r\n"}
+expect:
+  level: ordinary
+  blocks: []

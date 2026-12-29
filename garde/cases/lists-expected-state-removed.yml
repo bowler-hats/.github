@@ -1,0 +1,8 @@
+why: The expected state removed.
+base: {etat-voulu.json: '{}
+
+    '}
+head: {etat-voulu.json: null}
+expect:
+  level: judged
+  blocks: []

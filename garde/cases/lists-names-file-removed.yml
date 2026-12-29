@@ -1,0 +1,12 @@
+why: The whole list removed.
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: null}
+expect:
+  level: sensitive
+  blocks: []

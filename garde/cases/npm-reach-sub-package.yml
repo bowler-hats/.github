@@ -1,0 +1,3 @@
+why: "GH-125. A package.json added in a sub-folder moves where npm starts there: it no longer reads the root .npmrc."
+head: {"web/package.json": "{\"name\": \"web\"}\n"}
+expect: {level: judged, blocks: []}

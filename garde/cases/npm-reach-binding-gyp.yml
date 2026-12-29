@@ -1,0 +1,3 @@
+why: "GH-125. node-gyp builds a binding.gyp on install, with no script and whatever the lockfile says."
+head: {"native/binding.gyp": "{\"targets\": []}\n"}
+expect: {level: judged, blocks: []}

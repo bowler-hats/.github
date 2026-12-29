@@ -1,0 +1,3 @@
+why: "GH-125. Git's attributes change how files are written out: the .npmrc npm reads may differ from the one the guard reads."
+head: {".gitattributes": ".npmrc text eol=crlf\n"}
+expect: {level: judged, blocks: []}

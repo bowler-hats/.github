@@ -1,0 +1,16 @@
+why: 'A name leaves the list the hook and tools/pret.sh refuse to publish: the owner signs.'
+base: {private-names.txt: '# entries
+
+    Frobnitz
+
+    =Quux
+
+    '}
+head: {private-names.txt: '# entries
+
+    Frobnitz
+
+    '}
+expect:
+  level: sensitive
+  blocks: []

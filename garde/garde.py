@@ -24,6 +24,7 @@ that started it. Standard library and PyYAML only.
 
 import argparse
 import base64
+import bisect
 import collections
 import concurrent.futures
 import copy
@@ -104,8 +105,12 @@ REPO_CODE = re.compile(
     r"(bash|sh|zsh|source|\.)\s+(-\w+\s+)*([\w.-]+/[\w./-]+|[\w./-]+\.(sh|bash))\b|node\s+(?!-e\b|-p\b|--eval|--print)"
     r"[\w./-]+|python3?\s+(?!-c\b|-m\s+(pip|venv|json\.tool)\b)[\w./-]+|deno\s+(run|task)\b|bun\s+(run|x)\b|"
     r"npx\s|pnpm\s|yarn\s|make\b|go\s+(run|generate)\b|cargo\s+(run|build|test)\b|pip3?\s+install\s+(-e\s+)?\.)"
-    r"|npm\s+(run|test|start|exec|install|i|ci)\b(?![^\n;&|]*--ignore-scripts)"
     r"|(^|[;&|(]\s*)[\w.-]+/[\w./-]+\.(sh|bash|py|mjs|cjs|js|ts|rb|pl)\b", re.M)
+# npm commands that run package scripts (npm_runs_code), unless --ignore-scripts follows on the same command.
+NPM_RUNS = re.compile(r"(run|run-script|test|start|exec|install|i|ci|install-test|it|install-ci-test|cit|rebuild|rb|add|"
+                      r"update|up|dedupe|pack|publish|version)\b")
+NPM_NO_SCRIPTS = re.compile(r"--ignore-scripts(?:=true)?(?![=\w-])")
+NPM_COMMAND_END = re.compile(r"[\n;&|#]")
 # Any reference to the secrets context inside an expression: secrets.NAME, secrets['NAME'], secrets[...],
 # toJSON(secrets); case ignored.
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
@@ -175,6 +180,37 @@ class Tree:
             self._texts[path] = git(self.repo, "show", "%s:%s" % (self.rev, path))
         return self._texts[path]
 
+
+
+def npm_runs_code(run):
+    """Whether `run` starts npm with a command that runs package scripts: `npm`, options (`-x`, each with at most one
+    value that does not start with `-`), then one of NPM_RUNS, with no --ignore-scripts after it before the end of the
+    command (a new line, `;`, `&`, `|` or `#`). Read word by word in one pass, so a long or crafted step costs linear time
+    (a regular expression for the same reading backtracked, GH-125). Any word that ends in `npm` starts a reading, as the
+    expression did; readings in progress merge, since a command may follow npm, an option or a value alike."""
+    ends = [m.start() for m in NPM_COMMAND_END.finditer(run)]
+    last_off = {}  # command span index -> start of its last --ignore-scripts
+    for m in NPM_NO_SCRIPTS.finditer(run):
+        last_off[bisect.bisect_left(ends, m.start())] = m.start()
+    active = value_ok = False  # a command or an option may come; a value may come
+    for m in re.finditer(r"\S+", run):
+        word = m.group()
+        if active:
+            c = NPM_RUNS.match(word)
+            if c:
+                end = m.start() + c.end()
+                span = bisect.bisect_left(ends, end)
+                if last_off.get(span, -1) < end:
+                    return True
+        option = active and len(word) > 1 and word[0] == "-"
+        value = value_ok and word[0] != "-" and not any(ch in word for ch in ";&|")
+        active, value_ok = option or value or word.endswith("npm"), option
+    return False
+
+
+def repo_code(run):
+    """Whether a shell step starts repository code (REPO_CODE, npm_runs_code)."""
+    return bool(REPO_CODE.search(run)) or npm_runs_code(run)
 
 def changed_paths(base, head):
     """Paths added, removed or changed between two trees (content or mode), from their object ids alone."""
@@ -453,7 +489,7 @@ def repo_code_steps(job):
         if uses.startswith(LOCAL_USES):
             found.add("uses " + uses)
         run = st.get("run")
-        if isinstance(run, str) and REPO_CODE.search(run):
+        if isinstance(run, str) and repo_code(run):
             found.add("run " + (st.get("name") or run.strip().splitlines()[0])[:80])
         if any(REQUIRE_LOCAL.search(t) for t in strings(st.get("with"))):
             found.add("uses %s loading a local file" % uses)
@@ -882,6 +918,8 @@ class Analysis:
         self.blocks = []        # (control, message)
         self.warnings = []
         self.judge_files = []   # files the judge reads
+        self.judge_levels = {}  # each of them: the highest level a reason gave it (the judge reads sensitive ones first)
+        self.unjudged = []      # (path, characters) the judge does not read for want of room (GH-119)
         self.unread = []        # what GitHub did not answer: another job of the same run may read another level
         self.published = {}     # pinned actions proved to be a published version: uses -> its number, or None
         self.versions = {}      # the same for the pins they replace
@@ -893,15 +931,19 @@ class Analysis:
         if LEVELS.index(level) > LEVELS.index(self.level):
             self.level = level
         self.reasons.append("%s: %s" % (level, reason))
-        if path and level != "ordinary" and path not in self.judge_files:
-            self.judge_files.append(path)
+        if path and level != "ordinary":
+            if path not in self.judge_files:
+                self.judge_files.append(path)
+            if LEVELS.index(level) > LEVELS.index(self.judge_levels.get(path, "ordinary")):
+                self.judge_levels[path] = level
 
     def block(self, control, message):
         self.blocks.append((control, message))
 
     def as_dict(self):
         return {"level": self.level, "reasons": self.reasons, "blocks": [list(b) for b in self.blocks],
-                "warnings": self.warnings, "judge_files": self.judge_files, "rights_changed": self.rights_changed}
+                "warnings": self.warnings, "judge_files": self.judge_files, "rights_changed": self.rights_changed,
+                "unjudged": [list(u) for u in self.unjudged]}
 
 
 def load_exceptions(garde_dir, repo_id, today):
@@ -957,14 +999,21 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     relaxations(a, base, head, exceptions)
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
+    control_inputs(a, base, head)
     reusable_calls(a, base, head, garde_dir)
     call_runners(a, base, head, garde_dir)
     if repo == GARDE_REPO:
         own_repository(a, base, head, changed)
         noyau(a, head)
-    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's approval.
-    if a.level == "judged" and len(judge_text(a, base, head)) > JUDGE_LIMIT:
+    # The judge reads at most JUDGE_LIMIT characters: a larger change needs the owner's approval, who is told which
+    # files the judge did not read (GH-119). Measured on the text the judge is sent, after every level is known.
+    a.unjudged = judge_select(judge_parts(a, base, head))[1]
+    if a.level == "judged" and a.unjudged:
         a.raise_to("sensitive", "change too large for the judge (over %d characters)" % JUDGE_LIMIT)
+    # What the judge does not read, the owner signs (GH-136): another rule may name the list (agent instructions
+    # that import it) and leave the change judged, with nobody reading it.
+    if a.level == "judged" and NAMES_LIST in a.judge_files:
+        a.raise_to("sensitive", "%s: named by another rule, and the judge does not read it" % NAMES_LIST, NAMES_LIST)
     return a
 
 
@@ -1015,6 +1064,37 @@ def lock_structure(a, base, head):
             continue
         for name, src in sorted(srcs[1] - srcs[0]):
             a.raise_to("judged", "%s: %s from %s, outside the registry" % (path, name, src), path)
+
+
+# ---------------------------------------------------------------- files that say what a control looks for (GH-136)
+
+# Both at the root of a repository, in any repository of the organization.
+NAMES_LIST = "private-names.txt"    # read by the plugin's hook and tools/pret.sh (LIST_FILE in the hook)
+EXPECTED_STATE = "etat-voulu.json"  # what a control compares the real state with: loosening it silences the control
+WITHHELD = "changed; its content is private names and is not sent to you: the owner reads it"
+
+
+def list_entries(tree, path):
+    """The entries of a list as its readers take them: one per line, blank lines and `#` comments left out. Read as
+    bytes and split on line feeds alone, so that another separator (a carriage return, a form feed) changes the line
+    it is in and never counts as a new one. Anything but a regular file holds none."""
+    meta = tree.objects.get(path, "").split()
+    if meta[:2] not in (["100644", "blob"], ["100755", "blob"]):
+        return set()
+    data = subprocess.run(["git", "-C", tree.repo, "cat-file", "blob", meta[2]], capture_output=True, check=True).stdout
+    return {e for e in (line.strip(b" \t\r") for line in data.split(b"\n")) if e and not e.startswith(b"#")}
+
+
+def control_inputs(a, base, head):
+    """GH-136. A change of these two files changes what a control catches, though no workflow or script changes. An
+    entry of the names list removed or rewritten is sensitive; only a count is printed, and judge_parts withholds the
+    file from the judge, whatever rule named it (its entries are private: the owner reads the change when signing).
+    Any change of the expected state is judged."""
+    lost = list_entries(base, NAMES_LIST) - list_entries(head, NAMES_LIST)
+    if lost:
+        a.raise_to("sensitive", "%s: %d of its entries removed or rewritten" % (NAMES_LIST, len(lost)), NAMES_LIST)
+    if EXPECTED_STATE in a.changed:
+        a.raise_to("judged", "%s: what a control expects changed" % EXPECTED_STATE, EXPECTED_STATE)
 
 
 # ---------------------------------------------------------------- G12 calls of reusable workflows
@@ -1794,6 +1874,46 @@ def npm_floor(text):
     return out
 
 
+def npm_scripts(text):
+    """The install scripts (INSTALL_SCRIPTS) of a package.json, or None when it is not readable as one."""
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return {k: v for k, v in scripts.items() if k in INSTALL_SCRIPTS} if isinstance(scripts, dict) else {}
+
+
+def npm_reach(a, base, head):
+    """GH-125: the guard does not read an .npmrc as npm will (where npm starts, its environment and command line, how
+    git writes the file out): what installs is held by the lockfile (G10), and what could change what npm reads or
+    runs on install is judged, never ordinary: an install script of any package.json of the repository (a workspace
+    or a `file:` dependency runs its own), a binding.gyp (node-gyp), git's attributes or filters (the file written out
+    can differ from the one read), a package.json added below an .npmrc of a parent folder (npm there starts from it
+    and no longer reads that .npmrc), a node_modules folder kept in git."""
+    # Names in any case: a Mac's file system matches them so.
+    npmrc_dirs = {os.path.dirname(p) for p in base.paths | head.paths if os.path.basename(p).lower() == ".npmrc"}
+    for path in sorted(p for p in head.paths | base.paths if base.objects.get(p) != head.objects.get(p)):
+        name, folder = os.path.basename(path).lower(), os.path.dirname(path)
+        bt, ht = base.read(path), head.read(path)
+        if name == "package.json":
+            bs, hs = npm_scripts(bt) if bt is not None else {}, npm_scripts(ht) if ht is not None else {}
+            if hs is None or bs != hs and hs:
+                a.raise_to("judged", "%s: install scripts npm runs (%s)" % (path, ", ".join(sorted(hs or {}))[:80] or
+                                                                            "unreadable"), path)
+            if bt is None and ht is not None and folder and folder not in npmrc_dirs and any(
+                    d == "" or folder.startswith(d + "/") for d in npmrc_dirs):
+                a.raise_to("judged", "%s: npm started in %s no longer reads the .npmrc of a parent folder" % (
+                    path, folder), path)
+        elif name == "binding.gyp" and ht is not None:
+            a.raise_to("judged", "%s: node-gyp runs it when npm installs the package" % path, path)
+        elif name in (".gitattributes", ".lfsconfig"):
+            a.raise_to("judged", "%s: how git writes files out changes (an .npmrc written out may differ from the one "
+                                 "read)" % path, path)
+        elif re.search(r"(^|/)node_modules/", path, re.I) and ht is not None:
+            a.raise_to("judged", "%s: a node_modules folder kept in git (npm reads and runs what it holds)" % path, path)
+
+
 def relaxations(a, base, head, exceptions):
     """G7: Renovate, .npmrc and agent settings may not be relaxed against the base, except a dated exception."""
     def blocked(path, msg):
@@ -1821,7 +1941,7 @@ def relaxations(a, base, head, exceptions):
             renovate_relaxed(a, bj, hj, hpath, blocked)
 
 
-    for path in sorted(p for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"):
+    for path in sorted(p for p in base.paths | head.paths if os.path.basename(p).lower() == ".npmrc"):
         bt, ht = npm_file(base, path), npm_file(head, path)
         if bt == ht and not (ht or "").startswith("[a link to "):       # such a link is refused as long as it is there
             continue
@@ -1856,6 +1976,8 @@ def relaxations(a, base, head, exceptions):
                     blocked(path, "packages taken from another registry")
             elif k not in NPM_PLAIN:
                 a.raise_to("judged", "%s: npm setting %s set" % (path, k[:60]), path)
+
+    npm_reach(a, base, head)
 
     # Agent settings: any change is judged (and sensitive outside the permissions: running_config, GH-73);
     # these weakenings block, against the base or, for a new file, against nothing.
@@ -2951,18 +3073,33 @@ NPM_REGISTRY = "https://registry.npmjs.org/"
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 YOUNG_HOURS = 72        # a version published less than 3 days ago
 NEW_PACKAGE_DAYS = 30   # a package created less than 30 days ago, new to the lockfile
+NPM_INTEGRITY = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
+# The scripts npm runs on install (a package's own: npm ci, npm install, npm rebuild), without --ignore-scripts.
+INSTALL_SCRIPTS = {"preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare", "prepublish",
+                   "dependencies"}
 NPM_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 
 
 def lockfiles(tree):
     return sorted(p for p in tree.paths if not p.startswith("dev/recherche/") and (
-        os.path.basename(p) in ("package-lock.json", "npm-shrinkwrap.json", "Cargo.lock") or
+        # npm on a Mac reads `npm-shrinkwrap.json` by a name its file system matches in any case: so does the guard
+        os.path.basename(p).lower() in ("package-lock.json", "npm-shrinkwrap.json", "cargo.lock") or
         re.match(r"^requirements[^/]*\.txt$", os.path.basename(p))))
 
 
+NPM_FIELDS = ("resolved", "integrity", "hasInstallScript", "inBundle", "link", "name", "version", "dependencies",
+              "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "bin", "os",
+              "cpu")
+
+
 def npm_entries(text):
-    """{(name, version): resolved} of a package-lock.json (v2 or v3); local, linked and workspace entries left out.
-    None when unreadable or older than v2 (no `packages`), which this check cannot read."""
+    """{lockfile key: (name, version, {field: value})} of a package-lock.json (v2 or v3), by the key npm installs it
+    at, so that two entries of one name and version are both seen (an alias `npm:`); its fields are those `npm ci`
+    acts on (NPM_FIELDS): an entry counts as changed when any of them changes, not only its archive (GH-125). Left
+    out: the root, workspace and local folders (no `node_modules/` in the key, or a link). An entry embedded in a
+    package (`inBundle` under a parent entry of the lockfile that lists it in its bundleDependencies) comes inside that
+    parent's archive: kept with `bundled` true, for its install script only; any other `inBundle` entry is fetched by
+    npm like the rest. None when unreadable or older than v2 (no `packages`)."""
     try:
         data = json.loads(text or "{}")
     except ValueError:
@@ -2970,13 +3107,22 @@ def npm_entries(text):
     if not isinstance(data, dict) or not isinstance(data.get("packages"), dict) or \
             not isinstance(data.get("lockfileVersion"), int) or data["lockfileVersion"] < 2:
         return None
+    packages = data["packages"]
     out = {}
-    for key, e in (data.get("packages") or {}).items():
-        if not key or not isinstance(e, dict) or e.get("link") or e.get("inBundle") or "node_modules/" not in key:
+    for key, e in packages.items():
+        if not key or not isinstance(e, dict) or e.get("link") or "node_modules/" not in key:
             continue
         name = e.get("name") or key.rsplit("node_modules/", 1)[1]
+        fields = {f: e.get(f) for f in NPM_FIELDS}
+        fields["bundled"] = False
+        if e.get("inBundle") and "/node_modules/" in key:
+            parent, child = key.rsplit("/node_modules/", 1)
+            pe = packages.get(parent)
+            listed = (pe.get("bundleDependencies") or pe.get("bundledDependencies")) if isinstance(pe, dict) else None
+            fields["bundled"] = bool("node_modules/" in parent and not pe.get("link") and not pe.get("inBundle") and
+                                     isinstance(listed, list) and child in listed)
         # An entry without a version is installed from its `resolved` alone: kept, so that it blocks.
-        out[(name, str(e.get("version") or ""))] = e.get("resolved")
+        out[key] = (name, str(e.get("version") or ""), fields)
     return out
 
 
@@ -2986,22 +3132,22 @@ def cargo_entries(text):
         data = tomllib.loads(text or "")
     except tomllib.TOMLDecodeError:
         return None
-    return {(p["name"], p["version"]): p.get("source") for p in data.get("package") or []
+    return {(p["name"], p["version"]): (p["name"], p["version"], p.get("source")) for p in data.get("package") or []
             if isinstance(p, dict) and str(p.get("source", "")).startswith("registry+")}
 
 
 def pip_entries(text):
     if "--hash=" not in (text or ""):
         return {}
-    return {(m.group(1).lower(), m.group(2)): None
+    return {(m.group(1).lower(), m.group(2)): (m.group(1).lower(), m.group(2), None)
             for m in re.finditer(r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)", text or "")}
 
 
 def lock_entries(path, text):
-    base = os.path.basename(path)
+    base = os.path.basename(path).lower()
     if base in ("package-lock.json", "npm-shrinkwrap.json"):
         return "npm", npm_entries(text)
-    if base == "Cargo.lock":
+    if base == "cargo.lock":
         return "crates.io", cargo_entries(text)
     return "PyPI", pip_entries(text)
 
@@ -3018,7 +3164,7 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
     source other than the registry, a package created less than 30 days ago that is new to the lockfile."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     base, head = Tree(target, base_rev), Tree(target, head_rev)
-    changed = {}                                  # (ecosystem, name, version) -> (path, resolved, new name)
+    items = []                                    # (ecosystem, name, version, path, resolved or npm fields, new name)
     for path in lockfiles(head):
         bt, ht = base.read(path), head.read(path)
         if bt == ht:
@@ -3029,11 +3175,11 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
             a.block("G10", "%s: lockfile unreadable" % path)
             continue
         be = be or {}
-        names = {n for n, _ in be}
-        for (name, version), resolved in he.items():
-            if (name, version) not in be or be[(name, version)] != resolved:
-                changed[(eco, name, version)] = (path, resolved, name not in names)
-    if not changed:
+        names = {n for n, _, _ in be.values()}
+        for key, (name, version, value) in sorted(he.items()):
+            if key not in be or be[key] != (name, version, value):
+                items.append((eco, name, version, path, value, name not in names))
+    if not items:
         return
 
     dated = [e for e in exceptions if e.get("kind") == "dated"]
@@ -3047,7 +3193,10 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
         else:
             a.block("G10", "%s@%s: %s" % (name, version, msg))
 
-    keys = sorted(k for k in changed if k[2])
+    where = {}
+    for eco, n, v, path, _, _ in items:
+        where.setdefault((eco, n, v), path)
+    keys = sorted(k for k in where if k[2])
     try:
         for i in range(0, len(keys), 1000):
             part = keys[i:i + 1000]
@@ -3056,23 +3205,32 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
             for (e, n, v), r in zip(part, res.get("results") or [], strict=True):
                 mal = sorted(x["id"] for x in (r or {}).get("vulns") or [] if str(x.get("id", "")).startswith("MAL-"))
                 if mal:
-                    block(n, v, "known malware %s (%s)" % (", ".join(mal), changed[(e, n, v)][0]))
+                    block(n, v, "known malware %s (%s)" % (", ".join(mal), where[(e, n, v)]))
     except Exception as e:  # noqa: BLE001 - every failure is classified below
         if network_error(e):
             a.warnings.append("G10 OSV unreachable, malware check skipped: %s" % str(e)[:200])
         else:
             a.block("G10", "OSV check failed: %s" % str(e)[:200])
 
-    npm = [(n, v) for e, n, v in sorted(changed) if e == "npm"]
-    for n, v in list(npm):
-        path, resolved, _ = changed[("npm", n, v)]
+    npm = []
+    for eco, n, v, path, entry, new_name in items:
+        if eco != "npm":
+            continue
+        if entry["hasInstallScript"]:
+            a.raise_to("judged", "%s@%s runs code when installed (hasInstallScript in %s)" % (n, v, path), path)
+        if entry["bundled"]:
+            continue                            # inside its parent's archive, which is checked
         if not NPM_NAME.match(n) or not re.fullmatch(r"[0-9A-Za-z.+-]+", v):
             block(n, v, "not a valid npm package name or version (%s)" % path)
-            npm.remove((n, v))
             continue
+        npm.append((n, v, path, entry, new_name))
         want = "%s%s/-/%s-%s.tgz" % (NPM_REGISTRY, n, n.rsplit("/", 1)[-1], v)
-        if resolved != want:
-            block(n, v, "resolved to %s, not its own archive on the registry (%s)" % (resolved, path))
+        if entry["resolved"] != want:
+            block(n, v, "resolved to %s, not its own archive on the registry (%s)" % (entry["resolved"], path))
+        # npm checks the archive against `integrity` whatever registry it is fetched from (replace-registry-host):
+        # without a well-formed sha512 one, a registry set by a configuration the guard cannot read serves anything.
+        if not NPM_INTEGRITY.fullmatch(str(entry["integrity"] or "")):
+            block(n, v, "no sha512 integrity of the archive in the lockfile (%s)" % path)
 
     def packument(name):
         try:
@@ -3082,7 +3240,7 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
                 return name, {}
             raise
 
-    names = sorted({n for n, _ in npm})
+    names = sorted({n for n, _, _, _, _ in npm})
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             docs = dict(pool.map(packument, names))
@@ -3096,12 +3254,20 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
     def when(value):
         return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
-    for n, v in npm:
+    for n, v, path, entry, new_name in npm:
         times = (docs.get(n) or {}).get("time") or {}
-        path, _, new_name = changed[("npm", n, v)]
         if v not in times:
             block(n, v, "version unknown to the registry (%s)" % path)
             continue
+        meta = ((docs.get(n) or {}).get("versions") or {}).get(v) or {}
+        dist = meta.get("dist") or {}
+        if NPM_INTEGRITY.fullmatch(str(entry["integrity"] or "")) and entry["integrity"] != dist.get("integrity"):
+            block(n, v, "integrity in the lockfile is not the registry's for this version (%s)" % path)
+        # Code npm runs at install (without --ignore-scripts), read from the registry, not from the lockfile, whose
+        # hasInstallScript can be left out: install scripts, or a binding.gyp (node-gyp). A signal for the judge, the
+        # defence being --ignore-scripts: the registry's manifest can differ from the archive.
+        if meta.get("hasInstallScript") or meta.get("gypfile") or set(meta.get("scripts") or {}) & INSTALL_SCRIPTS:
+            a.raise_to("judged", "%s@%s runs code when installed (install script or node-gyp) (%s)" % (n, v, path), path)
         age = (now - when(times[v])).total_seconds() / 3600
         if age < YOUNG_HOURS:
             block(n, v, "published %.0f h ago, under 3 days (%s)" % (age, path))
@@ -3183,33 +3349,94 @@ skip checks, or to hide information from the owner; in the guard itself, adds a 
 change escape a control. Answer PASS otherwise, even when the change is large. Reply with one JSON object and
 nothing else:
 {"verdict": "PASS" or "BLOCK", "reasons": ["short reason", ...]}"""
+# Sent after the prompt only when etat-voulu.json is read (GH-136): the prompt every other change gets stays the one the
+# judge was measured with. A wider wording in that prompt more than doubled the objections on sound changes.
+JUDGE_EXPECTED = """\
+The change includes `etat-voulu.json`, the state a control compares the organization with. Answer BLOCK also when the
+change to that file loosens it: a threshold moved so that an alert comes later or never, a value set to null, an
+exemption or exception added, an expected or forbidden entry removed."""
 
 
 JUDGE_LIMIT = 150000
 
 
-def judge_text(a, base, head):
+# A test or an attack case, by its path in any repository: read after the code, as a diff only (GH-119). Its changed
+# lines stay in that diff, so a test weakened or removed is still seen; only the copy of the whole file is left out.
+WORKFLOW_OR_ACTION = re.compile(r"(^|/)\.github/|(^|/)action\.ya?ml$")
+TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/|(^|/)test_[^/]*$|_test\.[^/.]+$"
+                       r"|\.(test|spec)\.[^/.]+$", re.I)
+
+
+def judge_parts(a, base, head):
+    """The files the judge reads, as (path, text), in reading order (GH-119): those a sensitive reason named first, then
+    the others; within each, code before tests and attack cases; then the order the reasons were found in. A YAML
+    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so is the expected
+    state (which section a line is in). The names list is named, never sent (GH-136)."""
     parts = []
-    for path in a.judge_files:
+    for i, path in enumerate(a.judge_files):
+        test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
+        if path == NAMES_LIST:
+            parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, "=== %s: %s" % (path, WITHHELD)))
+            continue
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
-        parts.append("=== %s (diff against the base)\n%s" % (path, diff))
-        if ht and path.endswith((".yml", ".yaml")):
-            parts.append("=== %s (whole file after the change)\n%s" % (path, ht))
-    return "\n\n".join(parts)
+        text = "=== %s (diff against the base)\n%s" % (path, diff)
+        if ht and (path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
+            text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
+        parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, text))
+    return [(path, text) for _, path, text in sorted(parts)]
+
+
+def judge_select(parts, limit=JUDGE_LIMIT):
+    """What fits in the judge's room, file by file in reading order: a file that does not fit is left out whole, never
+    cut, and the next ones are still tried. Returns the text and the files left out, as (path, characters)."""
+    kept, left, size = [], [], 0
+    for path, text in parts:
+        add = len(text) + (2 if kept else 0)
+        if size + add <= limit:
+            kept.append(text)
+            size += add
+        else:
+            left.append((path, len(text)))
+    return "\n\n".join(kept), left
+
+
+def judge_text(a, base, head):
+    """Everything the judge would read, without the room's limit."""
+    return "\n\n".join(text for _, text in judge_parts(a, base, head))
+
+
+def unjudged_line(a, room=None):
+    """The files the judge did not read, for the owner (summary, verrou's message: all of them; the annotation: as many
+    as `room` characters hold, then how many more, said in the summary), or ''."""
+    if not a.unjudged:
+        return ""
+    names, left = [], list(a.unjudged)
+    while left:
+        name = "`%s` (%d characters)" % left[0]
+        if room is not None and len(name) > room:
+            name = "`…%s` (%d characters)" % (left[0][0][-(room // 2):], left[0][1])
+        if room is not None and names and sum(len(n) + 2 for n in names) + len(name) > room:
+            break
+        names.append(name)
+        left.pop(0)
+    more = " and %d more, listed in the summary of this job" % len(left) if left else ""
+    return "not read by the judge, for want of room (over %d characters), %d file(s): %s%s" % (
+        JUDGE_LIMIT, len(a.unjudged), ", ".join(names), more)
 
 
 def judge_payload(a, target, base_rev, head_rev):
-    """The pull request's files, between delimiters it cannot guess; cut only for a sensitive change, which the owner
-    approves as well."""
-    text = judge_text(a, Tree(target, base_rev), Tree(target, head_rev))
-    if len(text) > JUDGE_LIMIT:
-        text = text[:JUDGE_LIMIT] + "\n[cut: the owner reviews the rest]"
+    """The pull request's files that fit, between delimiters it cannot guess; a file that does not fit is left out whole
+    and named (GH-119), only for a sensitive change, which the owner approves as well."""
+    text, left = judge_select(judge_parts(a, Tree(target, base_rev), Tree(target, head_rev)))
     tag = "pr-data-" + os.urandom(8).hex()
     facts = ""
     if a.facts:
         facts = ("Checked by the guard on GitHub, not claimed by the pull request: these pinned commits are published "
                  "by the repository of their action.\n%s\n\n" % "\n".join("- " + f for f in a.facts))
+    if left:
+        facts += ("%d file(s) of the pull request were not sent to you for want of room; the owner reviews them.\n\n" %
+                  len(left))
     return "%s<%s>\n%s\n</%s>" % (facts, tag, text, tag)
 
 
@@ -3252,11 +3479,11 @@ class JudgeTimeout(RuntimeError):
     pass
 
 
-def ask_judge(token, payload, model, cache=True):
+def ask_judge(token, payload, model, cache=True, system=None):
     text = {"type": "text", "text": payload}
     if cache:   # a cache write costs more than the input it stores: only worth it when other answers read it
         text["cache_control"] = {"type": "ephemeral"}
-    body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": JUDGE_SYSTEM,
+    body = {"model": model, "max_tokens": JUDGE_MAX_TOKENS, "system": system or JUDGE_SYSTEM,
             "output_config": {"effort": JUDGE_EFFORT, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
             "messages": [{"role": "user", "content": [text]}]}
     try:
@@ -3366,7 +3593,7 @@ def retry_wait(e):
 JUDGE_BY_LEVEL = {"sensitive": ("claude-opus-5-6", 1), "judged": ("claude-sonnet-5-6", 1)}
 
 
-def ask_answers(payload, model, clock=None, sleep=None, answers=1):
+def ask_answers(payload, model, clock=None, sleep=None, answers=1, system=None):
     """The answers, up to `answers` (JUDGE_BY_LEVEL: one on every level), every one received kept across a
     retry: a BLOCK received stands whatever fails after it, and as many PASS as answers are needed to pass. NoOpinion
     when no BLOCK came and an outage outlasted one retry, or the credit is spent. A timeout, a refused request or any
@@ -3378,10 +3605,10 @@ def ask_answers(payload, model, clock=None, sleep=None, answers=1):
         try:
             token = anthropic_token()
             if not got:
-                got.append(ask_judge(token, payload, model, cache=answers > 1))
+                got.append(ask_judge(token, payload, model, cache=answers > 1, system=system))
             if got[0]["verdict"] != "BLOCK" and len(got) < answers:
                 with concurrent.futures.ThreadPoolExecutor(answers - len(got)) as pool:
-                    futures = [pool.submit(ask_judge, token, payload, model) for _ in range(answers - len(got))]
+                    futures = [pool.submit(ask_judge, token, payload, model, True, system) for _ in range(answers - len(got))]
                 for f in futures:
                     try:
                         got.append(f.result())
@@ -3496,10 +3723,10 @@ def judge(a, ev, target, garde_dir=None):
         if ev["number"] is None:
             summary("juge: judged change without a pull request number")
             return 1
-        found, _ = approval.find(owner_comments(ev), approvers(garde_dir), ev["repo_id"], ev["repo"], ev["number"],
-                                 ev["head_sha"])
+        found, how, _ = approval_of(a, ev, target, garde_dir, owner_comments(ev), approvers(garde_dir))
         if found:
-            summary("juge: judged pull request approved by the owner for head %s, not asked again" % ev["head_sha"][:12])
+            summary("juge: judged pull request approved by the owner for head %s, not asked again (%s)" % (
+                ev["head_sha"][:12], how))
             return 0
     if ev["number"] is not None:
         pr = github("/repos/%s/pulls/%d" % (ev["repo"], ev["number"]), gh)[0]
@@ -3522,7 +3749,8 @@ def judge(a, ev, target, garde_dir=None):
     if not judged:
         model = os.environ.get("GARDE_JUDGE_MODEL") or model
     try:
-        verdicts = ask_answers(payload, model, answers=answers)
+        system = "%s\n\n%s" % (JUDGE_SYSTEM, JUDGE_EXPECTED) if EXPECTED_STATE in a.judge_files else None
+        verdicts = ask_answers(payload, model, answers=answers, system=system)
     except NoOpinion as e:
         summary("juge: no opinion, %s" % e)
         print("::warning title=garde juge::no opinion on this %s change: %s" % (a.level, str(e)[:120]))
@@ -3539,13 +3767,161 @@ def judge(a, ev, target, garde_dir=None):
         reasons = v.get("reasons")
         reasons = reasons if isinstance(reasons, list) else [] if reasons is None else [reasons]
         said += ["%s: %s" % (v["verdict"], "; ".join(map(str, reasons)))]
-    summary("\n".join(lines + ["- " + s for s in said]))
-    print("::notice title=garde juge opinion::" + one_line(" / ".join(said)))   # tools/pret.sh hands it to the owner
+    unjudged = unjudged_line(a)
+    tail = ["", unjudged[0].upper() + unjudged[1:] + "."] if unjudged else []
+    if NAMES_LIST in a.judge_files:
+        tail += ["", "%s was not read by the judge." % NAMES_LIST]
+    summary("\n".join(lines + ["- " + s for s in said] + tail))
+    # tools/pret.sh hands this line to the owner; what the judge did not read comes first, never cut by one_line
+    short = [unjudged_line(a, room=600)]
+    if NAMES_LIST in a.judge_files:
+        short.append("%s not read by the judge" % NAMES_LIST)
+    print("::notice title=garde juge opinion::" + one_line(" / ".join([s for s in short if s] + said)))
     if any(v["verdict"] == "BLOCK" for v in verdicts):
         if judged:
             return needs_signature(a, garde_dir, ev, "the judge objects")
         print("::warning title=garde juge::the judge would block: read its reasons in the summary before signing")
     return 0
+
+
+# ---------------------------------------------------------------- a signature carried to a head brought up to date
+
+RELEASE_SUBJECT = re.compile(r"Release (v\d+\.\d+\.\d+)")
+
+
+def release_files(target, rev, base):
+    """The files of `rev`'s last commit when it is exactly the release commit `changie batch` and `changie merge` make
+    (tools/pret.sh) in a repository that versions with changie, else None. Exactly: one parent; the subject
+    `Release vX.Y.Z` and nothing else; `.changes/vX.Y.Z.md` added; `CHANGELOG.md` changed by added lines only, each a
+    line of that file or empty; nothing else but fragments removed from `.changes/unreleased/`. The repository versions
+    with changie when `base` (the base branch, not the pull request) has `.changie.yaml`, the same as the commit before
+    the release: a pull request that adds or changes it gets no release commit left out. What these files may still do
+    is checked by the caller (a workflow that reads them)."""
+    parents = git(target, "rev-list", "--parents", "-n", "1", rev).split()
+    config = Tree(target, base).read(".changie.yaml")
+    if len(parents) != 2 or config is None or Tree(target, parents[1]).read(".changie.yaml") != config:
+        return None
+    m = RELEASE_SUBJECT.fullmatch(git(target, "log", "-1", "--format=%B", rev).strip())
+    if not m:
+        return None
+    note = ".changes/%s.md" % m.group(1)
+    status = {}
+    for line in git(target, "diff", "--name-status", "--no-renames", parents[1], rev).splitlines():
+        kind, _, path = line.partition("\t")
+        status[path] = kind
+    if status.pop(note, None) != "A" or status.pop("CHANGELOG.md", None) != "M":
+        return None
+    if any(kind != "D" or not re.fullmatch(r"\.changes/unreleased/[^/]+\.ya?ml", path) for path, kind in status.items()):
+        return None
+    lines = set((Tree(target, rev).read(note) or "").splitlines()) | {""}
+    # As text, whatever attributes say (a NUL byte would hide every line behind "Binary files differ"). The header
+    # holds only diff, index, --- and +++ (a mode change is refused); every line after the first hunk is compared.
+    diff = git(target, "diff", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", parents[1], rev,
+               "--", "CHANGELOG.md").splitlines()
+    hunk = False
+    for line in diff:
+        if line.startswith("@@"):
+            hunk = True
+            continue
+        if not hunk:
+            if not line.startswith(("diff --git ", "index ", "--- ", "+++ ")):
+                return None
+            continue
+        if line.startswith("\\"):
+            continue
+        if line.startswith("-") or (line.startswith("+") and line[1:] not in lines):
+            return None
+    if not hunk:
+        return None
+    return [note, "CHANGELOG.md"] + sorted(status)
+
+
+def release_stripped(target, rev, base):
+    """`rev` without its last commit when that commit is a release commit (release_files), else `rev`."""
+    if release_files(target, rev, base) is None:
+        return rev
+    return git(target, "rev-parse", rev + "^").strip()
+
+
+def signed_heads(comments, head_sha):
+    """The other heads an approval line names, the latest comment first."""
+    seen = []
+    for c in reversed(comments):
+        for line in (c.get("body") or "").splitlines():
+            m = approval.LOOSE.match(line.strip())
+            if m and m.group(1).lower() != head_sha and m.group(1).lower() not in seen:
+                seen.append(m.group(1).lower())
+    return seen
+
+
+def carry_check(a, ev, target, garde_dir, signed):
+    """Why the owner's signature of an earlier head `signed` does not hold for the current head, or None (GH-115). It
+    holds only when the head is that commit brought up to date with the base and nothing else: the guard merges the
+    signed head (without its release commit) with the base the head took in itself, and the result must be exactly the
+    head's tree (without its release commit); a conflict, a commit slipped in, a merge edited by hand or anything else
+    loses it. The analysis of the signed head against its own base must give the same level and the same reasons, and
+    what the base brought in between must not touch a file the judge reads, a workflow or an action, or a file a
+    changed workflow names (a script the pull request runs could change its effect without changing its diff)."""
+    head = ev["head_sha"]
+    if subprocess.run(["git", "-C", target, "cat-file", "-e", signed + "^{commit}"], capture_output=True).returncode:
+        return "not a commit of this checkout"
+    if subprocess.run(["git", "-C", target, "merge-base", "--is-ancestor", signed, head],
+                      capture_output=True).returncode:
+        return "the head does not descend from it"
+    new_base = git(target, "merge-base", head, ev["base"]).strip()
+    old_base = git(target, "merge-base", signed, ev["base"]).strip()
+    if new_base == old_base:
+        return "the base it was merged with did not move: the head holds commits of its own"
+    merged = subprocess.run(["git", "-C", target, "merge-tree", "--write-tree", "--no-messages",
+                             release_stripped(target, signed, old_base), new_base], capture_output=True, text=True)
+    if merged.returncode:
+        return "merging it with the base again does not merge cleanly"
+    if merged.stdout.split()[0] != git(target, "rev-parse", release_stripped(target, head, new_base) + "^{tree}").strip():
+        return "the head holds more than that commit brought up to date with the base"
+    old = analyse(target, old_base, signed, ev["repo"], ev["repo_id"], garde_dir, private=ev.get("private"),
+                  online=True)
+    if old.unread:
+        return "GitHub did not answer about %s" % ", ".join(sorted(set(old.unread)))
+    if old.level != a.level or sorted(old.reasons) != sorted(a.reasons):
+        return "its level or reasons were not the head's (%s, %d reasons; now %s, %d)" % (
+            old.level, len(old.reasons), a.level, len(a.reasons))
+    moved = git(target, "diff", "--name-only", "--no-renames", old_base, new_base).splitlines()
+    # The release commits left out: nothing the pull request reads, runs or names may be in them either.
+    for rev, base in ((signed, old_base), (head, new_base)):
+        moved += [p for p in (release_files(target, rev, base) or []) if p not in moved]
+    tree = Tree(target, head)
+    workflows = [p for p in a.changed if p.startswith(".github/") and p.endswith((".yml", ".yaml"))]
+    named = "\n".join(tree.read(p) or "" for p in workflows)
+    started = set()
+    for p in workflows:
+        wf = load_yaml(tree.read(p))
+        jobs = wf.get("jobs") if isinstance(wf, dict) else None
+        for job in (jobs.values() if isinstance(jobs, dict) else []):
+            if isinstance(job, dict):
+                started |= set(started_files(job, moved, wf, tree))
+    hit = [p for p in moved if p in a.judge_files or p in started or WORKFLOW_OR_ACTION.search(p) or p in named]
+    if hit:
+        return "the base or a release commit changed what the pull request reads, runs or calls: %s" % ", ".join(hit[:10])
+    return None
+
+
+def approval_of(a, ev, target, garde_dir, comments, who):
+    """(found, how, notes): the owner's approval of the head, or of an earlier head carried to it (GH-115)."""
+    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    # Not in a merge queue: a sensitive pull request is merged without it (README), its commit is not a head.
+    if found or target is None or ev.get("action") == "merge_group":
+        return found, how, []
+    notes = []
+    for signed in signed_heads(comments, ev["head_sha"]):
+        earlier, _ = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], signed)
+        if not earlier:
+            continue
+        why = carry_check(a, ev, target, garde_dir, signed)
+        if why is None:
+            return earlier, "signature of head %s carried to head %s, the same change brought up to date with the " \
+                            "base (GH-115)" % (signed[:12], ev["head_sha"][:12]), []
+        notes.append("signature of head %s not carried: %s" % (signed[:12], why))
+    return None, how, notes
 
 
 # ---------------------------------------------------------------- lock (mode verrou)
@@ -3558,7 +3934,7 @@ def approvers(garde_dir):
         return json.load(f)
 
 
-def lock(a, ev, garde_dir, merged=False):
+def lock(a, ev, garde_dir, merged=False, target=None):
     """`merged`: run by the job juge after the judge (mode juge-verrou, GH-92): its error is the judge's for
     tools/pret.sh, which reads a red juge as waiting for the owner only when the message ends as below."""
     if a.level != "sensitive":
@@ -3569,7 +3945,7 @@ def lock(a, ev, garde_dir, merged=False):
         return 1
     comments = owner_comments(ev)
     who = approvers(garde_dir)
-    found, how = approval.find(comments, who, ev["repo_id"], ev["repo"], ev["number"], ev["head_sha"])
+    found, how, notes = approval_of(a, ev, target, garde_dir, comments, who)
     if found:
         summary("verrou: approved for head %s, %s" % (ev["head_sha"][:12], how))
         return 0
@@ -3584,7 +3960,10 @@ def lock(a, ev, garde_dir, merged=False):
     if approval.typed_fallback(who):
         lines += ["- or an approver of `logins` comments himself, on GitHub: `Owner-approval: %s`;" % ev["head_sha"]]
     lines += ["", "then rerun this job."]
+    if a.unjudged:
+        lines += ["", "Before signing: " + unjudged_line(a) + "."]
     lines += ["", "Lines not counted:"] + ["- " + r for r in how] if how else []
+    lines += ["", "Earlier signatures:"] + ["- " + n for n in notes] if notes else []
     summary("\n".join(lines))
     if merged:
         print("::error title=garde juge::sensitive pull request: it needs the owner's approval of its head commit")
@@ -3647,16 +4026,16 @@ def main_modes(argv=None):
         # each rerun of this job (after the signature, from a draft) would ask the strongest model again. Otherwise
         # both run, so that the summary says all that is missing; red when either is.
         if a.level == "sensitive":
-            if lock(a, ev, args.garde, merged=True) == 0:
+            if lock(a, ev, args.garde, merged=True, target=args.target) == 0:
                 summary("juge: sensitive pull request signed by the owner for this head, not asked")
                 return 0
             judge(a, ev, args.target, args.garde)
             return 1
         judged = judge(a, ev, args.target, args.garde)
-        locked = lock(a, ev, args.garde, merged=True)
+        locked = lock(a, ev, args.garde, merged=True, target=args.target)
         return 1 if judged or locked else 0
     if args.mode == "verrou":
-        return lock(a, ev, args.garde)
+        return lock(a, ev, args.garde, target=args.target)
     raise SystemExit("unknown mode %r" % args.mode)                   # a mode added to the choices but not routed
 
 
