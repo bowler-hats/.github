@@ -1,0 +1,3 @@
+kind: Feature
+body: 'A shared workflow shows what a pull request changes on screen: the same screens before and after, whole, with the changed zones framed, in one page GitHub opens in the browser, without a model, a secret or a write permission. A repository calls it from its own check workflow with a settings file, on the machine that workflow already uses, and tools/pret.sh prints the link before it merges.'
+time: 2026-12-29T08:42:48.801461005Z

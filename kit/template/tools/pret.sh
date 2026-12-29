@@ -380,6 +380,21 @@ push_ready() {
 
 runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
 
+# The page of the organization's before/after (`before-after/README.md` of PRET_GARDE) for this head, when there is one:
+# printed for the session to show the owner. Never stops the script.
+before_after() {
+  local name found="" url
+  for name in before-after.html before-after-to-check.html; do
+    found+=$(api "repos/$repo/actions/artifacts?name=$name&per_page=100" 2>/dev/null) || { say "could not look for the before and after of what is displayed: see the run's summary"; return 0; }
+  done
+  url=$(jq -rs --arg r "https://github.com/$repo" --arg h "$head" \
+          '[.[].artifacts[] | select(.workflow_run.head_sha == $h and (.expired | not))] | max_by(.id) // empty
+           | "\($r)/actions/runs/\(.workflow_run.id)/artifacts/\(.id)"
+             + (if .name == "before-after-to-check.html" then " (not everything could be compared: look at its top)" else "" end)' \
+          <<<"$found" 2>/dev/null) || return 0
+  [ -z "$url" ] || say "before and after of what is displayed: $url"
+}
+
 # The approval link of the pull request at its head, from the `page` the guard reads (garde/approvers.json on the
 # default branch of PRET_GARDE), posted once on the pull request so that the owner finds it there; the comment holds
 # no approval line. Sets `link` (empty when the page or the repository id cannot be read); never stops the script.
@@ -584,6 +599,7 @@ wait_checks() {
       guard_hosted "$data" # before the owner is asked too: the judge's opinion comes from these jobs
       if [ -n "$owner" ]; then
         approval_link
+        before_after
         judge_opinion "$data"
         stop "pull request #$n waits for the owner's signature (${owner// / and } failed: sensitive, or judged with the judge's objection or no verdict): show the owner the judge's opinion above, in plain words, the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job ${owner// / and } once the guard's run is finished, and run this script again" 3
       fi
@@ -599,6 +615,7 @@ for round in 1 2 3; do
   update_and_release
   push_ready
   wait_checks
+  before_after
   # The commit message is the pull request's body, read now (it may have been edited while the checks ran): without
   # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer
   # read); an empty body leaves that default.

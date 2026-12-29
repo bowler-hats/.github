@@ -98,6 +98,39 @@ class Pret(unittest.TestCase):
             f.write(self.NAMES)
         return path
 
+    def test_the_before_and_after_of_the_merged_head_is_printed(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["artifacts"] = [
+            {"id": 5, "name": "before-after-to-check.html", "expired": False, "workflow_run": {"id": 50, "head_sha": "HEAD"}},
+            {"id": 6, "name": "before-after.html", "expired": False, "workflow_run": {"id": 60, "head_sha": "HEAD"}},
+            {"id": 7, "name": "before-after.html", "expired": True, "workflow_run": {"id": 70, "head_sha": "HEAD"}},
+            {"id": 8, "name": "before-after.html", "expired": False, "workflow_run": {"id": 80, "head_sha": "0" * 40}}]
+        r = self.run_pret(PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("https://github.com/org/repo/actions/runs/60/artifacts/6\n", r.stderr)
+        self.assertEqual(r.stderr.count("/artifacts/"), 1)
+
+    def test_a_before_and_after_to_look_at_is_said(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["artifacts"] = [
+            {"id": 9, "name": "before-after-to-check.html", "expired": False, "workflow_run": {"id": 90, "head_sha": "HEAD"}}]
+        r = self.run_pret(PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("/runs/90/artifacts/9 (not everything could be compared: look at its top)", r.stderr)
+
+    def test_an_unreadable_before_and_after_does_not_hold_the_merge(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["artifacts"] = "down"
+        r = self.run_pret(PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("/artifacts/", r.stderr)
+
+    def test_no_before_and_after_says_nothing(self):
+        self.commit("dev/notes.md", "notes\n")
+        r = self.run_pret(PRET_TEST="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("before and after", r.stderr)
+
     def test_private_repository_skips_the_names_check(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["pulls"]["7"]["body"] = "Requested by Zorblax"

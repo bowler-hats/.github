@@ -160,6 +160,12 @@ if method == "GET" and re.fullmatch(r"actions/runs\?head_sha=[0-9a-f]+&.*", rout
                 del w["complete_after"]
     save()
     out({"total_count": len(state.get("workflow_runs", [])), "workflow_runs": state.get("workflow_runs", [])})
+if method == "GET" and re.fullmatch(r"actions/artifacts\?name=before-after(-to-check)?\.html&.*", route):
+    if state.get("artifacts") == "down":
+        sys.exit("fake gh: HTTP 503")
+    head = subprocess.run(["git", "-C", os.environ["FAKE_ORIGIN"], "rev-parse", "feature"], capture_output=True, text=True).stdout.strip()
+    out({"artifacts": [dict(a, workflow_run=dict(a["workflow_run"], head_sha=a["workflow_run"]["head_sha"].replace("HEAD", head)))
+                       for a in state.get("artifacts", []) if a["name"] == route.split("=")[1].split("&")[0]]})
 if method == "GET" and re.fullmatch(r"check-runs/\d+/annotations\?.*", route):
     for r in state["check_runs"]:
         if str(r["id"]) == route.split("/")[1]:
