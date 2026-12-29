@@ -1750,7 +1750,7 @@ def renovate_relaxed(a, bj, hj, hpath, blocked):
 # `name=value` or `name` alone (true), without quotes, escapes, lists or sections.
 # A dot or a slash only in the name of a host (`//host/:_authToken`) or a scope (`@scope:registry`).
 NPM_LINE = re.compile(r"""[ \t]*([A-Za-z0-9_-]+|(?://|@)[A-Za-z0-9_:/.-]+)[ \t]*"""
-                      r"""(?:(=)([\t !$-&(-:<-\[\]-~]*)(?:[#;][^\u2028\u2029]*)?|[#;][^=\u2028\u2029]*)?""")
+                      r"""(?:(=)((?:(?![#;"'\\])[\t -~])*)(?:[#;][^\u2028\u2029]*)?|[#;][^=\u2028\u2029]*)?""")
 NPM_BLANK = re.compile(r"[ \t]*(?:[#;].*)?", re.S)
 NPM_DAYS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6})?")
 # Settings that change nothing in what npm installs or runs; another one is judged.
