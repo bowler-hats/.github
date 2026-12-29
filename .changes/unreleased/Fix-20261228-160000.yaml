@@ -1,3 +1,0 @@
-kind: Fix
-body: The guard checks that every action or shared workflow a pull request adds or moves is pinned to a published version of its repository, the one its comment names, and asks for the owner's signature otherwise. An action moved to another published version in a job that holds rights is judged, whoever opened the pull request.
-time: 2026-12-28T16:00:00.000000000Z
