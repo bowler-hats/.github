@@ -1,0 +1,3 @@
+kind: Fix
+body: Removing or rewriting an entry of private-names.txt now needs the owner's signature, and a change of etat-voulu.json is read by the judge. Both files, at the root of any repository, decide what a control catches.
+time: 2026-12-29T09:30:00.000000000Z
