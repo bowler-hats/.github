@@ -127,6 +127,72 @@ class CheckJobOfTheKit(unittest.TestCase):
         self.assertRegex(text, r"(?m)^permissions: \{\}$")
 
 
+def private_jobs_start_without_their_choice(case, text, jobs):
+    """A choice that could not start (no GitHub minutes) never stops the check: each job has its fallback."""
+    for job, choice in jobs:
+        case.assertIn("\n  %s:\n    needs: %s\n    if: ${{ !cancelled() }}\n" % (job, choice), text)
+
+
+def private_check_requires(case, text, choice, jobs):
+    """`check` names every job it requires, without the choice, and passes only when each one succeeded."""
+    script = step_run(text, "Every job it needs passed")
+    case.assertIn("          RESULTS: %s\n" % " ".join("${{ needs.%s.result }}" % j for j in jobs), text)
+    case.assertIn("  check:\n    needs: [%s]\n    if: ${{ always() }}\n" % ", ".join((choice,) + jobs), text)
+    case.assertEqual(bash(script, {"RESULTS": " ".join(["success"] * len(jobs))})[0], 0)
+    for i in range(len(jobs)):
+        for bad in ("failure", "skipped", "cancelled", ""):
+            got = ["success"] * len(jobs)
+            got[i] = bad
+            with case.subTest(got=got):
+                case.assertNotEqual(bash(script, {"RESULTS": " ".join(got)})[0], 0)
+
+
+class PrivateVariant(unittest.TestCase):
+    """kit/private/: the check of a private repository that publishes no image, on the self-hosted runner."""
+
+    TEXT = read(os.path.join(ROOT, "kit", "private", ".github", "workflows", "check.yml"))
+
+    def test_only_the_check(self):
+        """The release writes in the repository: it stays the template's, on GitHub's runner."""
+        found = [os.path.relpath(os.path.join(d, f), os.path.join(ROOT, "kit", "private"))
+                 for d, _, files in os.walk(os.path.join(ROOT, "kit", "private")) for f in files]
+        self.assertEqual(found, [os.path.join(".github", "workflows", "check.yml")])
+
+    def test_every_job_takes_the_runner_chosen(self):
+        self.assertNotRegex(self.TEXT, r"ubuntu|docker-vm")
+        jobs = re.split(r"(?m)^  (?=[a-z]+:$)", self.TEXT.split("\njobs:\n", 1)[1])[1:]
+        self.assertEqual([j.split(":", 1)[0] for j in jobs], ["runner", "common", "version", "tests", "check"])
+        for job in jobs[1:]:
+            self.assertIn("needs.runner.outputs.runner || '[", job)
+        self.assertEqual(self.TEXT.count("secrets."), 1)
+
+    def test_the_image_variant_is_this_one_with_the_image(self):
+        """One text to keep: the check of kit/image/private/ is this one, the image added."""
+        image = read(os.path.join(ROOT, "kit", "image", "private", ".github", "workflows", "check.yml")).splitlines()
+        self.assertEqual([x.strip() for x in self.TEXT.splitlines() if x not in image and not x.startswith("#")],
+                         ["needs: [runner, common, version, tests]",
+                          "RESULTS: ${{ needs.common.result }} ${{ needs.version.result }} ${{ needs.tests.result }}",
+                          'run: echo "$RESULTS"; [ "$RESULTS" = "success success success" ]'])
+
+    def test_triggers_and_steps_are_the_template_s(self):
+        """The triggers, the concurrency and the repository's own steps (`tests`) read the same in the template, here and
+        with an image."""
+        def head(text):
+            return text.split("\nname: check\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertIn("\n  pull_request:\n  merge_group:\n", head(read(KIT_CHECK)))
+        self.assertEqual(head(self.TEXT), head(read(KIT_CHECK)))
+        self.assertEqual(head(self.TEXT), head(read(os.path.join(ROOT, "kit", "image", "private", ".github", "workflows",
+                                                                 "check.yml"))))
+
+        def steps(text):
+            return text.split("\n  tests:\n", 1)[1].split("\n  check:\n", 1)[0].split("    timeout-minutes", 1)[1]
+        self.assertEqual(steps(self.TEXT), steps(read(KIT_CHECK)))
+
+    def test_check(self):
+        private_check_requires(self, self.TEXT, "runner", ("common", "version", "tests"))
+        private_jobs_start_without_their_choice(self, self.TEXT, [(j, "runner") for j in ("common", "version", "tests")])
+
+
 class ImageVariants(unittest.TestCase):
     """kit/image/: the check and the release of a repository that publishes an image. The public one never names a
     self-hosted runner nor a secret; the private one never leaves an image to the ordinary runner."""
@@ -164,25 +230,11 @@ class ImageVariants(unittest.TestCase):
             self.assertRegex(body, r"\A    needs: .*\n    if: \$\{\{ !cancelled\(\) && needs\.%s\.result == 'success' \}\}\n"
                              % before)
 
-    def test_private_check_requires_every_job_but_the_choices(self):
+    def test_private_check(self):
         text = self.workflow("private", "check.yml")
-        script = step_run(text, "Every job it needs passed")
-        jobs = ("common", "version", "tests", "image")
-        self.assertIn("          RESULTS: %s\n" % " ".join("${{ needs.%s.result }}" % j for j in jobs), text)
-        self.assertIn("  check:\n    needs: [runner, common, version, tests, image]\n    if: ${{ always() }}\n", text)
-        self.assertEqual(bash(script, {"RESULTS": "success success success success"})[0], 0)
-        for i in range(4):
-            for bad in ("failure", "skipped", "cancelled", ""):
-                got = ["success"] * 4
-                got[i] = bad
-                with self.subTest(got=got):
-                    self.assertNotEqual(bash(script, {"RESULTS": " ".join(got)})[0], 0)
-
-    def test_private_jobs_start_without_their_choice(self):
-        """A choice that could not start (no GitHub minutes) never stops the check: each job has its fallback."""
-        text = self.workflow("private", "check.yml")
-        for job, choice in (("common", "runner"), ("version", "runner"), ("tests", "runner"), ("image", "builder")):
-            self.assertIn("\n  %s:\n    needs: %s\n    if: ${{ !cancelled() }}\n" % (job, choice), text)
+        private_check_requires(self, text, "runner", ("common", "version", "tests", "image"))
+        private_jobs_start_without_their_choice(self, text, (("common", "runner"), ("version", "runner"), ("tests", "runner"),
+                                                             ("image", "builder")))
 
     def test_release_only_for_a_new_version_one_at_a_time(self):
         for kind, jobs in (("public", ["image"]), ("private", ["builder", "image"])):

@@ -1188,6 +1188,7 @@ class Workflows(unittest.TestCase):
         sources += [os.path.join(ROOT, "kit", "template", ".github", "workflows", f)
                     for f in os.listdir(os.path.join(ROOT, "kit", "template", ".github", "workflows"))]
         sources += glob.glob(os.path.join(ROOT, "kit", "image", "*", ".github", "workflows", "*.yml"))
+        sources += glob.glob(os.path.join(ROOT, "kit", "private", ".github", "workflows", "*.yml"))
         sources += [os.path.join(RELEASE, "README.md"), os.path.join(ROOT, "before-after", "README.md")]
         for path in sources:
             with open(path, encoding="utf-8") as f:
