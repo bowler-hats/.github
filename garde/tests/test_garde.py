@@ -373,6 +373,48 @@ class PublishedPins(unittest.TestCase):
                 a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
                 self.assertEqual(({b[0] for b in a.blocks}, a.level), ({"G7"} if blocked else set(), level), a.blocks)
 
+    def test_what_changes_what_npm_reads_or_runs_is_judged(self):
+        """GH-125: never ordinary, whatever the .npmrc says."""
+        plain = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
+        base = {".npmrc": plain, "package.json": '{"name": "x", "scripts": {"test": "node t.js"}}\n'}
+        for files, said in (
+                ({".gitattributes": "*.md text eol=crlf\n"}, "how git writes files out"),
+                ({".lfsconfig": "[lfs]\n"}, "how git writes files out"),
+                ({"web/package.json": '{"name": "w"}\n'}, "no longer reads the .npmrc"),
+                ({"package.json": '{"name": "x", "scripts": {"postinstall": "node x.js"}}\n'}, "install scripts"),
+                ({"pkgs/a/package.json": '{"name": "a", "scripts": {"prepare": "sh x"}}\n'}, "install scripts"),
+                ({"package.json": "{not json\n"}, "unreadable"),
+                ({"native/binding.gyp": "{}\n"}, "node-gyp"),
+                ({"node_modules/x/index.js": "x\n"}, "node_modules folder kept in git")):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                write_tree(repo, base)
+                b = commit(repo, "base")
+                write_tree(repo, files)
+                a = garde.analyse(repo, b, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+                self.assertIn(a.level, ("judged", "sensitive"), a.reasons)
+                self.assertIn(said, " ".join(a.reasons))
+
+    def test_a_sub_package_with_its_own_npmrc_or_with_no_npmrc_above_is_not_raised(self):
+        for base, files in (({".npmrc": "ignore-scripts=true\n"}, {"web/package.json": "{}\n", "web/.npmrc":
+                                                                    "ignore-scripts=true\n"}),
+                            ({"README.md": "x\n"}, {"web/package.json": "{}\n"}),
+                            ({".npmrc": "ignore-scripts=true\n", "package.json": '{"scripts": {"test": "x"}}\n'},
+                             {"package.json": '{"scripts": {"test": "y"}}\n'})):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                write_tree(repo, base)
+                b = commit(repo, "base")
+                write_tree(repo, files)
+                a = garde.analyse(repo, b, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+                self.assertFalse([r for r in a.reasons if "npm" in r or "install scripts" in r], a.reasons)
+
+    def test_npm_commands_that_run_install_scripts(self):
+        for cmd, runs in (("npm rebuild", True), ("npm ci --ignore-scripts && npm rebuild", True),
+                          ("npm install-test", True), ("npm cit", True), ("npm ci --ignore-scripts", False),
+                          ("npm rebuild --ignore-scripts", False), ("npm view x", False)):
+            self.assertEqual(bool(garde.REPO_CODE.search(cmd)), runs, cmd)
+
     def test_npm_settings_read_through_a_link(self):
         """G7: an .npmrc that is a link is read where it ends."""
         plain = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
@@ -2080,11 +2122,16 @@ NOW = datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.timezone.utc)
 REG = "https://registry.npmjs.org/"
 
 
+def integ(name, version):
+    """The registry's integrity of an archive, made up for the tests."""
+    return "sha512-" + base64.b64encode(hashlib.sha512(("%s@%s" % (name, version)).encode()).digest()).decode()
+
+
 def npm_lock(entries):
     pk = {"": {"name": "example", "version": "1.0.0"}}
     for name, version, resolved in entries:
         url = resolved or "%s%s/-/%s-%s.tgz" % (REG, name, name.rsplit("/", 1)[-1], version)
-        pk["node_modules/" + name] = {"version": version, "resolved": url}
+        pk["node_modules/" + name] = {"version": version, "resolved": url, "integrity": integ(name, version)}
     return json.dumps({"name": "example", "lockfileVersion": 3, "packages": pk})
 
 
@@ -2104,7 +2151,10 @@ class Dependencies(unittest.TestCase):
             name = url[len(REG):].replace("%2F", "/")
             if (docs or {}).get(name) == {}:
                 raise garde.urllib.error.HTTPError(url, 404, "not found", {}, None)
-            return (docs or {}).get(name, {"time": {}}), {}
+            doc = dict((docs or {}).get(name, {"time": {}}))
+            doc.setdefault("versions", {v: {"dist": {"integrity": integ(name, v)}} for v in doc.get("time", {})
+                                        if v not in ("created", "modified")})
+            return doc, {}
         tmp = tempfile.mkdtemp()
         self.addCleanup(subprocess.run, ["rm", "-rf", tmp])
         repo = new_repo(tmp)
@@ -2196,6 +2246,51 @@ class Dependencies(unittest.TestCase):
     def test_invalid_name(self):
         a, _ = self.run_g10(self.base, {"package-lock.json": npm_lock([("x timed out", "1.0.0", None)])})
         self.assertIn("not a valid npm package name", " ".join(b[1] for b in a.blocks))
+
+    def lock_with(self, **fields):
+        lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        entry = lock["packages"]["node_modules/left"]
+        for k, v in fields.items():
+            if v is None:
+                entry.pop(k, None)
+            else:
+                entry[k] = v
+        return json.dumps(lock)
+
+    def test_an_entry_changed_only_in_its_integrity_is_checked(self):
+        """GH-125: same archive, another integrity: npm checks what it fetches against it, from any registry."""
+        base = {"package-lock.json": self.lock_with()}
+        for fields, said in (({"integrity": None}, "no sha512 integrity"),
+                             ({"integrity": "sha1-" + "A" * 27 + "="}, "no sha512 integrity"),
+                             ({"integrity": integ("left", "6.6.6")}, "not the registry's")):
+            a, _ = self.run_g10(base, {"package-lock.json": self.lock_with(**fields)}, {"left": self.old})
+            self.assertIn(said, " ".join(b[1] for b in a.blocks), fields)
+
+    def test_the_registry_s_integrity_passes(self):
+        a, _ = self.run_g10(self.base, {"package-lock.json": self.lock_with()}, {"left": self.old})
+        self.assertEqual((a.blocks, a.level), ([], "ordinary"))
+
+    def test_an_install_script_read_from_the_registry_is_judged(self):
+        """The lockfile's hasInstallScript can be left out; the registry's manifest says it."""
+        for meta in ({"hasInstallScript": True}, {"scripts": {"postinstall": "node x.js"}}, {"gypfile": True}):
+            doc = dict(self.old, versions={"1.1.0": dict(meta, dist={"integrity": integ("left", "1.1.0")})})
+            a, _ = self.run_g10(self.base, {"package-lock.json": self.lock_with(hasInstallScript=None)}, {"left": doc})
+            self.assertEqual(a.level, "judged", meta)
+            self.assertIn("runs code when installed", " ".join(a.reasons))
+
+    def test_an_entry_marked_in_bundle_without_a_parent_is_checked(self):
+        """npm fetches a top-level inBundle entry like any other: it is no longer left out."""
+        lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        lock["packages"]["node_modules/evil"] = {"version": "1.0.0", "inBundle": True,
+                                                 "resolved": "https://evil.example/evil.tgz"}
+        a, _ = self.run_g10(self.base, {"package-lock.json": json.dumps(lock)}, {"left": self.old})
+        self.assertIn("evil@1.0.0", " ".join(b[1] for b in a.blocks))
+
+    def test_an_entry_bundled_in_a_checked_parent_is_left_out(self):
+        lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        lock["packages"]["node_modules/left/node_modules/inner"] = {"version": "1.0.0", "inBundle": True}
+        a, _ = self.run_g10(self.base, {"package-lock.json": json.dumps(lock)}, {"left": self.old})
+        self.assertEqual(a.blocks, [])
 
     def test_lockfile_v1_blocks(self):
         v1 = json.dumps({"lockfileVersion": 1, "dependencies": {"left": {"version": "1.2.0"}}})

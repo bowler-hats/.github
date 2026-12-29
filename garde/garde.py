@@ -104,7 +104,8 @@ REPO_CODE = re.compile(
     r"(bash|sh|zsh|source|\.)\s+(-\w+\s+)*([\w.-]+/[\w./-]+|[\w./-]+\.(sh|bash))\b|node\s+(?!-e\b|-p\b|--eval|--print)"
     r"[\w./-]+|python3?\s+(?!-c\b|-m\s+(pip|venv|json\.tool)\b)[\w./-]+|deno\s+(run|task)\b|bun\s+(run|x)\b|"
     r"npx\s|pnpm\s|yarn\s|make\b|go\s+(run|generate)\b|cargo\s+(run|build|test)\b|pip3?\s+install\s+(-e\s+)?\.)"
-    r"|npm\s+(run|test|start|exec|install|i|ci)\b(?![^\n;&|]*--ignore-scripts)"
+    r"|npm\s+(run|run-script|test|start|exec|install|i|ci|install-test|it|install-ci-test|cit|rebuild|rb|add)\b"
+    r"(?![^\n;&|]*--ignore-scripts)"
     r"|(^|[;&|(]\s*)[\w.-]+/[\w./-]+\.(sh|bash|py|mjs|cjs|js|ts|rb|pl)\b", re.M)
 # Any reference to the secrets context inside an expression: secrets.NAME, secrets['NAME'], secrets[...],
 # toJSON(secrets); case ignored.
@@ -1802,6 +1803,45 @@ def npm_floor(text):
     return out
 
 
+def npm_scripts(text):
+    """The install scripts (INSTALL_SCRIPTS) of a package.json, or None when it is not readable as one."""
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return {k: v for k, v in scripts.items() if k in INSTALL_SCRIPTS} if isinstance(scripts, dict) else {}
+
+
+def npm_reach(a, base, head):
+    """GH-125: the guard does not read an .npmrc as npm will (where npm starts, its environment and command line, how
+    git writes the file out): what installs is held by the lockfile (G10), and what could change what npm reads or
+    runs on install is judged, never ordinary: an install script of any package.json of the repository (a workspace
+    or a `file:` dependency runs its own), a binding.gyp (node-gyp), git's attributes or filters (the file written out
+    can differ from the one read), a package.json added below an .npmrc of a parent folder (npm there starts from it
+    and no longer reads that .npmrc), a node_modules folder kept in git."""
+    npmrc_dirs = {os.path.dirname(p) for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"}
+    for path in sorted(p for p in head.paths | base.paths if base.objects.get(p) != head.objects.get(p)):
+        name, folder = os.path.basename(path), os.path.dirname(path)
+        bt, ht = base.read(path), head.read(path)
+        if name == "package.json":
+            bs, hs = npm_scripts(bt) if bt is not None else {}, npm_scripts(ht) if ht is not None else {}
+            if hs is None or bs != hs and hs:
+                a.raise_to("judged", "%s: install scripts npm runs (%s)" % (path, ", ".join(sorted(hs or {}))[:80] or
+                                                                            "unreadable"), path)
+            if bt is None and ht is not None and folder and folder not in npmrc_dirs and any(
+                    d == "" or folder.startswith(d + "/") for d in npmrc_dirs):
+                a.raise_to("judged", "%s: npm started in %s no longer reads the .npmrc of a parent folder" % (
+                    path, folder), path)
+        elif name == "binding.gyp" and ht is not None:
+            a.raise_to("judged", "%s: node-gyp runs it when npm installs the package" % path, path)
+        elif name in (".gitattributes", ".lfsconfig"):
+            a.raise_to("judged", "%s: how git writes files out changes (an .npmrc written out may differ from the one "
+                                 "read)" % path, path)
+        elif re.search(r"(^|/)node_modules/", path) and ht is not None:
+            a.raise_to("judged", "%s: a node_modules folder kept in git (npm reads and runs what it holds)" % path, path)
+
+
 def relaxations(a, base, head, exceptions):
     """G7: Renovate, .npmrc and agent settings may not be relaxed against the base, except a dated exception."""
     def blocked(path, msg):
@@ -1864,6 +1904,8 @@ def relaxations(a, base, head, exceptions):
                     blocked(path, "packages taken from another registry")
             elif k not in NPM_PLAIN:
                 a.raise_to("judged", "%s: npm setting %s set" % (path, k[:60]), path)
+
+    npm_reach(a, base, head)
 
     # Agent settings: any change is judged (and sensitive outside the permissions: running_config, GH-73);
     # these weakenings block, against the base or, for a new file, against nothing.
@@ -2959,6 +3001,9 @@ NPM_REGISTRY = "https://registry.npmjs.org/"
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 YOUNG_HOURS = 72        # a version published less than 3 days ago
 NEW_PACKAGE_DAYS = 30   # a package created less than 30 days ago, new to the lockfile
+NPM_INTEGRITY = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
+# The scripts npm runs on install (a package's own: npm ci, npm install, npm rebuild), without --ignore-scripts.
+INSTALL_SCRIPTS = {"preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"}
 NPM_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 
 
@@ -2968,9 +3013,15 @@ def lockfiles(tree):
         re.match(r"^requirements[^/]*\.txt$", os.path.basename(p))))
 
 
+NPM_FIELDS = ("resolved", "integrity", "hasInstallScript", "inBundle", "link", "name", "version")
+
+
 def npm_entries(text):
-    """{(name, version): resolved} of a package-lock.json (v2 or v3); local, linked and workspace entries left out.
-    None when unreadable or older than v2 (no `packages`), which this check cannot read."""
+    """{(name, version): {field: value}} of a package-lock.json (v2 or v3), the fields `npm ci` acts on (NPM_FIELDS):
+    an entry counts as changed when any of them changes, not only its archive (GH-125). Left out: the root, workspace
+    and local folders (no `node_modules/` in the key, or a link), and an entry embedded in a package, `inBundle` under
+    a parent entry of the lockfile, which comes inside that parent's archive; an `inBundle` entry without such a parent
+    is fetched by npm like any other, and kept. None when unreadable or older than v2 (no `packages`)."""
     try:
         data = json.loads(text or "{}")
     except ValueError:
@@ -2978,13 +3029,19 @@ def npm_entries(text):
     if not isinstance(data, dict) or not isinstance(data.get("packages"), dict) or \
             not isinstance(data.get("lockfileVersion"), int) or data["lockfileVersion"] < 2:
         return None
+    packages = data["packages"]
     out = {}
-    for key, e in (data.get("packages") or {}).items():
-        if not key or not isinstance(e, dict) or e.get("link") or e.get("inBundle") or "node_modules/" not in key:
+    for key, e in packages.items():
+        if not key or not isinstance(e, dict) or e.get("link") or "node_modules/" not in key:
             continue
+        if e.get("inBundle"):
+            parent = key.rsplit("/node_modules/", 1)[0] if "/node_modules/" in key else ""
+            pe = packages.get(parent) if parent else None
+            if isinstance(pe, dict) and "node_modules/" in parent and not pe.get("link") and not pe.get("inBundle"):
+                continue
         name = e.get("name") or key.rsplit("node_modules/", 1)[1]
         # An entry without a version is installed from its `resolved` alone: kept, so that it blocks.
-        out[(name, str(e.get("version") or ""))] = e.get("resolved")
+        out[(name, str(e.get("version") or ""))] = {f: e.get(f) for f in NPM_FIELDS}
     return out
 
 
@@ -3040,7 +3097,7 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
         names = {n for n, _ in be}
         for (name, version), resolved in he.items():
             if (name, version) not in be or be[(name, version)] != resolved:
-                changed[(eco, name, version)] = (path, resolved, name not in names)
+                changed[(eco, name, version)] = (path, resolved, name not in names)   # npm: the whole entry
     if not changed:
         return
 
@@ -3073,14 +3130,18 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
 
     npm = [(n, v) for e, n, v in sorted(changed) if e == "npm"]
     for n, v in list(npm):
-        path, resolved, _ = changed[("npm", n, v)]
+        path, entry, _ = changed[("npm", n, v)]
         if not NPM_NAME.match(n) or not re.fullmatch(r"[0-9A-Za-z.+-]+", v):
             block(n, v, "not a valid npm package name or version (%s)" % path)
             npm.remove((n, v))
             continue
         want = "%s%s/-/%s-%s.tgz" % (NPM_REGISTRY, n, n.rsplit("/", 1)[-1], v)
-        if resolved != want:
-            block(n, v, "resolved to %s, not its own archive on the registry (%s)" % (resolved, path))
+        if entry["resolved"] != want:
+            block(n, v, "resolved to %s, not its own archive on the registry (%s)" % (entry["resolved"], path))
+        # npm checks the archive against `integrity` whatever registry it is fetched from (replace-registry-host):
+        # without a well-formed sha512 one, a registry set by a configuration the guard cannot read serves anything.
+        if not NPM_INTEGRITY.fullmatch(str(entry["integrity"] or "")):
+            block(n, v, "no sha512 integrity of the archive in the lockfile (%s)" % path)
 
     def packument(name):
         try:
@@ -3106,10 +3167,19 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
 
     for n, v in npm:
         times = (docs.get(n) or {}).get("time") or {}
-        path, _, new_name = changed[("npm", n, v)]
+        path, entry, new_name = changed[("npm", n, v)]
         if v not in times:
             block(n, v, "version unknown to the registry (%s)" % path)
             continue
+        meta = ((docs.get(n) or {}).get("versions") or {}).get(v) or {}
+        dist = meta.get("dist") or {}
+        if NPM_INTEGRITY.fullmatch(str(entry["integrity"] or "")) and entry["integrity"] != dist.get("integrity"):
+            block(n, v, "integrity in the lockfile is not the registry's for this version (%s)" % path)
+        # Code npm runs at install (without --ignore-scripts), read from the registry, not from the lockfile, whose
+        # hasInstallScript can be left out: install scripts, or a binding.gyp (node-gyp). A signal for the judge, the
+        # defence being --ignore-scripts: the registry's manifest can differ from the archive.
+        if meta.get("hasInstallScript") or meta.get("gypfile") or set(meta.get("scripts") or {}) & INSTALL_SCRIPTS:
+            a.raise_to("judged", "%s@%s runs code when installed (install script or node-gyp) (%s)" % (n, v, path), path)
         age = (now - when(times[v])).total_seconds() / 3600
         if age < YOUNG_HOURS:
             block(n, v, "published %.0f h ago, under 3 days (%s)" % (age, path))
