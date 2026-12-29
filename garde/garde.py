@@ -104,8 +104,9 @@ REPO_CODE = re.compile(
     r"(bash|sh|zsh|source|\.)\s+(-\w+\s+)*([\w.-]+/[\w./-]+|[\w./-]+\.(sh|bash))\b|node\s+(?!-e\b|-p\b|--eval|--print)"
     r"[\w./-]+|python3?\s+(?!-c\b|-m\s+(pip|venv|json\.tool)\b)[\w./-]+|deno\s+(run|task)\b|bun\s+(run|x)\b|"
     r"npx\s|pnpm\s|yarn\s|make\b|go\s+(run|generate)\b|cargo\s+(run|build|test)\b|pip3?\s+install\s+(-e\s+)?\.)"
-    r"|npm\s+(run|run-script|test|start|exec|install|i|ci|install-test|it|install-ci-test|cit|rebuild|rb|add)\b"
-    r"(?![^\n;&|]*--ignore-scripts)"
+    r"|npm\s+(?:-\S+\s+(?:(?!-)[^\s;&|]+\s+)?)*(run|run-script|test|start|exec|install|i|ci|install-test|it|"
+    r"install-ci-test|cit|rebuild|rb|add|update|up|dedupe|pack|publish|version)\b"
+    r"(?![^\n;&|#]*--ignore-scripts(?:=true)?(?![=\w-]))"
     r"|(^|[;&|(]\s*)[\w.-]+/[\w./-]+\.(sh|bash|py|mjs|cjs|js|ts|rb|pl)\b", re.M)
 # Any reference to the secrets context inside an expression: secrets.NAME, secrets['NAME'], secrets[...],
 # toJSON(secrets); case ignored.
@@ -1820,9 +1821,10 @@ def npm_reach(a, base, head):
     or a `file:` dependency runs its own), a binding.gyp (node-gyp), git's attributes or filters (the file written out
     can differ from the one read), a package.json added below an .npmrc of a parent folder (npm there starts from it
     and no longer reads that .npmrc), a node_modules folder kept in git."""
-    npmrc_dirs = {os.path.dirname(p) for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"}
+    # Names in any case: a Mac's file system matches them so.
+    npmrc_dirs = {os.path.dirname(p) for p in base.paths | head.paths if os.path.basename(p).lower() == ".npmrc"}
     for path in sorted(p for p in head.paths | base.paths if base.objects.get(p) != head.objects.get(p)):
-        name, folder = os.path.basename(path), os.path.dirname(path)
+        name, folder = os.path.basename(path).lower(), os.path.dirname(path)
         bt, ht = base.read(path), head.read(path)
         if name == "package.json":
             bs, hs = npm_scripts(bt) if bt is not None else {}, npm_scripts(ht) if ht is not None else {}
@@ -1838,7 +1840,7 @@ def npm_reach(a, base, head):
         elif name in (".gitattributes", ".lfsconfig"):
             a.raise_to("judged", "%s: how git writes files out changes (an .npmrc written out may differ from the one "
                                  "read)" % path, path)
-        elif re.search(r"(^|/)node_modules/", path) and ht is not None:
+        elif re.search(r"(^|/)node_modules/", path, re.I) and ht is not None:
             a.raise_to("judged", "%s: a node_modules folder kept in git (npm reads and runs what it holds)" % path, path)
 
 
@@ -1869,7 +1871,7 @@ def relaxations(a, base, head, exceptions):
             renovate_relaxed(a, bj, hj, hpath, blocked)
 
 
-    for path in sorted(p for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"):
+    for path in sorted(p for p in base.paths | head.paths if os.path.basename(p).lower() == ".npmrc"):
         bt, ht = npm_file(base, path), npm_file(head, path)
         if bt == ht and not (ht or "").startswith("[a link to "):       # such a link is refused as long as it is there
             continue
@@ -3003,25 +3005,31 @@ YOUNG_HOURS = 72        # a version published less than 3 days ago
 NEW_PACKAGE_DAYS = 30   # a package created less than 30 days ago, new to the lockfile
 NPM_INTEGRITY = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
 # The scripts npm runs on install (a package's own: npm ci, npm install, npm rebuild), without --ignore-scripts.
-INSTALL_SCRIPTS = {"preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"}
+INSTALL_SCRIPTS = {"preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare", "prepublish",
+                   "dependencies"}
 NPM_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 
 
 def lockfiles(tree):
     return sorted(p for p in tree.paths if not p.startswith("dev/recherche/") and (
-        os.path.basename(p) in ("package-lock.json", "npm-shrinkwrap.json", "Cargo.lock") or
+        # npm on a Mac reads `npm-shrinkwrap.json` by a name its file system matches in any case: so does the guard
+        os.path.basename(p).lower() in ("package-lock.json", "npm-shrinkwrap.json", "cargo.lock") or
         re.match(r"^requirements[^/]*\.txt$", os.path.basename(p))))
 
 
-NPM_FIELDS = ("resolved", "integrity", "hasInstallScript", "inBundle", "link", "name", "version")
+NPM_FIELDS = ("resolved", "integrity", "hasInstallScript", "inBundle", "link", "name", "version", "dependencies",
+              "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "bin", "os",
+              "cpu")
 
 
 def npm_entries(text):
-    """{(name, version): {field: value}} of a package-lock.json (v2 or v3), the fields `npm ci` acts on (NPM_FIELDS):
-    an entry counts as changed when any of them changes, not only its archive (GH-125). Left out: the root, workspace
-    and local folders (no `node_modules/` in the key, or a link), and an entry embedded in a package, `inBundle` under
-    a parent entry of the lockfile, which comes inside that parent's archive; an `inBundle` entry without such a parent
-    is fetched by npm like any other, and kept. None when unreadable or older than v2 (no `packages`)."""
+    """{lockfile key: (name, version, {field: value})} of a package-lock.json (v2 or v3), by the key npm installs it
+    at, so that two entries of one name and version are both seen (an alias `npm:`); its fields are those `npm ci`
+    acts on (NPM_FIELDS): an entry counts as changed when any of them changes, not only its archive (GH-125). Left
+    out: the root, workspace and local folders (no `node_modules/` in the key, or a link). An entry embedded in a
+    package (`inBundle` under a parent entry of the lockfile that lists it in its bundleDependencies) comes inside that
+    parent's archive: kept with `bundled` true, for its install script only; any other `inBundle` entry is fetched by
+    npm like the rest. None when unreadable or older than v2 (no `packages`)."""
     try:
         data = json.loads(text or "{}")
     except ValueError:
@@ -3034,14 +3042,17 @@ def npm_entries(text):
     for key, e in packages.items():
         if not key or not isinstance(e, dict) or e.get("link") or "node_modules/" not in key:
             continue
-        if e.get("inBundle"):
-            parent = key.rsplit("/node_modules/", 1)[0] if "/node_modules/" in key else ""
-            pe = packages.get(parent) if parent else None
-            if isinstance(pe, dict) and "node_modules/" in parent and not pe.get("link") and not pe.get("inBundle"):
-                continue
         name = e.get("name") or key.rsplit("node_modules/", 1)[1]
+        fields = {f: e.get(f) for f in NPM_FIELDS}
+        fields["bundled"] = False
+        if e.get("inBundle") and "/node_modules/" in key:
+            parent, child = key.rsplit("/node_modules/", 1)
+            pe = packages.get(parent)
+            listed = (pe.get("bundleDependencies") or pe.get("bundledDependencies")) if isinstance(pe, dict) else None
+            fields["bundled"] = bool("node_modules/" in parent and not pe.get("link") and not pe.get("inBundle") and
+                                     isinstance(listed, list) and child in listed)
         # An entry without a version is installed from its `resolved` alone: kept, so that it blocks.
-        out[(name, str(e.get("version") or ""))] = {f: e.get(f) for f in NPM_FIELDS}
+        out[key] = (name, str(e.get("version") or ""), fields)
     return out
 
 
@@ -3051,22 +3062,22 @@ def cargo_entries(text):
         data = tomllib.loads(text or "")
     except tomllib.TOMLDecodeError:
         return None
-    return {(p["name"], p["version"]): p.get("source") for p in data.get("package") or []
+    return {(p["name"], p["version"]): (p["name"], p["version"], p.get("source")) for p in data.get("package") or []
             if isinstance(p, dict) and str(p.get("source", "")).startswith("registry+")}
 
 
 def pip_entries(text):
     if "--hash=" not in (text or ""):
         return {}
-    return {(m.group(1).lower(), m.group(2)): None
+    return {(m.group(1).lower(), m.group(2)): (m.group(1).lower(), m.group(2), None)
             for m in re.finditer(r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)", text or "")}
 
 
 def lock_entries(path, text):
-    base = os.path.basename(path)
+    base = os.path.basename(path).lower()
     if base in ("package-lock.json", "npm-shrinkwrap.json"):
         return "npm", npm_entries(text)
-    if base == "Cargo.lock":
+    if base == "cargo.lock":
         return "crates.io", cargo_entries(text)
     return "PyPI", pip_entries(text)
 
@@ -3083,7 +3094,7 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
     source other than the registry, a package created less than 30 days ago that is new to the lockfile."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     base, head = Tree(target, base_rev), Tree(target, head_rev)
-    changed = {}                                  # (ecosystem, name, version) -> (path, resolved, new name)
+    items = []                                    # (ecosystem, name, version, path, resolved or npm fields, new name)
     for path in lockfiles(head):
         bt, ht = base.read(path), head.read(path)
         if bt == ht:
@@ -3094,11 +3105,11 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
             a.block("G10", "%s: lockfile unreadable" % path)
             continue
         be = be or {}
-        names = {n for n, _ in be}
-        for (name, version), resolved in he.items():
-            if (name, version) not in be or be[(name, version)] != resolved:
-                changed[(eco, name, version)] = (path, resolved, name not in names)   # npm: the whole entry
-    if not changed:
+        names = {n for n, _, _ in be.values()}
+        for key, (name, version, value) in sorted(he.items()):
+            if key not in be or be[key] != (name, version, value):
+                items.append((eco, name, version, path, value, name not in names))
+    if not items:
         return
 
     dated = [e for e in exceptions if e.get("kind") == "dated"]
@@ -3112,7 +3123,10 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
         else:
             a.block("G10", "%s@%s: %s" % (name, version, msg))
 
-    keys = sorted(k for k in changed if k[2])
+    where = {}
+    for eco, n, v, path, _, _ in items:
+        where.setdefault((eco, n, v), path)
+    keys = sorted(k for k in where if k[2])
     try:
         for i in range(0, len(keys), 1000):
             part = keys[i:i + 1000]
@@ -3121,20 +3135,25 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
             for (e, n, v), r in zip(part, res.get("results") or [], strict=True):
                 mal = sorted(x["id"] for x in (r or {}).get("vulns") or [] if str(x.get("id", "")).startswith("MAL-"))
                 if mal:
-                    block(n, v, "known malware %s (%s)" % (", ".join(mal), changed[(e, n, v)][0]))
+                    block(n, v, "known malware %s (%s)" % (", ".join(mal), where[(e, n, v)]))
     except Exception as e:  # noqa: BLE001 - every failure is classified below
         if network_error(e):
             a.warnings.append("G10 OSV unreachable, malware check skipped: %s" % str(e)[:200])
         else:
             a.block("G10", "OSV check failed: %s" % str(e)[:200])
 
-    npm = [(n, v) for e, n, v in sorted(changed) if e == "npm"]
-    for n, v in list(npm):
-        path, entry, _ = changed[("npm", n, v)]
+    npm = []
+    for eco, n, v, path, entry, new_name in items:
+        if eco != "npm":
+            continue
+        if entry["hasInstallScript"]:
+            a.raise_to("judged", "%s@%s runs code when installed (hasInstallScript in %s)" % (n, v, path), path)
+        if entry["bundled"]:
+            continue                            # inside its parent's archive, which is checked
         if not NPM_NAME.match(n) or not re.fullmatch(r"[0-9A-Za-z.+-]+", v):
             block(n, v, "not a valid npm package name or version (%s)" % path)
-            npm.remove((n, v))
             continue
+        npm.append((n, v, path, entry, new_name))
         want = "%s%s/-/%s-%s.tgz" % (NPM_REGISTRY, n, n.rsplit("/", 1)[-1], v)
         if entry["resolved"] != want:
             block(n, v, "resolved to %s, not its own archive on the registry (%s)" % (entry["resolved"], path))
@@ -3151,7 +3170,7 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
                 return name, {}
             raise
 
-    names = sorted({n for n, _ in npm})
+    names = sorted({n for n, _, _, _, _ in npm})
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             docs = dict(pool.map(packument, names))
@@ -3165,9 +3184,8 @@ def dependencies(a, target, base_rev, head_rev, exceptions, now=None):
     def when(value):
         return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
-    for n, v in npm:
+    for n, v, path, entry, new_name in npm:
         times = (docs.get(n) or {}).get("time") or {}
-        path, entry, new_name = changed[("npm", n, v)]
         if v not in times:
             block(n, v, "version unknown to the registry (%s)" % path)
             continue

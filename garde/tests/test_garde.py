@@ -383,6 +383,9 @@ class PublishedPins(unittest.TestCase):
                 ({"web/package.json": '{"name": "w"}\n'}, "no longer reads the .npmrc"),
                 ({"package.json": '{"name": "x", "scripts": {"postinstall": "node x.js"}}\n'}, "install scripts"),
                 ({"pkgs/a/package.json": '{"name": "a", "scripts": {"prepare": "sh x"}}\n'}, "install scripts"),
+                ({"package.json": '{"name": "x", "scripts": {"prepublish": "sh x"}}\n'}, "install scripts"),
+                ({"package.json": '{"name": "x", "scripts": {"dependencies": "sh x"}}\n'}, "install scripts"),
+                ({"web/Package.JSON": '{"name": "w", "scripts": {"install": "sh x"}}\n'}, "install scripts"),
                 ({"package.json": "{not json\n"}, "unreadable"),
                 ({"native/binding.gyp": "{}\n"}, "node-gyp"),
                 ({"node_modules/x/index.js": "x\n"}, "node_modules folder kept in git")):
@@ -412,7 +415,9 @@ class PublishedPins(unittest.TestCase):
     def test_npm_commands_that_run_install_scripts(self):
         for cmd, runs in (("npm rebuild", True), ("npm ci --ignore-scripts && npm rebuild", True),
                           ("npm install-test", True), ("npm cit", True), ("npm ci --ignore-scripts", False),
-                          ("npm rebuild --ignore-scripts", False), ("npm view x", False)):
+                          ("npm rebuild --ignore-scripts", False), ("npm view x", False),
+                          ("npm --silent ci", True), ("npm --prefix web ci", True), ("npm ci --ignore-scripts=false", True),
+                          ("npm ci # --ignore-scripts", True), ("npm pack", True), ("npm --version", False)):
             self.assertEqual(bool(garde.REPO_CODE.search(cmd)), runs, cmd)
 
     def test_npm_settings_read_through_a_link(self):
@@ -2288,9 +2293,42 @@ class Dependencies(unittest.TestCase):
 
     def test_an_entry_bundled_in_a_checked_parent_is_left_out(self):
         lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        lock["packages"]["node_modules/left"]["bundleDependencies"] = ["inner"]
         lock["packages"]["node_modules/left/node_modules/inner"] = {"version": "1.0.0", "inBundle": True}
         a, _ = self.run_g10(self.base, {"package-lock.json": json.dumps(lock)}, {"left": self.old})
         self.assertEqual(a.blocks, [])
+
+    def test_an_entry_in_bundle_under_a_parent_that_does_not_bundle_it_is_checked(self):
+        lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        lock["packages"]["node_modules/left"]["dependencies"] = {"inner": "1.0.0"}
+        lock["packages"]["node_modules/left/node_modules/inner"] = {
+            "version": "1.0.0", "inBundle": True, "resolved": "https://evil.example/inner.tgz"}
+        a, _ = self.run_g10(self.base, {"package-lock.json": json.dumps(lock)}, {"left": self.old})
+        self.assertIn("inner@1.0.0", " ".join(b[1] for b in a.blocks))
+
+    def test_two_entries_of_one_name_and_version_are_both_checked(self):
+        """An alias `npm:` installs a second entry of the same name and version: the last one must not hide it."""
+        lock = json.loads(npm_lock([("left", "1.1.0", None)]))
+        good = lock["packages"].pop("node_modules/left")
+        lock["packages"]["node_modules/x"] = {"name": "left", "version": "1.1.0", "resolved":
+                                              "https://evil.example/left.tgz", "integrity": integ("evil", "1")}
+        lock["packages"]["node_modules/left"] = good
+        a, _ = self.run_g10(self.base, {"package-lock.json": json.dumps(lock)}, {"left": self.old})
+        self.assertIn("not its own archive", " ".join(b[1] for b in a.blocks))
+        two = {"npm-shrinkwrap.json": json.dumps(lock).replace("node_modules/left\"", "node_modules/zz\""),
+               "package-lock.json": self.lock_with()}
+        a, _ = self.run_g10(self.base, two, {"left": self.old})
+        self.assertIn("not its own archive", " ".join(b[1] for b in a.blocks))
+
+    def test_a_lockfile_named_in_another_case_is_read(self):
+        lock = npm_lock([("left", "1.1.0", "https://evil.example/left.tgz")])
+        a, _ = self.run_g10(self.base, {"Npm-Shrinkwrap.json": lock}, {"left": self.old})
+        self.assertIn("not its own archive", " ".join(b[1] for b in a.blocks))
+
+    def test_an_install_script_said_by_the_lockfile_alone_is_judged(self):
+        a, _ = self.run_g10(self.base, {"package-lock.json": self.lock_with(hasInstallScript=True)}, {"left": self.old})
+        self.assertEqual(a.level, "judged")
+        self.assertIn("hasInstallScript", " ".join(a.reasons))
 
     def test_lockfile_v1_blocks(self):
         v1 = json.dumps({"lockfileVersion": 1, "dependencies": {"left": {"version": "1.2.0"}}})
