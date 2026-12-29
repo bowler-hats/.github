@@ -1182,8 +1182,8 @@ def started_by_rights(a, path, wf, tree):
 
 
 def compare_workflows(a, base, head, exceptions):
-    for path in sorted(set(workflow_files(base)) | set(workflow_files(head)) | set(action_files(base)) |
-                       set(action_files(head))):
+    flows = set(workflow_files(base)) | set(workflow_files(head))
+    for path in sorted(flows | set(pinning_files(base)) | set(pinning_files(head))):
         bt, ht = base.read(path), head.read(path)
         if bt == ht:
             started_by_rights(a, path, load_yaml(ht), head)
@@ -1194,7 +1194,7 @@ def compare_workflows(a, base, head, exceptions):
             continue
         if bw == "unreadable":
             bw = {}
-        if path.endswith(("action.yml", "action.yaml")):
+        if path not in flows:           # an action, or the file its link ends on
             a.raise_to("judged", "composite action changed", path)
             continue
         # Workflow-level triggers.
@@ -1746,6 +1746,52 @@ def renovate_relaxed(a, bj, hj, hpath, blocked):
             a.rights_changed = True
 
 
+# An .npmrc is held to one plain form, so that npm and the guard cannot read it differently: blank lines, comments, and
+# `name=value` or `name` alone (true), without quotes, escapes, lists or sections.
+# A dot or a slash only in the name of a host (`//host/:_authToken`) or a scope (`@scope:registry`).
+NPM_LINE = re.compile(r"""[ \t]*([A-Za-z0-9_-]+|(?://|@)[A-Za-z0-9_:/.-]+)[ \t]*"""
+                      r"""(?:(=)([\t !$-&(-:<-\[\]-~]*)(?:[#;][^\u2028\u2029]*)?|[#;][^=\u2028\u2029]*)?""")
+NPM_BLANK = re.compile(r"[ \t]*(?:[#;].*)?", re.S)
+NPM_DAYS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6})?")
+# Settings that change nothing in what npm installs or runs; another one is judged.
+NPM_PLAIN = ("min-release-age", "ignore-scripts", "allow-git", "allow-remote", "fund", "loglevel", "progress", "color",
+             "update-notifier", "save-exact", "engine-strict")
+
+
+def npm_settings(text):
+    """({setting: value, the last one written}, lines in another form) of an .npmrc."""
+    out, odd = {}, []
+    for line in re.split(r"[\r\n]+", text or ""):
+        if NPM_BLANK.fullmatch(line):
+            continue
+        m = NPM_LINE.fullmatch(line)
+        if m:
+            out[m.group(1)] = m.group(3).strip() if m.group(2) else "true"
+        else:
+            odd.append(line)
+    return out, odd
+
+
+def npm_file(tree, path):
+    """The text npm reads at a path of a tree, through its links; None when nothing is there. A link that ends on no
+    file of the repository is a line in another form."""
+    if path not in tree.paths:
+        return None
+    end = tree_realpath(tree, path)[0]
+    return tree.read(end) if end in tree.paths else "[a link to %s]" % end
+
+
+def npm_floor(text):
+    """The settings of a base's .npmrc. With a line in another form, what it set is not known for sure: the starter
+    kit's settings count, or a longer delay."""
+    out, odd = npm_settings(text)
+    if odd:
+        age = out.get("min-release-age", "")
+        out.update({"min-release-age": age if NPM_DAYS.fullmatch(age) and float(age) > 3 else "3",
+                    "ignore-scripts": "true", "allow-git": "none", "allow-remote": "none"})
+    return out
+
+
 def relaxations(a, base, head, exceptions):
     """G7: Renovate, .npmrc and agent settings may not be relaxed against the base, except a dated exception."""
     def blocked(path, msg):
@@ -1773,34 +1819,41 @@ def relaxations(a, base, head, exceptions):
             renovate_relaxed(a, bj, hj, hpath, blocked)
 
 
-    def kv(t):
-        d = {}
-        for line in (t or "").splitlines():
-            line = line.split("#")[0].split(";")[0].strip()
-            if "=" in line:
-                k, v = line.split("=", 1)
-                d[k.strip()] = v.strip()
-        return d
     for path in sorted(p for p in base.paths | head.paths if os.path.basename(p) == ".npmrc"):
-        bt, ht = base.read(path), head.read(path)
+        bt, ht = npm_file(base, path), npm_file(head, path)
         if bt == ht:
             continue
         if bt is None:
             # A new .npmrc in a sub-folder overrides the root one for that folder.
-            root = kv(base.read(".npmrc")) if path != ".npmrc" else {}
-            b, h = root, kv(ht)
+            b = npm_floor(npm_file(base, ".npmrc")) if path != ".npmrc" else {}
         else:
-            b, h = kv(bt), kv(ht)
+            b = npm_floor(bt)
+        h, odd = npm_settings(ht)
+        for line in odd[:5]:
+            blocked(path, "line not written as `name=value`: %r" % line[:60])
         if "min-release-age" in b:
-            try:
-                if float(h.get("min-release-age", b["min-release-age"] if bt is None else "0")) < \
-                        float(b["min-release-age"]):
-                    blocked(path, "min-release-age lowered")
-            except ValueError:
+            was, now = b["min-release-age"], h.get("min-release-age", b["min-release-age"] if bt is None else "0")
+            if not NPM_DAYS.fullmatch(was) or not NPM_DAYS.fullmatch(now):
                 blocked(path, "min-release-age unreadable")
+            elif float(now) < float(was):
+                blocked(path, "min-release-age lowered")
         for k, safe in (("ignore-scripts", "true"), ("allow-git", "none"), ("allow-remote", "none")):
             if b.get(k) == safe and h.get(k, safe if bt is None else None) != safe:
                 blocked(path, "%s relaxed" % k)
+        for k in sorted(set(b) - set(h) - set(NPM_PLAIN)) if bt is not None else ():
+            a.raise_to("judged", "%s: npm setting %s removed" % (path, k[:60]), path)
+        for k, v in h.items():
+            if b.get(k) == v:
+                continue
+            if k in ("min-release-age-exclude", "before"):
+                blocked(path, "%s sets the adoption delay aside" % k)
+            elif k in ("globalconfig", "userconfig"):
+                blocked(path, "%s: settings read from another file" % k)
+            elif re.fullmatch(r"(@[^:]*:)?registry", k):
+                if v.rstrip("/") != "https://registry.npmjs.org":
+                    blocked(path, "packages taken from another registry")
+            elif k not in NPM_PLAIN:
+                a.raise_to("judged", "%s: npm setting %s set" % (path, k[:60]), path)
 
     # Agent settings: any change is judged (and sensitive outside the permissions: running_config, GH-73);
     # these weakenings block, against the base or, for a new file, against nothing.
@@ -2024,9 +2077,9 @@ def tree_realpath(tree, path, limit=40):
         if tree.objects.get(nxt, "").startswith("120000 ") and hops < limit:
             hops += 1
             crossed.add(nxt)
-            target = os.path.normpath(os.path.join(os.path.dirname(nxt), tree.read(nxt) or ""))
-            todo = [x for x in target.split("/") if x] + todo
-            cur = ""
+            target = tree.read(nxt) or ""
+            todo = [x for x in target.split("/") if x] + todo       # one by one: `..` leaves the folder a link leads to
+            cur = "" if target.startswith("/") else os.path.dirname(nxt)
             continue
         cur = "" if nxt == "." else nxt
     return cur or ".", crossed
@@ -2865,7 +2918,8 @@ def run_tools(a, target, garde_dir, tools_dir, exceptions, head="HEAD", since=No
     r = subprocess.run([os.path.join(tools_dir, "venv", "bin", "zizmor"), "--offline", "--no-ignores", "--config",
                         os.path.join(cfg, "zizmor.yml"), "--collect=all", "--strict-collection", "--format", "json",
                         "--no-progress", target], capture_output=True, text=True)
-    if "no inputs collected" in r.stderr:
+    # Exit 3: nothing to audit. Its messages are not read.
+    if r.returncode == 3 and not wfs:
         return
     try:
         findings = json.loads(r.stdout or "[]")

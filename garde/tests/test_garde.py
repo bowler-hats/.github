@@ -324,6 +324,85 @@ class PublishedPins(unittest.TestCase):
                 a = garde.analyse(repo, base, head, "example/example", REPO_ID, garde_dir(tmp), TODAY, online=True)
         self.assertEqual(a.level, "sensitive", a.reasons)
 
+    def test_npm_settings_keep_one_plain_form(self):
+        """G7: what each line added to the .npmrc gives, in a file of its own too."""
+        flat = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
+        for text, blocked, level in (
+                (flat + "fund = false ; why\n\n# note\u2028x\nengine-strict\n", False, "ordinary"),
+                (flat + "@corp:registry=https://registry.npmjs.org\r\n", False, "ordinary"),
+                (flat + "fund=\tfalse # note\u00e9 a=b\nengine-strict # note\n", False, "ordinary"),
+                (flat + "omit=dev\n", False, "judged"), (flat + "//registry.example.org/:_authToken=${X}\n", False, "judged"),
+                (flat.replace("ignore-scripts=true", "ignore-scripts"), False, "ordinary"),
+                (flat.replace("age=3", "age=7.5"), False, "ordinary"),
+                (flat.replace("age=3", "age=nan"), True, "ordinary"), (flat.replace("age=3", "age=inf"), True, "ordinary"),
+                (flat.replace("age=3", "age=3_0"), True, "ordinary"), (flat.replace("age=3", "age"), True, "ordinary"),
+                (flat.replace("git=none", "git"), True, "ordinary"),
+                (flat.replace("allow-git=none", "allow-git[]=none"), True, "ordinary"),
+                *((flat + line + "\nfund=false\n", True, "ordinary") for line in (
+                    "[x", "[a]b=1", " [x]", "[x] # c", "[allow-git.x]", "omit[]=dev", "fund='false'", "fu\\nd=x", "\ufefffund=x",
+                    "before=2026-01-01", "min-release-age-exclude=x", "globalconfig=./x", "userconfig=./x",
+                    "@corp:registry=https://registry.example.org/", "registry=${X}", "allow-git.x=null", "engine-strict # a=b",
+                    "fund=x # \u2028"))):
+            with self.subTest(text=text[-60:]), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                write_tree(repo, {".npmrc": flat})
+                base = commit(repo, "base")
+                write_tree(repo, {".npmrc": text})
+                a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+                self.assertEqual(({b[0] for b in a.blocks}, a.level), ({"G7"} if blocked else set(), level), a.blocks)
+
+    def test_npm_settings_of_a_base_in_another_form(self):
+        """G7: the settings that count are then asked for in the head; a setting that leaves is judged."""
+        plain = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
+        for was, now, blocked, level in (
+                (plain.replace("=3", "='3'"), plain, False, "ordinary"),
+                (plain.replace("=3", "='3'"), plain.replace("=3", "=0"), True, "ordinary"),
+                (plain.replace("=true", "='true'"), plain.replace("=true", "=false"), True, "ordinary"),
+                (plain + "[x]\nmin-release-age=0\n", plain.replace("=3", "=0"), True, "ordinary"),
+                (plain.replace("=3", "=7") + "[x]\n", plain, True, "ordinary"),
+                (plain + "omit=dev\n", plain, False, "judged")):
+            with self.subTest(was=was, now=now), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                write_tree(repo, {".npmrc": was})
+                base = commit(repo, "base")
+                write_tree(repo, {".npmrc": now})
+                a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+                self.assertEqual(({b[0] for b in a.blocks}, a.level), ({"G7"} if blocked else set(), level), a.blocks)
+
+    def test_npm_settings_read_through_a_link(self):
+        """G7: an .npmrc that is a link is read where it ends."""
+        plain = "min-release-age=3\nignore-scripts=true\nallow-git=none\nallow-remote=none\n"
+        for name, target, change, blocked in (
+                ("to the root one", "../.npmrc", {}, False), ("to nothing", "../none", {}, True),
+                ("out of the repository", "/etc/npmrc", {}, True), ("to a loop", ".npmrc", {}, True),
+                ("to weaker settings", "conf", {}, True), ("its end changes", "good", {"web/good": "fund=x\n"}, True)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo = new_repo(tmp)
+                write_tree(repo, {".npmrc": plain, "web/conf": "min-release-age=0\n", "web/good": plain})
+                if change:
+                    os.symlink(target, os.path.join(repo, "web", ".npmrc"))
+                base = commit(repo, "base")
+                if change:
+                    write_tree(repo, change)
+                else:
+                    os.symlink(target, os.path.join(repo, "web", ".npmrc"))
+                a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+                self.assertEqual({b[0] for b in a.blocks}, {"G7"} if blocked else set(), a.blocks)
+
+    def test_a_link_is_followed_name_by_name(self):
+        """`..` in a link leaves the folder another link leads to; the file it ends on counts as the action."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, {"real/impl.yml": "name: a\n", "real/sub/x": "x", "a/impl.yml": "name: b\n"})
+            os.symlink("../real/sub", os.path.join(repo, "a", "d"))
+            os.symlink("d/../impl.yml", os.path.join(repo, "a", "action.yml"))
+            base = commit(repo, "base")
+            tree = garde.Tree(repo, base)
+            self.assertEqual(garde.tree_realpath(tree, "a/action.yml")[0], "real/impl.yml")
+            write_tree(repo, {"real/impl.yml": "name: a\nruns:\n  using: composite\n  steps:\n    - run: x\n"})
+            a = garde.analyse(repo, base, commit(repo, "head"), "example/example", REPO_ID, garde_dir(tmp), TODAY)
+            self.assertEqual(a.level, "judged", a.reasons)
+
     def test_an_action_through_a_linked_folder(self):
         """The file is read whatever links lead to it, and also when a link alone starts to lead to it."""
         steps = "runs:\n  using: composite\n  steps:\n    - uses: o/r@%s\n" % ("1" * 40)
@@ -1947,6 +2026,28 @@ class Tools(unittest.TestCase):
         commit(repo, "one")
         a = garde.Analysis()
         garde.run_tools(a, repo, ROOT, TOOLS, [])
+        self.assertIn("G3", [b[0] for b in a.blocks], a.blocks)
+
+    def test_zizmor_result_is_read_from_its_code_not_its_messages(self):
+        """Only zizmor's exit code says that it read no file; the messages are not read."""
+        bad = ("on: pull_request\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions: {}\n"
+               "    steps:\n      - run: echo \"${{ github.event.pull_request.title }}\"\n")
+        fine = bad.replace("${{ github.event.pull_request.title }}", "ok")
+        for name in (".github/workflows/no inputs collected.yml", "no inputs collected/action.yml"):
+            other = fine if name.startswith(".github") else (
+                "name: x\ndescription: x\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n")
+            with self.subTest(name=name):
+                a = self.analyse_tools({".github/workflows/x.yml": bad, name: other})
+                self.assertIn("G3", [b[0] for b in a.blocks], a.blocks)
+
+    def test_zizmor_that_reads_nothing_while_a_workflow_exists(self):
+        wf = "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n"
+        real = subprocess.run
+
+        def fake(cmd, *a, **k):
+            return subprocess.CompletedProcess(cmd, 3, "", "") if str(cmd[0]).endswith("zizmor") else real(cmd, *a, **k)
+        with mock.patch.object(garde.subprocess, "run", fake):
+            a = self.analyse_tools({".github/workflows/x.yml": wf})
         self.assertIn("G3", [b[0] for b in a.blocks], a.blocks)
 
     def test_zizmor_ignore_comment_is_not_honoured(self):
