@@ -41,10 +41,10 @@
   },
   "lockFileMaintenance": {
     "enabled": true,
-    "minimumReleaseAge": null,
     "schedule": [
       "on monday"
     ],
+    "minimumReleaseAge": null,
     "automerge": false
   },
   "pip_requirements": {

@@ -214,7 +214,7 @@ class VersionCheck(unittest.TestCase):
         commit(self.d, "change", {"app.txt": "y\n"})
         self.release()
         self.assertFails(self.check(), "no fragment of its own")
-        for body in ('""', "", "''", '" "'):
+        for body in ('""', "", "''", '" "', "null", "|-"):
             git(self.d, "checkout", "-q", "-B", "work", "main")
             commit(self.d, "change", {"app.txt": "y\n", ".changes/unreleased/Fix-x.yaml":
                                       "kind: Fix\nbody: %s\ntime: 2026-12-01T00:00:00Z\n" % body})

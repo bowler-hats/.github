@@ -992,7 +992,7 @@ class Pret(unittest.TestCase):
         french = self.FORM + "Le d\u00e9tail, pour la suite.\n"
         for body, claude, title, what in (
                 (french, None, "Corrige la lecture des fragments", "the title is in French"),
-                (french.replace("What: x", "What: corrige la lecture des fragments"), None, "A change", "Risk"),
+                (french.replace("What: x", "What: corrige la lecture des fragments dans une demande et le refus"), None, "A change", "Risk"),
                 (self.FORM + "What the script does when it is run.\n", None, "A change", "is in English"),
                 ("Tout.\n", francophone, "Read the fragments of the branch", "the title is in English")):
             with self.subTest(what=what):
@@ -1000,7 +1000,7 @@ class Pret(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertIn(what if what != "Risk" else "the part of the body before '## D\u00e9tail (fran\u00e7ais)' is in French", r.stderr)
                 self.assertNotIn("merged", self.after)
-        for title, code in (("Lit les fragments de la branche", 0), ("Read the fragments of the branch", 1)):
+        for title, code in (("Lit les fragments de la branche", 0), ("Relance run et check apr\u00e8s fix", 0), ("Read the fragments of the branch", 1)):
             with self.subTest(private=title):
                 self.setUp()
                 self.commit("dev/notes.md", "notes\n")
@@ -1014,18 +1014,25 @@ class Pret(unittest.TestCase):
             self.state["pulls"]["7"].update(body=relecture + "Constats:\n- aucun\nRegistre:\n- GH-1 : closed\n", **kw)
             return self.run_pret(PRET_TEST="1", NOT_DELIVERED="^")
         for relecture in ("Relecture: cibl\u00e9e Opus \u2014 constats : 0 / 2 / 1\n", "Relecture (contexte neuf):\n\n- sous-agent, 2 constats\n",
-                          "Relecture:\nfresh context, nothing found\n"):
+                          "Relecture:\nfresh context, nothing found\n",
+                          "Relecture: aucun constat bloquant ; relecteur neuf Opus\n", "Relecture: None blocking, fresh reader\n"):
             with self.subTest(relecture=relecture):
                 r = run("CLAUDE.md", relecture)
                 self.assertEqual(r.returncode, 0, r.stderr)
         for relecture in ("", "Relecture:\n", "Relecture: auteur (Opus)\n", "Relecture: aucune, pas de sous-agent\n",
-                          "Relecture: tests verts\n", "Relecture:\n- none\n", "Relecture: pas de relecture neuve\n"):
+                          "Relecture: tests verts\n", "Relecture:\n- none\n", "Relecture: pas de relecture neuve\n",
+                          "Relecture: par l'auteur, sans sous-agent\n", "Relecture: auto-relecture (Opus)\n", "Relecture: aucune (petit changement, Opus)\n",
+                          "Relecture: none \u2014 Opus wrote it\n", "Relecture: relu par moi-m\u00eame (Opus)\n",
+                          "Relecture: self-review, no subagent\n"):
             with self.subTest(relecture=relecture):
                 r = run("tools/x.sh", relecture)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("have it reviewed in a fresh context", r.stderr)
                 self.assertNotIn("merged", self.after)
-        for path, kw in (("dev/AVANCEMENT.md", {}), ("README.md", {}), ("tools/x.sh", {"author": "renovate[bot]"})):
+        for path in ("CHANGELOG.py", "dev/README-tool.sh", "README.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(run(path, "").returncode, 1)
+        for path, kw in (("dev/AVANCEMENT.md", {}), ("dev/lots/\u00e9t\u00e9.md", {}), ("README.fr.md", {}), ("tools/x.sh", {"author": "renovate[bot]"})):
             with self.subTest(path=path, kw=kw):
                 r = run(path, "", **kw)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -1110,7 +1117,10 @@ class Pret(unittest.TestCase):
         fragment = "kind: Fix\nbody: %s\n"
         for files, what in (({"dev/notes.md": "x\n", ".changes/unreleased/Fix-1.yaml": fragment % "Text."}, "so no fragment"),
                             ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % '""'}, "has no text"),
-                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % ""}, "has no text")):
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % ""}, "has no text"),
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % "|-"}, "has no text"),
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % "null"}, "has no text"),
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % "'' # x"}, "has no text")):
             with self.subTest(what=what):
                 self.setUp()
                 for path, text in files.items():

@@ -193,18 +193,18 @@ repo_visibility() {
   printf '%s\n' "${v:-unknown}"
 }
 
-# Fails and says so when a text ($2, called $3) is plainly not in the language $1 (en or fr): more distinct small words,
-# or accents, of the other one (GH-114). Measured on the organization's titles and bodies: none refused by mistake.
+# Fails and says so when a text ($2, called $3) is plainly not in the language $1 (en or fr): at least two more distinct
+# small words of the other one, an accent counting for one (GH-114). Measured on the organization's titles and bodies:
+# none refused by mistake.
 in_language() {
   local other
   other=$(jq -rRs --arg l "$1" '[scan("\\p{L}+") | ascii_downcase] as $w
     | (($w - ($w - ["le", "la", "les", "des", "une", "du", "et", "pour", "dans", "avec", "sur", "est", "par", "au", "aux",
                     "qui", "ne", "pas", "plus", "sans"]) | unique | length)
-       + ([scan("[àâçéèêëîïôûùœ]")] | unique | length)) as $fr
+       + (if test("[àâçéèêëîïôûùœ]") then 1 else 0 end)) as $fr
     | ($w - ($w - ["the", "an", "of", "to", "and", "for", "with", "in", "is", "from", "by", "it", "its",
-                   "when", "no", "not", "before", "after", "instead", "add", "use", "fix", "keep", "read", "make", "run",
-                   "check"]) | unique | length) as $en
-    | if $l == "en" and $fr > $en then "French" elif $l == "fr" and $en > $fr then "English" else "" end' <<<"$2")
+                   "when", "not", "before", "after", "instead", "add", "use", "keep", "read"]) | unique | length) as $en
+    | if $l == "en" and $fr > $en + 1 then "French" elif $l == "fr" and $en > $fr + 1 then "English" else "" end' <<<"$2")
   [ -z "$other" ] || { say "$3 is in $other, not in the language this repository's pull requests take"; return 1; }
 }
 
@@ -244,8 +244,8 @@ reviewed() {
   [ -n "$code" ] && [ "$2" != Bot ] || return 0
   block=$(awk '/^Relecture[^:]*:/ && !on {on = 1; sub(/^[^:]*:/, "")} on && /^(Constats|Registre|Savoir|#)/ {exit} on {print}' <<<"$1")
   if grep -qiwE 'neufs?|neuves?|fresh|sous-agents?|sub-?agents?|opus|sonnet|haiku|fable' <<<"$block" &&
-    ! grep -qiE '^[^[:alnum:]]*(aucune?|none|auteur|author)([^[:alpha:]]|$)' <<<"$(sed '/[[:alnum:]]/!d' <<<"$block" | head -n 1)" &&
-    ! grep -qiE 'pas de relecture|no fresh' <<<"$block"; then return 0; fi
+    ! grep -qiE '^[^[:alnum:]]*(aucune?|none)([^[:alnum:]]*$|[[:space:]]*(\(|,|;|:|—|–|-)|[^[:alnum:]]+(relect|review|sous-|sub))|^[^[:alnum:]]*(par )?(l.)?(auteur|author)([^[:alpha:]]|$)' <<<"$(sed '/[[:alnum:]]/!d' <<<"$block" | head -n 1)" &&
+    ! grep -qiE '(sans|pas de|aucun|no|without( an?)?) (sous-|sub-?)agent|pas de relect|no fresh|auto-?relect|moi-m|self-?review' <<<"$block"; then return 0; fi
   say "this pull request changes more than notes (${code%% *}...): have it reviewed in a fresh context first, then name that reader in a 'Relecture:' block, such as 'Relecture: ciblée Opus — constats : 0 / 2 / 1'"
   return 1
 }
@@ -301,9 +301,9 @@ release_age() {
 git fetch --quiet origin "$base"
 if [ "$(jq -r '.user.login // ""' <<<"$info")" = "renovate[bot]" ]; then release_age; fi
 need=""
-changed=$(git diff --no-renames --name-only FETCH_HEAD...HEAD)
+changed=$(git -c core.quotePath=false diff --no-renames --name-only FETCH_HEAD...HEAD)
 [ -n "$(delivered <<<"$changed")" ] && need=delivers
-NOTES='^(\.changes/|dev/.*\.(md|tsv|txt)$|(.*/)?(README|CHANGELOG|CONTRIBUTING|SECURITY|LICENSE)[^/]*$)'
+NOTES='^(\.changes/|dev/.*\.(md|tsv|txt)$|(.*/)?(README|CHANGELOG|CONTRIBUTING|SECURITY|LICENSE)((\.[a-z][a-z])?\.(md|txt))?$)'
 code=$(grep -Ev "$NOTES" <<<"$changed" | tr '\n' ' ' || true)
 closes=""
 read_text
@@ -401,6 +401,12 @@ releases() {
     { if [ -n "$reverted" ]; then grep -vxF "$reverted" || true; else cat; fi; }
 }
 
+# The text of a fragment (standard input): its body, on one line or several, without quotes, marks or comment.
+fragment_text() {
+  awk '/^body:/ {on = 1; sub(/^body:/, " ")} on && /^[^ \t]/ {exit}
+       on {sub(/^[ \t]+/, ""); sub(/[ \t]#.*/, ""); if ($0 !~ /^(#|null[ \t]*$)/) print}' | grep '[[:alnum:]]' || true
+}
+
 # 2 and 3. Up to date with the base, and the version written once for that base.
 update_and_release() {
   local rel c files mine f v
@@ -418,8 +424,8 @@ update_and_release() {
     git merge --abort 2>/dev/null || true
     die "the branch conflicts with $base: merge $base and resolve, then run again"
   fi
-  files=$(git diff --no-renames --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
-  mine=$(git diff --no-renames --diff-filter=A --name-only "FETCH_HEAD...HEAD" -- .changes/unreleased | grep -E '\.yaml$' || true)
+  files=$(git -c core.quotePath=false diff --no-renames --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
+  mine=$(git -c core.quotePath=false diff --no-renames --diff-filter=A --name-only "FETCH_HEAD...HEAD" -- .changes/unreleased | grep -E '\.yaml$' || true)
   if [ -z "$files" ]; then
     [ -z "$mine" ] || die "no delivered path changed, so no fragment (the next version would announce it): remove ${mine//$'\n'/ }"
     say "no delivered path changed: no version"
@@ -430,7 +436,7 @@ update_and_release() {
   [ -n "$mine" ] ||
     die "delivered paths changed (${files% }) but this branch adds no fragment to .changes/unreleased: add one with tools/changie.sh new --kind <Breaking|Feature|Fix> --body \"Two sentences.\""
   while IFS= read -r f; do
-    ! grep -qE "^body:[[:space:]]*(\"[[:space:]]*\"|'[[:space:]]*')?[[:space:]]*$" "$(git rev-parse --show-toplevel)/$f" || die "$f has no text"
+    [ -n "$(fragment_text < "$(git rev-parse --show-toplevel)/$f")" ] || die "$f has no text"
   done <<<"$mine"
   "$CHANGIE" next auto >/dev/null || die "changie cannot read the fragments of .changes/unreleased (its error is above)"
   "$CHANGIE" batch auto >/dev/null

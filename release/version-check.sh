@@ -72,6 +72,12 @@ above() {
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | tail -n 1)" = "${1#v}" ]
 }
 
+# The text of a fragment (standard input): its body, on one line or several, without quotes, marks or comment.
+fragment_text() {
+  awk '/^body:/ {on = 1; sub(/^body:/, " ")} on && /^[^ \t]/ {exit}
+       on {sub(/^[ \t]+/, ""); sub(/[ \t]#.*/, ""); if ($0 !~ /^(#|null[ \t]*$)/) print}' | grep '[[:alnum:]]' || true
+}
+
 git cat-file -e "$base^{commit}" 2>/dev/null || fail "base $base is not in the checkout"
 git cat-file -e "$head^{commit}" 2>/dev/null || fail "head $head is not in the checkout"
 nd=$(not_delivered)
@@ -79,7 +85,7 @@ rc=0; printf '' | grep -Eq "$nd" 2>/dev/null || rc=$?
 [ "$rc" -le 1 ] || fail "NOT_DELIVERED is not a valid extended regex"
 # A failed comparison must not read as "nothing changed" (GH-96): no common ancestor, or any other error of git.
 fork=$(git merge-base "$base" "$head") || fail "$head shares no history with the base $base: nothing to compare"
-changed=$(git diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
+changed=$(git -c core.quotePath=false diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
 delivered=$(grep -Ev "$nd" <<<"$changed" | sed '/^$/d' || true)
 vbase=$(latest "$base"); vhead=$(latest "$head")
 
@@ -141,7 +147,7 @@ while IFS=$'\t' read -r status path; do
     if [[ $path == *.yaml ]]; then
       own=1
       text=$(content "$rel^" "$path")
-      ! grep -qE "^body:[[:space:]]*(\"[[:space:]]*\"|'[[:space:]]*')?[[:space:]]*$" <<<"$text" || fail "$path has no text"
+      [ -n "$(fragment_text <<<"$text")" ] || fail "$path has no text"
     fi
     continue
   fi
