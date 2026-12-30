@@ -95,7 +95,8 @@ PRESET = "renovate-config.json"
 SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check.yml",
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
           ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
-          ".github/workflows/runner-choice.yml", "release/*", ".github/workflows/before-after.yml", "before-after/*",
+          ".github/workflows/runner-choice.yml", ".github/workflows/promote.yml",
+          "release/*", ".github/workflows/before-after.yml", "before-after/*",
           "kit/template/tools/changie.sh", "kit/repo-settings.json", "kit/repo-settings.sh"]
 # The rest of the starter kit is what every repository is compared to, and copies: judged (GH-145).
 KIT = "kit/*"

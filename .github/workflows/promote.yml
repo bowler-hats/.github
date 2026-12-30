@@ -1,0 +1,47 @@
+# Delivery by a branch: moves `prod`, which machines and scripts pull from, to the commit of the default branch whose
+# checks have just passed. Call it on a push to the default branch, in a job that needs every check of the run: this
+# workflow cannot tell whether they passed. It takes no input: always the pushed commit, always the branch `prod`.
+# Forward only: an older run that ends after a newer one does nothing, a branch that has left the default branch's history
+# stops the job, and a missing branch is never created (create it once, by hand).
+name: promote
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  promote:
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    permissions:
+      contents: write # the branch prod, through the Git references API
+    steps:
+      - name: Source of this workflow
+        env:
+          JOB: ${{ toJSON(job) }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::promote workflow defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the promote workflow ('$sha')"; exit 1; }
+          [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::promote runs on a push to the default branch"; exit 1; }
+      - name: Branch prod
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          for _ in 1 2; do
+            state=$(gh api "repos/$REPO/compare/refs/heads/prod...$SHA" --jq .status) || {
+              echo "::error::comparison with prod failed (see above); if the branch does not exist, create it once, by hand"; exit 1; }
+            echo "prod...$SHA: $state"
+            case "$state" in
+              identical|behind) echo "nothing to do"; exit 0 ;;
+              ahead) ;;
+              *) echo "::error::prod and the default branch have diverged ($state): put prod right by hand"; exit 1 ;;
+            esac
+            # Refused when another run has just moved prod further: compare once more.
+            if gh api -X PATCH "repos/$REPO/git/refs/heads/prod" -f sha="$SHA" -F force=false --jq .object.sha; then exit 0; fi
+          done
+          echo "::error::prod could not be moved to $SHA"; exit 1

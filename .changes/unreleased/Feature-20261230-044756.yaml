@@ -1,0 +1,3 @@
+kind: Feature
+body: A shared workflow, promote.yml, moves the branch prod of a repository to the commit whose checks have just passed, forward only. It is meant to replace the copies that repositories delivered by a branch have each written.
+time: 2026-12-30T04:47:56.194381065Z
