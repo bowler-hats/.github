@@ -18,7 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PLUGIN = os.path.join(ROOT, "garde")
 HOOK = os.path.join(PLUGIN, "hooks", "session_guard.py")
 sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
-import session_guard  # noqa: E402
+import session_guard  # noqa: E402  (no longer started by hooks.json: goes with its tests in the next change)
+
+MODEL_HOOK = os.path.join(PLUGIN, "hooks", "subagent_model.py")
 
 BAN = "No subagent, and no advisor."
 
@@ -280,18 +282,40 @@ class NeverBlocksNorSpeaks(Isolated):
         self.assertNotIn("\x1b", "".join("".join(r) for r in rows))
 
 
+class SubagentModel(unittest.TestCase):
+    def run_hook(self, text):
+        p = subprocess.run([sys.executable, "-I", MODEL_HOOK], input=text, capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return p.stdout
+
+    def test_a_fable_model_is_refused(self):
+        for tool in ("Agent", "Task"):
+            for model in ("fable", "claude-fable-5-2", "Fable"):
+                with self.subTest(tool=tool, model=model):
+                    out = json.loads(self.run_hook(json.dumps({"tool_name": tool, "tool_input": {"model": model}})))
+                    self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+                    self.assertIn("opus", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_anything_else_passes_in_silence(self):
+        for event in ({"tool_input": {"model": "opus", "prompt": "compare with fable"}}, {"tool_input": {}}, {}, [],
+                      {"tool_input": [1]}, {"tool_input": {"model": None}}):
+            with self.subTest(event=event):
+                self.assertEqual(self.run_hook(json.dumps(event)), "")
+        self.assertEqual(self.run_hook("not json"), "")
+
+
 class Manifest(unittest.TestCase):
     def test_hooks_file(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
         self.assertEqual(set(hooks), {"PreToolUse", "SessionStart"})
-        [group] = [g for g in hooks["PreToolUse"] if "session_guard" in json.dumps(g)]
+        [group] = [g for g in hooks["PreToolUse"] if "subagent_model" in json.dumps(g)]
         self.assertEqual(group["matcher"], "^(Agent|Task)$")
         [h] = group["hooks"]
-        self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/session_guard.py"')
-        self.assertIs(h["async"], True)               # observation: never waits, never answers
-        self.assertNotIn("timeout", h)                # not applied to an asynchronous hook
-        self.assertEqual(h["onFailure"], "continue")  # a broken observer never blocks a call
+        self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/subagent_model.py"')
+        self.assertNotIn("async", h)                  # an asynchronous hook cannot refuse
+        self.assertLessEqual(h["timeout"], 10)
+        self.assertEqual(h["onFailure"], "continue")  # a broken hook never blocks a call
 
     def test_manifest_has_no_version(self):
         with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
@@ -300,14 +324,16 @@ class Manifest(unittest.TestCase):
         self.assertNotIn("version", m)                # the commit is the version: every merge reaches the sessions
         self.assertEqual(m["engines"], {"claude-code": ">=2.1.295"})
 
-    def test_mechanical_agent_fixes_model_and_effort(self):
-        front = session_guard.frontmatter(os.path.join(PLUGIN, "agents", "mecanique.md"))
-        self.assertEqual(front["name"], "mecanique")
-        self.assertEqual(front["model"], "sonnet")    # mechanical work: Sonnet
-        self.assertEqual(front["effort"], "medium")   # fixed by the definition, whatever the brief says
+    def test_agents_fix_their_model_effort_and_tools(self):
+        for name, model, effort in (("mecanique", "sonnet", "medium"), ("relecteur", "opus", "high")):
+            with self.subTest(agent=name), open(os.path.join(PLUGIN, "agents", name + ".md"), encoding="utf-8") as f:
+                front = f.read().split("---\n")[1]
+                for line in ("name: " + name, "model: " + model, "effort: " + effort):
+                    self.assertIn(line + "\n", front)
+                self.assertEqual(front.split("tools:\n")[1], '- "Read"\n- "Grep"\n- "Glob"\n- "Bash"\n- "Write"\n')
 
     def test_standard_library_only(self):
-        with open(HOOK, encoding="utf-8") as f:
+        with open(MODEL_HOOK, encoding="utf-8") as f:
             src = f.read()
         imports = {line.split()[1].split(".")[0] for line in src.splitlines() if line.startswith(("import ", "from "))}
         self.assertEqual(imports - set(sys.stdlib_module_names), set())
