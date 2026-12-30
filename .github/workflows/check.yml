@@ -64,7 +64,8 @@ jobs:
           (cd before-after && npm ci --ignore-scripts --no-audit --no-fund)
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r before-after/requirements.txt
-          PYTHON="$RUNNER_TEMP/venv/bin/python" python3 -m unittest discover -s before-after/tests -v
+          export CHROME=/usr/bin/google-chrome PYTHON="$RUNNER_TEMP/venv/bin/python"
+          "$PYTHON" -m unittest discover -s before-after/tests -v
   check:
     needs: [common, version, tests, before-after]
     if: ${{ always() }}
