@@ -2,14 +2,6 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
-## v1.10.0 (2026-12-30)
-The shared Renovate preset now holds what repositories repeated: Paris time, npm 11, compiled Python requirements, Dockerfile and .env.example versions, a group for GitHub Actions and one for images. A moved short tag and a new Python or Rust minor no longer merge by themselves.
-A shared workflow shows what a pull request changes on screen: the same screens before and after, whole, with the changed zones framed, in one page GitHub opens in the browser, without a model, a secret or a write permission. A repository calls it from its own check workflow with a settings file, on the machine that workflow already uses, and tools/pret.sh prints the link before it merges.
-The instructions copied into every repository name the guard's two jobs, `garde` and `juge`, and say to rerun `juge` after the owner's signature, since `verrou` no longer exists. The notes repository of a public product is told that the guard is required there and how its pull requests merge.
-The starter kit holds the check of a private repository that publishes no image (kit/private/): its jobs go to the organization's self-hosted runner, and to GitHub's when it is offline. Until now only a private repository with an image got it; the others spent GitHub minutes for every job.
-The garde plugin now prints one line at session start when the machine's npm would ignore min-release-age (npm older than 11.10.0, or no positive delay). It stays silent otherwise and never blocks a session.
-A second, spare key of the owner can sign a sensitive pull request (garde/approvers.json). Losing access to the first one no longer leaves every sensitive change stuck.
-
 ## v1.9.0 (2026-12-29)
 When a pull request is larger than the judge's room, the judge reads the files a sensitive reason named first and tests last, and a file that does not fit is left out whole instead of cut. The files left out are named to the owner before signing.
 The owner's signature of a sensitive pull request now holds for its head brought up to date with the base, when the guard finds the same change and nothing else. A conflict, an extra commit or a change of what the pull request runs still asks for a new signature.
