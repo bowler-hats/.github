@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The kit''s tools/pret.sh delivers in one command: --open checks the title and the body, writes the version, pushes once and opens the pull request ready. The checks then run once, where a draft first cost a second run in nearly half of the pull requests.'
-time: 2026-12-30T01:20:41.235634098Z

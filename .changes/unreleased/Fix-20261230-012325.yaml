@@ -1,3 +1,0 @@
-kind: Fix
-body: The shared Renovate preset opens its weekly groups all day on Monday instead of before six in the morning. The hosted Renovate visits some repositories once a day only, and two of them missed that window.
-time: 2026-12-30T01:23:25.878874362Z
