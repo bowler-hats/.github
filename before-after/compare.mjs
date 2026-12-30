@@ -308,12 +308,14 @@ const boxIn = (it, e) => [e.seen[0] - it.x, e.seen[1] - it.y, e.seen[2] - e.seen
 const onScreen = (e) => e.shown && (e.seen[2] - e.seen[0]) * (e.seen[3] - e.seen[1]) > 4 && e.seen[2] > e.seen[0];
 const named = (e) => `« ${e.label || `${e.name.toLowerCase()} sans texte`} »`;
 
+// Seen on both sides, or on one when the other shows nothing at all (a bar at 0 %, before it fills or once it has emptied).
+const moveSeen = ({ a, b }, here, there) => (here ? there || b.shown === false : there && a.shown === false);
 // As boxes on each side: full when new, changed or gone, dashed when it only moved or took another size.
 const frames = (before, after, found, visible) => {
   const strip = (it, e) => { const [x, y, w, h] = boxIn(it, e); const low = Math.min(h, Math.max(4, e.low)); return [x, y + h - low, w, low]; };
-  const moves = found.moved.filter(({ a, b }) => visible(before, a) && visible(after, b));
+  const moves = found.moved.filter((m) => moveSeen(m, visible(before, m.a), visible(after, m.b)));
   const side = (it, key, full) => ({ full: full.filter((c) => visible(it, c[key])).map((c) => boxIn(it, c[key])),
-    dashed: moves.map((m) => (m.strip ? strip : boxIn)(it, m[key])) });
+    dashed: moves.filter((m) => visible(it, m[key])).map((m) => (m.strip && visible(before, m.a) && visible(after, m.b) ? strip : boxIn)(it, m[key])) });
   return [side(before, 'a', found.gone), side(after, 'b', found.fresh)];
 };
 // The same things on both sides: `leaves`, whose pictures are compared too, and `links`, which tie the scrolling of both pages.
@@ -366,7 +368,11 @@ const nearby = async (before, after, found) => {
     }
     // The same changes, where they stand now.
     const now = (c) => ({ ...c, a: current[0].get(c.a?.id) ?? { seen: [0, 0, 0, 0] }, b: current[1].get(c.b?.id) ?? { seen: [0, 0, 0, 0] } });
-    const seen = new Set(left.filter((c) => { const n = now(c); return (found.fresh.includes(c) || inWindow(before, n.a)) && (found.gone.includes(c) || inWindow(after, n.b)); }));
+    const seen = new Set(left.filter((c) => {
+      const m = now(c);
+      const [here, there] = [inWindow(before, m.a), inWindow(after, m.b)];
+      return found.fresh.includes(c) ? there : found.gone.includes(c) ? here : moveSeen(m, here, there);
+    }));
     if (!seen.size) break; // a menu that closes, a cover: no gesture shows it
     left = left.filter((c) => !seen.has(c));
     const places = frames(before, after, { fresh: found.fresh.map(now), gone: found.gone.map(now), moved: found.moved.map(now) }, inWindow);

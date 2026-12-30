@@ -41,6 +41,14 @@ SITE = {
     "many.html": STYLE + "".join(f"<a href='/m/{i}.html'>Page {i}</a> " for i in range(1, 11)),
     **{f"m/{i}.html": f"{STYLE}<link rel=stylesheet href=/m/shared.css><p>Page numéro {i}</p>" for i in range(1, 11)},
     "m/shared.css": "p{padding:1px}",
+    "empty-attribute.html": f"{STYLE}<h1>Titre</h1><svg width=60 height=60><path d='M0 0L50 50' stroke=red stroke-dasharray='' /><path d='' /><polyline points='' transform='' /></svg><input placeholder='' value=''><img src='' alt=''>",
+    "option.html": f"{STYLE}<h1>Titre</h1><select style='width:200px'><option>Nouveautés<option selected>Prix croissant</select>",
+    "labels.html": f"{STYLE}<h1>Titre</h1><select style='width:200px'><option label='Prix croissant'>a</select><select multiple><optgroup label=Tri><option>Nom<option>Date</select>",
+    "far-bar.html": f"{STYLE}<h1>Titre</h1><div style='height:200px;width:300px;overflow:auto'>{LINES}<div style='width:0;height:12px;background:red'></div></div>",
+    "folded.html": f"{STYLE}<h1>Titre</h1><div style='height:0;overflow:hidden'>{LINES}</div><p>Suite</p>",
+    "no-alt.html": f"{STYLE}<h1>Titre</h1><p>Avant <img src='' alt=''> après</p>",
+    "fills.html": f"{STYLE}<h1>Titre</h1><div style='width:200px'><div style='width:0;height:12px;background:red'></div></div>",
+    "full.html": f"{STYLE}<h1>Titre</h1><div style='width:200px'><div style='width:50%;height:12px;background:red'></div></div>",
     # A list its parent would cut if it grew, a card right under it, a menu that a new window size closes, a transition.
     "tight.html": (f"{STYLE}{PHONE}<style>*{{{{transition:all .3s}}}}.c{{{{height:300px;overflow:hidden}}}}.l{{{{height:100%;overflow:auto}}}}.l header{{{{position:sticky;top:0}}}}</style>"
                    f"<h1>Titre</h1><button onclick='m.hidden=false'>Menu</button><div id=m hidden>Choix</div><div class=c><div class=l><header>Tête</header>{LINES}<b id=end>Bas</b></div></div>"
@@ -199,6 +207,18 @@ for look, (file, old, new) in LOOKS.items():
     CASES[f"look: {look}"] = ("mix.html", {file: edit, **title}, 0, r" 3 vue\(s\) changée\(s\) sur 3 ;", "")
 CASES["columns on a screen found by a link"] = ("to-mix.html", {"mix.html": ("repeat(3,1fr)", "1fr")}, 0, r"trouvé seul « mix.html » · ordinateur : \d changement|trouvé seul « mix.html » · ordinateur : \d déplacement", "")
 CASES["font under the same name"] = ("mix.html", {"f.woff2": ("1", "2")}, 0, "ordinateur : 1 déplacement.*police changée : f.woff2", "")
+CASES["an empty attribute in a drawing"] = ("empty-attribute.html", {"empty-attribute.html": (TITLE, "<h1>Autre")}, 0, "ordinateur : 1 changement", "")
+CASES["another option of a list"] = ("option.html", {"option.html": ("Prix croissant", "Prix montant")}, 0, r" 3 vue\(s\) changée", "")
+CASES["label of an option"] = ("labels.html", {"labels.html": ("Prix croissant", "Prix montant")}, 0, r" 3 vue\(s\) changée", "")
+CASES["text hidden by the label of an option"] = ("labels.html", {"labels.html": (">a<", ">b<")}, 1, r"À VÉRIFIER[^$]*v · ordinateur : identique\n", "")
+CASES["option not chosen of an open list"] = ("labels.html", {"labels.html": ("Date", "Jour")}, 0, r" 3 vue\(s\) changée", "")
+CASES["name of a group of options"] = ("labels.html", {"labels.html": ("label=Tri", "label=Ordre")}, 0, r" 3 vue\(s\) changée", "")
+CASES["an option written on several lines"] = ("option.html", {"option.html": ("Prix croissant", "\n Prix\n croissant\n")}, 1, r"À VÉRIFIER[^$]*v · ordinateur : identique\n", "")
+CASES["a bar that fills further in a list"] = ("far-bar.html", {"far-bar.html": ("width:0", "width:50%")}, 0, r"(?s)\A(?!.*non montré).* 3 vue\(s\) changée", "")
+CASES["a block that unfolds"] = ("folded.html", {"folded.html": ("height:0", "height:auto")}, 0, r" 3 vue\(s\) changée", "")
+CASES["from nothing to something"] = ("no-alt.html", {"no-alt.html": ("alt=''", "alt='Photo'")}, 0, r" 3 vue\(s\) changée", "")
+CASES["a bar that fills"] = ("fills.html", {"fills.html": ("width:0", "width:50%")}, 0, r" 3 vue\(s\) changée", "")
+CASES["a bar that empties"] = ("full.html", {"full.html": ("width:50%", "width:0")}, 0, r" 3 vue\(s\) changée", "")
 CASES["text nobody sees"] = ("mix.html", {"mix.html": ("Caché", "Masqué")}, 1, "À VÉRIFIER[^$]*identique ; .*ne se voit pas : « Masqué »", "")
 # Settings a person may keep in git, which must not change what is read from it.
 PERSON = {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "color.ui", "GIT_CONFIG_VALUE_0": "always",
@@ -294,6 +314,10 @@ class Reference(unittest.TestCase):
             self.assertEqual(len(view["fb"]), 1)
             left, top, right, bottom = view["fb"][0][:4]
             self.assertLess((right - left) * (bottom - top), 0.1 * view["w"] * view["hb"])
+
+    def test_a_block_that_unfolds_is_framed_whole(self):
+        for view in self.views("a block that unfolds"):
+            self.assertGreater(max(bottom - top for _, top, _, bottom, *_ in view["fb"]), 100, view["fb"])
 
     def test_the_stuck_bar_goes_to_its_place(self):
         """The text it covered in the middle of the page is framed where it stands, and shows: the frame is on the line."""
