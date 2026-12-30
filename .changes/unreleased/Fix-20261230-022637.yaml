@@ -1,3 +1,0 @@
-kind: Fix
-body: The plugin refuses an npm, npx, pip, pipx or uv command that could install packages published less than three days ago, and says what to write instead. A line at session start only warned that an older npm ignores the delay; the script of the former sessions journal is gone too.
-time: 2026-12-30T02:26:37.896767367Z

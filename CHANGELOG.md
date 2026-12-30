@@ -2,6 +2,12 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.11.1 (2026-12-30)
+The before/after comparison reads a drawing with an empty attribute instead of giving up on its screen, and now shows two changes that it missed, another text in a list of options and something empty that fills or empties, such as a bar at 0 % or a folded block. Its page also says that the server's font can make text wider or narrower than on a phone.
+A new version of an action published by another than GitHub or this organization now waits 14 days, not 3, before Renovate merges it by itself. Nobody reads an action's code, so the delay is the only guard against a hijacked release.
+The shared workflows version.yml and deliver.yml take the files of a release by the identifier of their artifact, and the kit's image workflows give it. A file that another job of the same run would put under the same name is no longer attached to a release nor delivered; a name still works.
+The plugin refuses an npm, npx, pip, pipx or uv command that could install packages published less than three days ago, and says what to write instead. A line at session start only warned that an older npm ignores the delay; the script of the former sessions journal is gone too.
+
 ## v1.11.0 (2026-12-30)
 A marketplace whose lines only move up to a version published by a public repository of the organization is now ordinary: the guard proves the tag, its commit and its place on that repository's main. Until now each such bump asked the owner's signature for code already reviewed in its own repository.
 The shared Renovate preset now follows an image pinned in a workflow variable, and this repository's settings follow changie: Trivy and the QEMU emulator that every image build runs aged without a sign. The check runs Renovate's validator on the preset before each merge, since an error in it reaches every repository at once.

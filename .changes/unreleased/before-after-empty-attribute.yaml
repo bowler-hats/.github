@@ -1,2 +1,0 @@
-kind: Fix
-body: The before/after comparison reads a drawing with an empty attribute instead of giving up on its screen, and now shows two changes that it missed, another text in a list of options and something empty that fills or empties, such as a bar at 0 % or a folded block. Its page also says that the server's font can make text wider or narrower than on a phone.
