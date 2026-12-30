@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      files: ${{ steps.files.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +46,8 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           REF: ${{ needs.image.outputs.ref }}
         run: <this repository's rendering, which writes docker-compose.yml and env.example in deploy-files/>
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deploy-files
           path: deploy-files/
@@ -54,14 +57,14 @@ jobs:
     needs: [plan, render]
     uses: bowler-hats/.github/.github/workflows/version.yml@<commit of bowler-hats/.github> # <its version tag>
     with:
-      assets: deploy-files
+      assets: ${{ needs.render.outputs.files || 'missing' }} # its identifier, never a release without its files
     permissions:
       contents: write # tag and GitHub release
   deliver:
-    needs: [plan, release]
+    needs: [plan, render, release]
     uses: bowler-hats/.github/.github/workflows/deliver.yml@<commit of bowler-hats/.github> # <its version tag>
     with:
       version: ${{ needs.plan.outputs.version }}
-      files: deploy-files
+      files: ${{ needs.render.outputs.files }}
     permissions:
       contents: write # the deploy branch

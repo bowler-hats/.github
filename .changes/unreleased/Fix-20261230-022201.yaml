@@ -1,0 +1,3 @@
+kind: Fix
+body: The shared workflows version.yml and deliver.yml take the files of a release by the identifier of their artifact, and the kit's image workflows give it. A file that another job of the same run would put under the same name is no longer attached to a release nor delivered; a name still works.
+time: 2026-12-30T02:22:01.569369257Z

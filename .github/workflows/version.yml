@@ -15,7 +15,7 @@ on:
         type: string
         default: '"ubuntu-26.04"'
       assets:
-        description: name of an artifact of this run whose files are attached to the release
+        description: artifact of this run whose files are attached to the release, by its identifier (the output `artifact-id` of the step that uploaded it; an artifact put in its place later in the run is then refused) or by its name, which is not a number
         type: string
         default: ''
     outputs:
@@ -57,7 +57,8 @@ jobs:
           test "$repo" = bowler-hats/.github || { echo "::error::version workflow defined in '$repo'"; exit 1; }
           [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the version workflow ('$sha')"; exit 1; }
           [[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]] || { echo "::error::the release runs on a push to the default branch"; exit 1; }
-          [[ $ASSETS =~ ^[A-Za-z0-9._-]*$ ]] || { echo "::error::artifact name '$ASSETS' refused"; exit 1; }
+          [[ $ASSETS =~ ^[A-Za-z0-9._-]*$ ]] || { echo "::error::artifact '$ASSETS' refused"; exit 1; }
+          if [[ $ASSETS =~ ^[0-9]+$ ]]; then echo "id=$ASSETS"; else echo "name=$ASSETS"; fi >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Scripts at the commit of this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +76,8 @@ jobs:
         if: inputs.assets != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ inputs.assets }}
+          name: ${{ steps.src.outputs.name }}
+          artifact-ids: ${{ steps.src.outputs.id }}
           path: ${{ runner.temp }}/assets
       - name: Pinned gitleaks, for the files to attach
         if: inputs.assets != ''

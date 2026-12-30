@@ -1344,6 +1344,36 @@ class Workflows(unittest.TestCase):
                                            capture_output=True, text=True)
                         self.assertEqual(r.returncode != 0, bool(want), r.stdout + r.stderr)
 
+    def test_an_artifact_is_taken_by_identifier_or_by_name(self):
+        """A number is the identifier of one upload: whatever takes its name later in the run is not downloaded. Never both
+        inputs at once, which the action refuses; an identifier the caller lost stops the job, or is refused."""
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        job = json.dumps({"workflow_repository": "bowler-hats/.github", "workflow_sha": sha})
+        for name, key, given in (("version.yml", "ASSETS", "assets"), ("deliver.yml", "FILES", "files")):
+            [body] = jobs(read(name)).values()
+            step = body.split("actions/download-artifact@", 1)[1].split("- name:", 1)[0]
+            self.assertIn("name: ${{ steps.src.outputs.name }}\n          artifact-ids: ${{ steps.src.outputs.id }}\n", step)
+            script = step_run(body, "Source of this workflow" + (", inputs" if name == "deliver.yml" else ""))
+            for value, want in (("4242", ["id=4242"]), ("deploy-files", ["name=deploy-files"]), ("v2", ["name=v2"]),
+                                ("4242\nid=1", None), ("1,2", None)):
+                with self.subTest(workflow=name, value=value), tempfile.TemporaryDirectory() as d:
+                    out = os.path.join(d, "out")
+                    env = {"JOB": job, "EVENT": "push", "REF": "refs/heads/main", "DEFAULT": "main", key: value}
+                    r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": out},
+                                       capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 1 if want is None else 0, r.stdout + r.stderr)
+                    if want is not None:
+                        with open(out, encoding="utf-8") as f:
+                            self.assertEqual([x for x in f.read().split() if not x.startswith("sha=")], want)
+            for kind in ("public", "private"):
+                kit = jobs(read(os.path.join(ROOT, "kit", "image", kind, ".github", "workflows", "release.yml")))
+                self.assertIn("    outputs:\n      files: ${{ steps.files.outputs.artifact-id }}\n", kit["render"])
+                self.assertIn("- id: files\n        uses: actions/upload-artifact@", kit["render"])
+                caller = kit["release" if given == "assets" else "deliver"]
+                self.assertRegex(caller, r"needs: \[[^\]]*\brender\b")
+                self.assertIn("      %s: ${{ needs.render.outputs.files%s }}" % (
+                    given, " || 'missing'" if given == "assets" else ""), caller)
+
     def test_platforms_cannot_add_an_output(self):
         """An input written to GITHUB_OUTPUT is checked first: a newline in `platforms` would add a second `sha=`."""
         sha = "0123456789abcdef0123456789abcdef01234567"
