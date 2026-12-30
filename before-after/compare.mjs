@@ -81,8 +81,9 @@ const TYPES = {
 const serveFolder = (root) => new Promise((resolve) => {
   const server = http.createServer((request, answer) => {
     try {
-      let file = path.join(root, decodeURIComponent(request.url.split('?')[0]));
-      if (fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+      const asked = path.join(root, decodeURIComponent(request.url.split('?')[0]));
+      if (!asked.startsWith(path.resolve(root) + path.sep)) throw new Error('outside');
+      const file = fs.statSync(asked).isDirectory() ? path.join(asked, 'index.html') : asked;
       const content = fs.readFileSync(file);
       answer.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
       answer.end(content);
