@@ -1,0 +1,6 @@
+why: "A published version comes with another folder of the repository: another plugin would be installed under the same name (GH-141)."
+base: {".claude-plugin/marketplace.json": "{\"name\": \"org\", \"owner\": {\"name\": \"org\"}, \"plugins\": [\n  {\"name\": \"one\", \"source\": {\"source\": \"git-subdir\", \"url\": \"https://github.com/bowler-hats/one.git\",\n    \"path\": \"skills/one\", \"ref\": \"v1.0.0\", \"sha\": \"1111111111111111111111111111111111111111\"}}]}\n"}
+head: {".claude-plugin/marketplace.json": "{\"name\": \"org\", \"owner\": {\"name\": \"org\"}, \"plugins\": [\n  {\"name\": \"one\", \"source\": {\"source\": \"git-subdir\", \"url\": \"https://github.com/bowler-hats/one.git\",\n    \"path\": \"skills/two\", \"ref\": \"v1.1.0\", \"sha\": \"2222222222222222222222222222222222222222\"}}]}\n"}
+tags: {bowler-hats/one: {"v1.0.0": "1111111111111111111111111111111111111111", "v1.1.0": "2222222222222222222222222222222222222222"}}
+history: {bowler-hats/one: ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"]}
+expect: {"level": "sensitive", "blocks": []}

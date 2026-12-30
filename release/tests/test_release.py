@@ -199,6 +199,28 @@ class VersionCheck(unittest.TestCase):
         self.feature()
         self.assertFails(self.check(), "CHANGELOG.md has no version")
 
+    def test_a_fragment_without_delivered_change_fails(self):
+        commit(self.d, "notes", {"dev/notes.md": "x\n", ".changes/unreleased/.gitkeep": ""})
+        self.assertEqual(self.check().returncode, 0)
+        self.changie("new", "--kind", "Fix", "--body", "Notes. Told to nobody.")
+        commit(self.d, "fragment")
+        self.assertFails(self.check(), "so no fragment")
+
+    def test_a_delivered_change_brings_its_own_fragment_with_a_text(self):
+        git(self.d, "checkout", "-q", "main")
+        self.changie("new", "--kind", "Fix", "--body", "Another change. Left behind.")
+        self.base = commit(self.d, "left on the base")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        commit(self.d, "change", {"app.txt": "y\n"})
+        self.release()
+        self.assertFails(self.check(), "no fragment of its own")
+        for body in ('""', "", "''", '" "', "null", "|-"):
+            git(self.d, "checkout", "-q", "-B", "work", "main")
+            commit(self.d, "change", {"app.txt": "y\n", ".changes/unreleased/Fix-x.yaml":
+                                      "kind: Fix\nbody: %s\ntime: 2026-12-01T00:00:00Z\n" % body})
+            self.release()
+            self.assertFails(self.check(), "has no text")
+
     def test_fragment_left(self):
         self.feature()
         self.release()
@@ -811,6 +833,44 @@ class Trivy(unittest.TestCase):
                 pins |= set(re.findall(r"\n  TRIVY_IMAGE: (aquasec/trivy:[\d.]+@sha256:[0-9a-f]{64})\n", f.read()))
         self.assertEqual(len(pins), 1, pins)
 
+    def test_renovate_follows_the_pins_of_workflows_and_changie(self):
+        """Every image pinned in a workflow variable is read by the shared preset, changie by renovate.json (GH-132),
+        each in its files and at its source; what they raise stays out of the automatic weekly merge."""
+        def read(path):
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                return f.read()
+
+        def manager(config, start):
+            found, = [m for m in json.loads(read(config))["customManagers"] if m["description"].startswith(start)]
+            files, = found["managerFilePatterns"]
+            string, = found["matchStrings"]
+            return files.strip("/"), string.replace("(?<", "(?P<"), found["datasourceTemplate"]
+
+        files, image, source = manager("renovate-config.json", "An image pinned in a variable of a workflow")
+        self.assertEqual(source, "docker")
+        names = set()
+        for name in sorted(os.listdir(WORKFLOWS)):
+            text = read(".github/workflows/" + name)
+            self.assertRegex(".github/workflows/" + name, files)
+            found = [m.group("depName", "currentValue", "currentDigest") for m in re.finditer(image, text)]
+            self.assertEqual(["%s:%s@%s" % pin for pin in found], re.findall(r"(?m)^ *\w*IMAGE: (?!\$)(.+)$", text), name)
+            names |= {pin[0] for pin in found}
+        self.assertEqual(names, {"aquasec/trivy", "docker.io/tonistiigi/binfmt", "docker.io/renovate/renovate"})
+        files, changie, source = manager("renovate.json", "changie")
+        self.assertEqual(source, "github-releases")
+        for path in ("tools/changie.sh", "kit/template/tools/changie.sh"):
+            self.assertRegex(path, files)
+            self.assertEqual(re.findall(changie, read(path)), re.findall(r"(?m)^VERSION=(\d+\.\d+\.\d+)$", read(path)))
+            self.assertEqual(len(re.findall(changie, read(path))), 1)
+        rules = json.loads(read("renovate.json"))["packageRules"]
+        for group, key, value in (("workflow images", "matchFileNames", ".github/workflows/**"),
+                                  ("changie", "matchPackageNames", "miniscruff/changie")):
+            rule, = [r for r in rules if r.get("groupName") == group]
+            self.assertEqual((rule[key], rule["automerge"]), ([value], False))
+        scheme, = [r["versioning"] for r in rules if "versioning" in r]
+        tag, = set(re.findall(r"tonistiigi/binfmt:([^@\s]+)@", read(".github/workflows/image.yml")))
+        self.assertRegex(tag, scheme[len("regex:"):].replace("(?<", "(?P<"))
+
 
 import moving_tags  # noqa: E402
 
@@ -1403,7 +1463,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(permissions(jobs(text)["version"]), {"contents": "write"})
         check = read("check.yml")
         self.assertIn("uses: $/.github/workflows/version-check.yml\n    permissions:\n", check)
-        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests, before-after\]\n    if: \$\{\{ always\(\) \}\}\n")
+        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests, before-after, renovate\]\n    if: \$\{\{ always\(\) \}\}\n")
 
 
 class RunnerChoice(unittest.TestCase):

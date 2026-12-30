@@ -7,7 +7,7 @@
 #      reverted, which changes nothing but .changes/ and CHANGELOG.md;
 #   2. nothing delivered, and no changie file, changed after it;
 #   3. written on the base: the base is an ancestor of the commit before it;
-#   4. changie's inputs before it are the base's: the pull request only adds fragments under .changes/unreleased/ (when
+#   4. changie's inputs before it are the base's: the pull request only adds fragments under .changes/unreleased/, one at least, each with a text (when
 #      the base has no .changie.yaml, it adds the starter kit's files as they are); the number it names is the one
 #      changie computes again, and its .changes/ and CHANGELOG.md are what `changie batch auto` and `changie merge`
 #      write again there (dates aside);
@@ -15,7 +15,8 @@
 #      nothing under .changes/ nor CHANGELOG.md is a link (the release job publishes them);
 #   6. above the version of the base.
 # A merge queue's squash leaves no release commit: with --squashed, only 5 and 6 are checked (the pull request's own
-# run checked the others). When no delivered path changes, the version must not change either.
+# run checked the others). When no delivered path changes, the version must not change either,
+# and no fragment is added.
 # Usage: version-check.sh [--squashed] <base sha> <head sha>     (CHANGIE: changie command; prints the version, if any)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -71,6 +72,12 @@ above() {
   [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | tail -n 1)" = "${1#v}" ]
 }
 
+# The text of a fragment (standard input): its body, on one line or several, without quotes, marks or comment.
+fragment_text() {
+  awk '/^body:/ {on = 1; sub(/^body:/, " ")} on && /^[^ \t]/ {exit}
+       on {sub(/^[ \t]+/, ""); sub(/[ \t]#.*/, ""); if ($0 !~ /^(#|null[ \t]*$)/) print}' | grep '[[:alnum:]]' || true
+}
+
 git cat-file -e "$base^{commit}" 2>/dev/null || fail "base $base is not in the checkout"
 git cat-file -e "$head^{commit}" 2>/dev/null || fail "head $head is not in the checkout"
 nd=$(not_delivered)
@@ -78,7 +85,7 @@ rc=0; printf '' | grep -Eq "$nd" 2>/dev/null || rc=$?
 [ "$rc" -le 1 ] || fail "NOT_DELIVERED is not a valid extended regex"
 # A failed comparison must not read as "nothing changed" (GH-96): no common ancestor, or any other error of git.
 fork=$(git merge-base "$base" "$head") || fail "$head shares no history with the base $base: nothing to compare"
-changed=$(git diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
+changed=$(git -c core.quotePath=false diff --no-renames --name-only "$base...$head") || fail "git cannot compare $head with the base $base"
 delivered=$(grep -Ev "$nd" <<<"$changed" | sed '/^$/d' || true)
 vbase=$(latest "$base"); vhead=$(latest "$head")
 
@@ -86,6 +93,9 @@ if [ -z "$delivered" ]; then
   # Against the commit the branch left the base at: a branch behind a release of the base changes no version itself.
   vfork=$(latest "$fork")
   [ "$vfork" = "$vhead" ] || fail "the version changes ($vfork -> $vhead) but no delivered path does"
+  stray=$(git diff --no-renames --diff-filter=d --name-only "$base...$head" -- .changes/unreleased) || fail "git cannot compare $head with the base $base"
+  stray=$(grep -v '/\.gitkeep$' <<<"$stray" | sed '/^$/d' || true)
+  [ -z "$stray" ] || fail "no delivered path changed, so no fragment: the next version would announce it ($(tr '\n' ' ' <<<"$stray"))"
   say "no delivered path changed: no version"
   exit 0
 fi
@@ -129,11 +139,16 @@ after=$({ grep -Ev "$nd" <<<"$since" || true; grep -E '^(\.changes/|CHANGELOG\.m
 git merge-base --is-ancestor "$base" "$rel^" || fail "release commit $rel was written on an older base: run tools/pret.sh again"
 
 # 4. Changie's inputs before the release commit are the base's, then the number and the files it writes again there.
-adopts=
+adopts= own=
 if [ -z "$(git ls-tree "$base" -- .changie.yaml)" ]; then adopts=1; fi
 while IFS=$'\t' read -r status path; do
   [ -n "$path" ] || continue
   if [[ $status = A && $path == .changes/unreleased/* ]] && [ "$(git ls-tree "$rel^" -- "$path" | cut -d' ' -f1)" = 100644 ]; then
+    if [[ $path == *.yaml ]]; then
+      own=1
+      text=$(content "$rel^" "$path")
+      [ -n "$(fragment_text <<<"$text")" ] || fail "$path has no text"
+    fi
     continue
   fi
   if [ -n "$adopts" ] && [ "$status" = A ] && [[ $path != .changes/v* ]] && [ -f "$kit/$path" ] &&
@@ -142,6 +157,8 @@ while IFS=$'\t' read -r status path; do
   fi
   fail "$path changes ($status) before the release commit $rel: changie's configuration and versions are the base's, a pull request adds fragments only (change them in one that delivers nothing)"
 done < <(git diff --name-status --no-renames "$base" "$rel^" -- .changie.yaml .changes)
+# Its own text: a fragment the base already held describes another change.
+[ -n "$own" ] || fail "delivered paths changed but the branch adds no fragment of its own"
 work=$(mktemp -d)
 trap 'git worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work"' EXIT
 git worktree add --quiet --detach "$work" "$rel^"

@@ -15,7 +15,7 @@ def read(*parts):
 
 class Companion(unittest.TestCase):
     def test_files(self):
-        for name in ("CLAUDE.md", "README.md", "passation.conf", ".gitignore"):
+        for name in ("CLAUDE.md", "README.md", "passation.conf", ".gitignore", "renovate.json"):
             self.assertTrue(os.path.isfile(os.path.join(KIT, "companion", name)), name)
         for name in ("CONTEXTE.md", "AVANCEMENT.md", "AVANCEMENT-clos.md"):
             self.assertTrue(os.path.isfile(os.path.join(KIT, "template", "dev", name)), "template/dev/" + name)
@@ -36,6 +36,9 @@ class Companion(unittest.TestCase):
         header = motif.replace("%s", "vX.Y.Z")
         self.assertIn(header, read("README.md"))
         self.assertIn(header, read("companion", "CLAUDE.md"))
+
+    def test_same_renovate_as_the_template(self):
+        self.assertEqual(read("companion", "renovate.json"), read("template", "renovate.json"))
 
     def test_no_guard_block(self):
         self.assertNotIn("<!-- garde -->", read("companion", "CLAUDE.md"))

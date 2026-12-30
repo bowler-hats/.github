@@ -610,6 +610,19 @@ class Parsing(unittest.TestCase):
                  "open(p,'w').write(s)\nE\n")
         self.assertEqual([p[4] for p in self.pushes(third)], ["unread"])
 
+    def test_the_merge_script_compared_or_copied_under_its_name(self):
+        """GH-144: comparing it, or copying a file to its name, is no push. A run of it on the same line still is one,
+        and a copy to another name stays unread: its run would not be recognized."""
+        for command in ("cd /s && cmp /k/pret.sh tools/pret.sh", "cd /s && cp /k/template/tools/pret.sh tools/pret.sh"):
+            with self.subTest(command=command):
+                self.assertEqual(self.pushes(command), [])
+        for command, kind in (("cp /k/pret.sh tools/pret.sh; bash tools/pret.sh", "pret.sh"),
+                              ("cmp a tools/pret.sh; ./tools/pret.sh", "pret.sh"), ("cp a tools/pret.sh && git push", "git"),
+                              ("cp tools/pret.sh /tmp/a; /tmp/a", "unread"), ("cp -t /tmp tools/pret.sh", "unread"),
+                              ("cp $X tools/pret.sh", "unread"), ("cp a $(git push)/pret.sh", "git")):
+            with self.subTest(command=command):
+                self.assertIn(kind, [p[4] for p in self.pushes(command)])
+
     def test_push_words_that_may_still_push(self):
         """GH-109, attack cases (three reviews on 28/12/2026): a folder named by a variable stays unknown; a sed
         that could run, write, expand or feed a script, or that may not be sed, and any Python program, stay unread

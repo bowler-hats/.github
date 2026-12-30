@@ -23,6 +23,8 @@
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
+# A pull request that changes more than notes also says who reviewed it in a fresh context, in its `Relecture:`
+# block. The script reads a claim: it does not know whether the review took place.
 # A sensitive pull request stops at step 6 on `juge` (exit 3), and so does a judged one when the judge
 # objects or gives no verdict (GH-100: the owner signs it the same way), after posting on it, once, a comment with the approval
 # link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
@@ -31,7 +33,12 @@
 # the job `juge` once the guard's run is finished, and run this script again (the head stays the same, unless the
 # base moved: the guard then carries the signature to the updated head when it finds the same change, GH-115).
 #
-# Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
+# Usage: tools/pret.sh --open "<title>" <body file>  the whole delivery in one command, once the work is committed and
+#                                                    reviewed locally: checks the title and the body before anything
+#                                                    reaches GitHub, waits for its turn, writes the version, pushes once
+#                                                    and opens the pull request ready, so that the checks run once
+#        tools/pret.sh [pull request number]         an open pull request (default: the one of the current branch), after
+#                                                    an exit 3, 4 or 5 for instance
 # Settings, from tools/pret.conf (bash), the environment winning:
 #   NOT_DELIVERED  extended regex of the paths that never take a version (notes, CI, agent and tool settings)
 #   PRET_REQUIRED  check runs that must be present and passed ("check garde juge"; the guard's `verrou`, gone once
@@ -45,7 +52,9 @@
 # step 1 and again before the merge: four English lines that are not empty, `What:`, `Why:`, `Unchanged:` and `Risk:`,
 # then a section `## Détail (français)` that holds the detail and the handover blocks. The line
 # `Language case: francophone` alone in CLAUDE.md (a public product for a French-speaking public, all in French) turns
-# this off; `Language case: international`, or no such line, keeps it.
+# this off; `Language case: international`, or no such line, keeps it. The title (and, there, the four lines and the
+# detail) is refused when it is plainly in the other language: English in an international public repository, French in a
+# private or francophone one. A text that cannot be told passes.
 # Needs git, gh (REST calls only: `gh api`), jq, and changie when a delivered path changes.
 # Private names: in a public repository, the title and the body are read just before the merge and compared with
 # private-names.txt, read from the default branch of every clone of the owner's repository that tracks it, next to
@@ -55,7 +64,7 @@
 # entry starting with `=` keeps it (spaces after `=` dropped), always as a whole word; `#` starts a comment. A match,
 # or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
 # PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
-# Exit codes: 0 merged; 1 error (a malformed or missing `Registre:` block, a body without its form, or a private name, included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
+# Exit codes: 0 merged; 1 error (a body or a title refused included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
 # 5 still waiting (another ready pull request, checks pending, release age not met; the pull request stays as it is): run it again later.
 set -euo pipefail
 
@@ -79,8 +88,17 @@ say() { printf 'pret: %s\n' "$*" >&2; }
 die() { say "$1"; exit "${2:-1}"; }
 api() { gh api "$@"; }
 
-[ $# -le 1 ] || die "usage: tools/pret.sh [pull request number]" 2
+usage='usage: tools/pret.sh --open "<title>" <body file>, or tools/pret.sh [pull request number]'
+opening=""
+if [ "${1:-}" = --open ]; then
+  { [ $# -eq 3 ] && [ -n "$2" ] && [ -f "$3" ]; } || die "$usage" 2
+  opening=1 title=$2 body=$(cat "$3")
+  set --
+fi
+[ $# -le 1 ] || die "$usage" 2
 if ! git diff --quiet || ! git diff --cached --quiet; then die "the working tree has uncommitted changes"; fi
+loose=$(git ls-files --others -- "$(git rev-parse --show-toplevel)/.changes/unreleased")
+[ -z "$loose" ] || die "fragment not committed: ${loose//$'\n'/ }"
 
 repo=${PRET_REPO:-}
 if [ -z "$repo" ]; then
@@ -95,16 +113,27 @@ n=${1:-}
 if [ -z "$n" ]; then
   list=$(api "repos/$repo/pulls?state=open&head=$owner:$branch&per_page=100") || die "cannot list the pull requests"
   n=$(jq -r '.[0].number // empty' <<<"$list")
-  [ -n "$n" ] || die "no open pull request for branch $branch"
+  if [ -n "$opening" ]; then
+    [ -z "$n" ] || die "pull request #$n is already open for branch $branch: edit its title or body there, then run tools/pret.sh without --open"
+  else
+    [ -n "$n" ] || die "no open pull request for branch $branch (tools/pret.sh --open \"<title>\" <body file> opens one)"
+  fi
 fi
-[[ $n =~ ^[0-9]+$ ]] || die "pull request number expected, got: $n" 2
+[ -n "$opening" ] || [[ $n =~ ^[0-9]+$ ]] || die "pull request number expected, got: $n" 2
 
 pr() { api "repos/$repo/pulls/$n"; }
-info=$(pr) || die "cannot read pull request #$n"
+if [ -n "$opening" ]; then
+  base=$(api "repos/$repo" | jq -r '.default_branch // ""') && [ -n "$base" ] || die "cannot read the default branch of $repo"
+  [ "$branch" != "$base" ] || die "commit the work on a branch of its own, not on $base"
+  # What GitHub would answer for the pull request about to be opened.
+  info=$(jq -n --arg t "$title" --arg b "$body" --arg h "$branch" --arg m "$base" \
+           '{state: "open", title: $t, body: $b, head: {ref: $h}, base: {ref: $m}, user: {type: "User"}}')
+else
+  info=$(pr) || die "cannot read pull request #$n"
+fi
 [ "$(jq -r .state <<<"$info")" = open ] || die "pull request #$n is not open"
 [ "$(jq -r .head.ref <<<"$info")" = "$branch" ] || die "pull request #$n is not the pull request of branch $branch"
 base=$(jq -r .base.ref <<<"$info")
-title=$(jq -r .title <<<"$info")
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }
 
@@ -164,28 +193,72 @@ repo_visibility() {
   printf '%s\n' "${v:-unknown}"
 }
 
-# The form of a public pull request's body (the header, "Language"). $1: the body, $2: the author's type on GitHub.
-# Prints what is missing and fails.
+# Fails and says so when a text ($2, called $3) is plainly not in the language $1 (en or fr): at least two more distinct
+# small words of the other one, an accent counting for one (GH-114). Measured on the organization's titles and bodies:
+# none refused by mistake.
+in_language() {
+  local other
+  other=$(jq -rRs --arg l "$1" '[scan("\\p{L}+") | ascii_downcase] as $w
+    | (($w - ($w - ["le", "la", "les", "des", "une", "du", "et", "pour", "dans", "avec", "sur", "est", "par", "au", "aux",
+                    "qui", "ne", "pas", "plus", "sans"]) | unique | length)
+       + (if test("[àâçéèêëîïôûùœ]") then 1 else 0 end)) as $fr
+    | ($w - ($w - ["the", "an", "of", "to", "and", "for", "with", "in", "is", "from", "by", "it", "its",
+                   "when", "not", "before", "after", "instead", "add", "use", "keep", "read"]) | unique | length) as $en
+    | if $l == "en" and $fr > $en + 1 then "French" elif $l == "fr" and $en > $fr + 1 then "English" else "" end' <<<"$2")
+  [ -z "$other" ] || { say "$3 is in $other, not in the language this repository's pull requests take"; return 1; }
+}
+
+# The form and the language of a pull request (the header, "Language"). $1: the title, $2: the body, $3: the author's
+# type on GitHub. Prints what is missing and fails.
 body_form() {
   local vis lang top key english missing=""
-  [ "$2" = Bot ] && return 0
+  [ "$3" = Bot ] && return 0
   vis=$(repo_visibility)
-  [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
+  if [ "$vis" = private ]; then in_language fr "$1" "the title"; return; fi   # any other, or unknown: as public (fail closed)
   top=$(git rev-parse --show-toplevel)
   lang=$(sed -nE '/^Language case:/{s/^Language case:[[:space:]]*//; s/[[:space:]]+$//; s/^$/(empty)/; p;}' "$top/CLAUDE.md" 2>/dev/null) || lang=""
   case "$lang" in
-    francophone) return 0 ;;
+    francophone) in_language fr "$1" "the title"; return ;;
     international | "") ;;   # no declaration: international
     *) say "CLAUDE.md: 'Language case:' must be 'international' or 'francophone', once, got: $lang"; return 1 ;;
   esac
-  english=$(awk '/^## Détail \(français\)[[:space:]]*$/ {exit} {print}' <<<"$1")
+  english=$(awk '/^## Détail \(français\)[[:space:]]*$/ {exit} {print}' <<<"$2")
   for key in What Why Unchanged Risk; do
     grep -qE "^$key:[[:space:]]*[^[:space:]]" <<<"$english" || missing="$missing '$key:'"
   done
-  grep -qE '^## Détail \(français\)[[:space:]]*$' <<<"$1" || missing="$missing '## Détail (français)'"
-  [ -z "$missing" ] && return 0
+  grep -qE '^## Détail \(français\)[[:space:]]*$' <<<"$2" || missing="$missing '## Détail (français)'"
+  if [ -z "$missing" ]; then
+    in_language en "$1" "the title" && in_language en "$english" "the part of the body before '## Détail (français)'" &&
+      in_language fr "$(sed -E '1,/^## Détail \(français\)/d; /^(Relecture|Constats|Registre|Savoir)[^:]*:/,$d' <<<"$2")" "the section '## Détail (français)'"
+    return
+  fi
   say "public repository (or visibility unknown): the body lacks$missing. It opens on four English lines that are not empty, 'What: ...', 'Why: ...', 'Unchanged: ...' (permissions, secrets, triggers and workflows left alone, or what is added) and 'Risk: ...', then a section '## Détail (français)' with the detail and the handover blocks"
   return 1
+}
+
+# A pull request that changes more than notes ($code) names, in its `Relecture:` block, the reader who had a fresh context:
+# the model, a subagent, or "neuf", "fresh". What real bodies said when there was none ("auteur", "aucune", the tests
+# that passed) names no one.
+reviewed() {
+  local block
+  [ -n "$code" ] && [ "$2" != Bot ] || return 0
+  block=$(awk '/^Relecture[^:]*:/ && !on {on = 1; sub(/^[^:]*:/, "")} on && /^(Constats|Registre|Savoir|#)/ {exit} on {print}' <<<"$1")
+  if grep -qiwE 'neufs?|neuves?|fresh|sous-agents?|sub-?agents?|opus|sonnet|haiku|fable' <<<"$block" &&
+    ! grep -qiE '^[^[:alnum:]]*(aucune?|none)([^[:alnum:]]*$|[[:space:]]*(\(|,|;|:|—|–|-)|[^[:alnum:]]+(relect|review|sous-|sub))|^[^[:alnum:]]*(par )?(l.)?(auteur|author)([^[:alpha:]]|$)' <<<"$(sed '/[[:alnum:]]/!d' <<<"$block" | head -n 1)" &&
+    ! grep -qiE '(sans|pas de|aucun|no|without( an?)?) (sous-|sub-?)agent|pas de relect|no fresh|auto-?relect|moi-m|self-?review' <<<"$block"; then return 0; fi
+  say "this pull request changes more than notes (${code%% *}...): have it reviewed in a fresh context first, then name that reader in a 'Relecture:' block, such as 'Relecture: ciblée Opus — constats : 0 / 2 / 1'"
+  return 1
+}
+
+# Everything a title and a body must hold; sets `closes`. $1: the title, $2: the body, $3: the author's type on GitHub.
+check_text() {
+  closes=$(registre_ids "$2" "$need") && body_form "$1" "$2" "$3" && reviewed "$2" "$3"
+}
+# title, body and kind, from $info.
+read_text() {
+  title=$(jq -r .title <<<"$info")
+  body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
+  kind=$(jq -r '.user.type // ""' <<<"$info")
 }
 
 # Ids that the body closes and that this repository's backlog does not hold: their lines live in another repository.
@@ -228,17 +301,20 @@ release_age() {
 git fetch --quiet origin "$base"
 if [ "$(jq -r '.user.login // ""' <<<"$info")" = "renovate[bot]" ]; then release_age; fi
 need=""
-[ -n "$(git diff --no-renames --name-only FETCH_HEAD...HEAD | delivered)" ] && need=delivers
-closes=$(registre_ids "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$need") ||
-  die "pull request #$n: fix the 'Registre:' block of its body, then run again"
-body_form "$(jq -r '.body // ""' <<<"$info" | tr -d '\r')" "$(jq -r '.user.type // ""' <<<"$info")" ||
-  die "pull request #$n: fix its body, then run again"
+changed=$(git -c core.quotePath=false diff --no-renames --name-only FETCH_HEAD...HEAD)
+[ -n "$(delivered <<<"$changed")" ] && need=delivers
+NOTES='^(\.changes/|dev/.*\.(md|tsv|txt)$|(.*/)?(README|CHANGELOG|CONTRIBUTING|SECURITY|LICENSE)((\.[a-z][a-z])?\.(md|txt))?$)'
+code=$(grep -Ev "$NOTES" <<<"$changed" | tr '\n' ' ' || true)
+closes=""
+read_text
+check_text "$title" "$body" "$kind" || die "${n:+pull request #$n: }fix the title or the body, then run again"
 deadline() { echo $(( $(date +%s) + PRET_TIMEOUT )); }
 over() { [ "$(date +%s)" -ge "$1" ]; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # A pull request that cannot merge now goes back to draft: it does not hold the queue of the other sessions.
 to_draft() {
+  [ -n "$n" ] || return 0
   gh pr ready "$n" -R "$repo" --undo >/dev/null 2>&1 ||
     api -X POST "repos/$repo/pulls/$n/ccr/convert_to_draft" >/dev/null 2>&1 ||
     say "could not turn pull request #$n back into a draft: do it by hand"
@@ -296,9 +372,9 @@ check_names() {
   [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
   list=$(names_list) || stop "public repository and no private-names list found next to this clone: clone the owner's repository that holds private-names.txt next to it, then run this script again" 1
   found=$(printf '%s' "$1" | names_found "$list") || stop "cannot compare the title with the private-names list: not merged" 1
-  [ -z "$found" ] || stop "the title of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+  [ -z "$found" ] || stop "the title of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
   found=$(printf '%s' "$2" | names_found "$list") || stop "cannot compare the body with the private-names list: not merged" 1
-  [ -z "$found" ] || stop "the body of pull request #$n holds private-names entry $found: edit it, then run this script again" 1
+  [ -z "$found" ] || stop "the body of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
 }
 
 # 1. One ready pull request written by a person at a time.
@@ -307,7 +383,7 @@ wait_turn() {
   until=$(deadline)
   while :; do
     list=$(api "repos/$repo/pulls?state=open&per_page=100") || die "cannot list the open pull requests"
-    others=$(jq -r --argjson n "$n" '[.[] | select(.draft == false and .number != $n and .user.type != "Bot")
+    others=$(jq -r --argjson n "${n:-0}" '[.[] | select(.draft == false and .number != $n and .user.type != "Bot")
                                      | "#\(.number)"] | join(" ")' <<<"$list")
     [ -z "$others" ] && return 0
     over "$until" && die "still waiting for ready pull request(s) $others" 5
@@ -325,9 +401,15 @@ releases() {
     { if [ -n "$reverted" ]; then grep -vxF "$reverted" || true; else cat; fi; }
 }
 
+# The text of a fragment (standard input): its body, on one line or several, without quotes, marks or comment.
+fragment_text() {
+  awk '/^body:/ {on = 1; sub(/^body:/, " ")} on && /^[^ \t]/ {exit}
+       on {sub(/^[ \t]+/, ""); sub(/[ \t]#.*/, ""); if ($0 !~ /^(#|null[ \t]*$)/) print}' | grep '[[:alnum:]]' || true
+}
+
 # 2 and 3. Up to date with the base, and the version written once for that base.
 update_and_release() {
-  local rel c files v
+  local rel c files mine f v
   git fetch --quiet origin "$base"
   rel=$(releases)
   if git merge-base --is-ancestor FETCH_HEAD HEAD && [ -n "$rel" ] && [ "$rel" = "$(git rev-parse HEAD)" ]; then
@@ -342,11 +424,21 @@ update_and_release() {
     git merge --abort 2>/dev/null || true
     die "the branch conflicts with $base: merge $base and resolve, then run again"
   fi
-  files=$(git diff --no-renames --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
-  [ -z "$files" ] && { say "no delivered path changed: no version"; return 0; }
+  files=$(git -c core.quotePath=false diff --no-renames --name-only "FETCH_HEAD...HEAD" | delivered | tr '\n' ' ')
+  mine=$(git -c core.quotePath=false diff --no-renames --diff-filter=A --name-only "FETCH_HEAD...HEAD" -- .changes/unreleased | grep -E '\.yaml$' || true)
+  if [ -z "$files" ]; then
+    [ -z "$mine" ] || die "no delivered path changed, so no fragment (the next version would announce it): remove ${mine//$'\n'/ }"
+    say "no delivered path changed: no version"
+    return 0
+  fi
   "$CHANGIE" --version >/dev/null || die "changie ($CHANGIE) does not run, and delivered paths changed (${files% })"
-  "$CHANGIE" next auto >/dev/null 2>&1 ||
-    die "delivered paths changed (${files% }) but .changes/unreleased has no fragment: add one with tools/changie.sh new --kind <Breaking|Feature|Fix> --body \"Two sentences.\""
+  # One of its own: a fragment the base already held describes another change.
+  [ -n "$mine" ] ||
+    die "delivered paths changed (${files% }) but this branch adds no fragment to .changes/unreleased: add one with tools/changie.sh new --kind <Breaking|Feature|Fix> --body \"Two sentences.\""
+  while IFS= read -r f; do
+    [ -n "$(fragment_text < "$(git rev-parse --show-toplevel)/$f")" ] || die "$f has no text"
+  done <<<"$mine"
+  "$CHANGIE" next auto >/dev/null || die "changie cannot read the fragments of .changes/unreleased (its error is above)"
   "$CHANGIE" batch auto >/dev/null
   "$CHANGIE" merge >/dev/null
   v=$("$CHANGIE" latest)
@@ -360,6 +452,12 @@ update_and_release() {
 push_ready() {
   local until
   head=$(git rev-parse HEAD)
+  if [ -z "$n" ]; then
+    git push --quiet origin "HEAD:refs/heads/$branch"
+    info=$(api -X POST "repos/$repo/pulls" -f title="$title" -f body="$body" -f head="$branch" -f base="$base") &&
+      n=$(jq -r '.number // empty' <<<"$info") && [ -n "$n" ] || die "the branch is pushed but the pull request could not be opened: run the same command again"
+    say "opened #$n: https://github.com/$repo/pull/$n"
+  fi
   info=$(pr) || die "cannot read pull request #$n"
   if [ "$(jq -r .head.sha <<<"$info")" != "$head" ]; then
     git push --quiet origin "HEAD:refs/heads/$branch"
@@ -610,6 +708,7 @@ wait_checks() {
   done
 }
 
+[ -z "$opening" ] || check_names "$title" "$body"   # before it is published, and again before the merge
 for round in 1 2 3; do
   wait_turn
   update_and_release
@@ -620,10 +719,8 @@ for round in 1 2 3; do
   # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer
   # read); an empty body leaves that default.
   info=$(pr) || die "cannot read pull request #$n"
-  body=$(jq -r '.body // ""' <<<"$info" | tr -d '\r')
-  closes=$(registre_ids "$body" "$need") || stop "pull request #$n: its body changed and its 'Registre:' block no longer reads" 1
-  body_form "$body" "$(jq -r '.user.type // ""' <<<"$info")" || stop "pull request #$n: its body changed and lost its form" 1
-  title=$(jq -r .title <<<"$info")
+  read_text
+  check_text "$title" "$body" "$kind" || stop "pull request #$n: its title or its body changed and no longer passes" 1
   check_names "$title" "$body"
   message=()
   if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi

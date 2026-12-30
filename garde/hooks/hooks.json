@@ -1,5 +1,5 @@
 {
-  "description": "The guard before a push to a bowler-hats repository, no unsigned Owner-approval line, and no private name (private-names.txt of a sibling clone) published to a public repository of the organization by a push, a gh command or a GitHub MCP tool: one handler for every shell command (Bash, Monitor, PowerShell; no filter, so that the hook reads each command itself), which returns at once when the command neither pushes, nor holds an approval line, nor runs gh, and one for the GitHub MCP tools. A hook that fails or times out blocks the call; every Python runs isolated from the environment's PYTHON* variables and the user's site-packages (-I), which could otherwise silence it (GH-86). It guards against mistakes: the required guard on the pull request and its lock remain the barriers. Plus the session guards, in observation: one asynchronous handler before each subagent start (Agent, Task), which writes to a local journal and nothing else (empty output, exit code 0 always, onFailure continue; no timeout, which Claude Code does not apply to an asynchronous hook). And one handler at session start that prints one line when the machine's npm would not hold back packages younger than the configured delay (min-release-age), and nothing otherwise (never blocks).",
+  "description": "The guard before a push to a bowler-hats repository, no unsigned Owner-approval line, and no private name (private-names.txt of a sibling clone) published to a public repository of the organization by a push, a gh command or a GitHub MCP tool: one handler for every shell command (Bash, Monitor, PowerShell; no filter, so that the hook reads each command itself), which returns at once when the command neither pushes, nor holds an approval line, nor runs gh, and one for the GitHub MCP tools. A hook that fails or times out blocks the call; every Python runs isolated from the environment's PYTHON* variables and the user's site-packages (-I), which could otherwise silence it (GH-86). It guards against mistakes: the required guard on the pull request and its lock remain the barriers. Plus the session guards: one handler before each subagent start (Agent, Task) that refuses a call naming a Fable model (a failure of the hook never blocks). And one handler at session start that prints one line when the machine's npm would not hold back packages younger than the configured delay (min-release-age), and nothing otherwise (never blocks).",
   "hooks": {
     "PreToolUse": [
       {
@@ -29,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/session_guard.py\"",
-            "async": true,
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/subagent_model.py\"",
+            "timeout": 10,
             "onFailure": "continue"
           }
         ]

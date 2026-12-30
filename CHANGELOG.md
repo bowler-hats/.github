@@ -2,6 +2,18 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.11.0 (2026-12-30)
+A marketplace whose lines only move up to a version published by a public repository of the organization is now ordinary: the guard proves the tag, its commit and its place on that repository's main. Until now each such bump asked the owner's signature for code already reviewed in its own repository.
+The shared Renovate preset now follows an image pinned in a workflow variable, and this repository's settings follow changie: Trivy and the QEMU emulator that every image build runs aged without a sign. The check runs Renovate's validator on the preset before each merge, since an error in it reaches every repository at once.
+The guard's workflow says that the judge's model variable is optional, so the weekly control no longer reports it as missing. The guard's README lists what makes a change sensitive point by point instead of one long table cell.
+The guard reads the steps of a group (parallel) like any other step, sends the judge whole a file that the instructions start to import, and rates the settings of the repositories, the starter kit and an editor's tasks. Its hook no longer takes comparing or copying the merge script for a push.
+The plugin ships a second subagent, relecteur, for a review in a fresh context without web tools or connectors. What it reads can then no longer send it to a page or to an account.
+The kit's tools/pret.sh delivers in one command: --open checks the title and the body, writes the version, pushes once and opens the pull request ready. The checks then run once, where a draft first cost a second run in nearly half of the pull requests.
+The kit's tools/pret.sh refuses a change of more than notes whose body names no reader with a fresh context, and a title or a body plainly in the other language. Both were rules that nothing held.
+A fragment goes with a delivered change and only with it: the version check and tools/pret.sh refuse a fragment in a pull request that delivers nothing, one without text, and a delivered change without its own. The kit's private companion is born with its Renovate configuration.
+The plugin refuses a subagent on a Fable model, the most expensive one. It replaces a journal of how sessions start subagents, which nobody read and which a cloud session lost at its end.
+The shared Renovate preset opens its weekly groups all day on Monday instead of before six in the morning. The hosted Renovate visits some repositories once a day only, and two of them missed that window.
+
 ## v1.10.0 (2026-12-30)
 The shared Renovate preset now holds what repositories repeated: Paris time, npm 11, compiled Python requirements, Dockerfile and .env.example versions, a group for GitHub Actions and one for images. A moved short tag and a new Python or Rust minor no longer merge by themselves.
 A shared workflow shows what a pull request changes on screen: the same screens before and after, whole, with the changed zones framed, in one page GitHub opens in the browser, without a model, a secret or a write permission. A repository calls it from its own check workflow with a settings file, on the machine that workflow already uses, and tools/pret.sh prints the link before it merges.

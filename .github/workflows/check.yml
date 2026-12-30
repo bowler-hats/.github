@@ -1,11 +1,13 @@
 # Check of this repository, under the job name `check` that the organization's rulesets require, on the starter kit's
 # pattern, its shared workflows called with the self-repository syntax `$/`, so at the very commit under test:
 # `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor); `version`, the version
-# this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and public
-# attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request is the
-# one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and those of
-# the release scripts; `before-after`, the tests of the before/after of displayed changes; `check` always runs and
-# fails unless every job it needs passed (a skipped required check would count as passed). Read-only token; no secret.
+# this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and
+# public attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request
+# is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and
+# those of the release scripts; `before-after`, the tests of the before/after of displayed changes; `renovate`,
+# Renovate's validator on the shared preset, which every repository follows without a pinned version (GH-132); `check`
+# always runs and fails unless every job it needs passed (a skipped required check would count as passed). Read-only
+# token; no secret.
 name: check
 on:
   pull_request:
@@ -66,8 +68,23 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r before-after/requirements.txt
           export CHROME=/usr/bin/google-chrome PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m unittest discover -s before-after/tests -v
+  renovate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Renovate's validator (options, values, schedules and patterns; not the name of a preset it extends)
+        env:
+          RENOVATE_IMAGE: docker.io/renovate/renovate:45.55.0@sha256:04203d0da3ab0e6c4d8aad6790275f18a934d1569d7194ede403192509b92756
+        run: >-
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$RENOVATE_IMAGE"
+          renovate-config-validator --strict --no-global renovate-config.json renovate.json
   check:
-    needs: [common, version, tests, before-after]
+    needs: [common, version, tests, before-after, renovate]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

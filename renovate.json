@@ -15,6 +15,19 @@
       ],
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "changie, in the kit and in this repository's copy: Renovate raises the version alone, so the check stays red until a session puts the four SHA-256 of the new release.",
+      "managerFilePatterns": [
+        "/(^|/)tools/changie\\.sh$/"
+      ],
+      "matchStrings": [
+        "\\nVERSION=(?<currentValue>\\S+)"
+      ],
+      "depNameTemplate": "miniscruff/changie",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
     }
   ],
   "packageRules": [
@@ -35,6 +48,48 @@
       "groupName": "actionlint",
       "dependencyDashboardApproval": true,
       "automerge": false
+    },
+    {
+      "description": "Images that the workflows pin in a variable (Trivy and binfmt of the shared workflows, Renovate's for the check): non-major updates once a month, apart from the weekly group. The first two run in every repository, so raising them takes a version of this one and the owner's approval.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        ".github/workflows/**"
+      ],
+      "groupName": "workflow images",
+      "schedule": [
+        "* * 1-7 * *"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "changie in a pull request of its own: it stays red until a session puts the sums, so it would hold the others.",
+      "matchPackageNames": [
+        "miniscruff/changie"
+      ],
+      "groupName": "changie",
+      "schedule": [
+        "* * 1-7 * *"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "binfmt tags its releases qemu-vX.Y.Z, which no built-in version scheme reads.",
+      "matchPackageNames": [
+        "docker.io/tonistiigi/binfmt"
+      ],
+      "versioning": "regex:^qemu-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "binfmt rebuilt under the same version: not raised. Its release-age check would stay pending for good (renovatebot/renovate#45236; the preset's way around it reads Docker's own version schemes only) and hold the group; the next version brings its digest.",
+      "matchPackageNames": [
+        "docker.io/tonistiigi/binfmt"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "enabled": false
     }
   ]
 }

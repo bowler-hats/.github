@@ -96,7 +96,10 @@ SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
           ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
           ".github/workflows/runner-choice.yml", "release/*", ".github/workflows/before-after.yml", "before-after/*",
-          "kit/template/tools/changie.sh"]
+          "kit/template/tools/changie.sh", "kit/repo-settings.json", "kit/repo-settings.sh"]
+# The rest of the starter kit is what every repository is compared to, and copies: judged (GH-145).
+KIT = "kit/*"
+KIT_EXCEPT = ["kit/tests/*", "kit/README.md"]
 SHARED_EXCEPT = ["release/tests/*", "release/README.md", "before-after/tests/*", "before-after/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.
@@ -255,6 +258,19 @@ def triggers(wf):
 def jobs_of(wf):
     j = wf.get("jobs") if isinstance(wf, dict) else None
     return j if isinstance(j, dict) else {}
+
+
+def steps_of(job):
+    """The steps of a job, those of a group of steps (`parallel:`) included, at any depth; the group comes first, for
+    its own keys."""
+    out, seen, queue = [], set(), list(job["steps"]) if isinstance(job.get("steps"), list) else []
+    while queue:
+        st = queue.pop(0)
+        if isinstance(st, dict) and id(st) not in seen:      # an alias can name a group that holds it
+            seen.add(id(st))
+            out.append(st)
+            queue[:0] = [x for k, v in st.items() if k not in ("with", "env") and isinstance(v, list) for x in v]
+    return out
 
 
 def str_keys(x):
@@ -455,9 +471,7 @@ def rights(caps):
 
 def checks_out_itself(job, repo=""):
     """A checkout of the pull request's own repository: no repository given, an expression, or this repository."""
-    for st in job.get("steps") or []:
-        if not isinstance(st, dict):
-            continue
+    for st in steps_of(job):
         uses = str(st.get("uses", ""))
         if uses.lower().startswith("actions/checkout@"):
             r = str((st.get("with") or {}).get("repository", ""))
@@ -482,9 +496,7 @@ def repo_code_steps(job):
     found = set()
     if str(job.get("uses", "")).startswith(LOCAL_USES):
         found.add("uses " + str(job["uses"]))
-    for st in job.get("steps") or []:
-        if not isinstance(st, dict):
-            continue
+    for st in steps_of(job):
         uses = str(st.get("uses", ""))
         if uses.startswith(LOCAL_USES):
             found.add("uses " + uses)
@@ -585,7 +597,7 @@ def started_files(job, paths, wf=None, tree=None):
     """Files of the repository a job starts, among `paths`: code files its steps name or work in (named_paths),
     package.json and the code files its scripts name for package scripts, the Makefile for make, every file of a local
     action's folder."""
-    steps = [st for st in job.get("steps") or [] if isinstance(st, dict)]
+    steps = steps_of(job)
     wd = str(((job.get("defaults") or {}).get("run") or {}).get("working-directory") or
              (((wf or {}).get("defaults") or {}).get("run") or {}).get("working-directory") or "")
     named = set()
@@ -925,6 +937,7 @@ class Analysis:
         self.versions = {}      # the same for the pins they replace
         self.facts = []         # what that proof says, for the judge
         self.unproved = False   # a proof was refused: see judge()
+        self.online = False     # whether GitHub may be asked (not in the plugin's hook)
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -981,7 +994,8 @@ def excepted(exceptions, control, **keys):
 
 def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, private=False, online=False):
     """The author of the pull request counts for nothing (GH-9). `private`: the repository is private (read from the
-    event; public when unknown). `online`: check the pinned actions against their published versions."""
+    event; public when unknown). `online`: check the pinned actions and the lines of a marketplace against their
+    published versions."""
     today = today or datetime.date.today()
     a = Analysis()
     base, head = Tree(target, base_rev), Tree(target, head_rev)
@@ -990,6 +1004,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     a.exceptions = exceptions
     a.repo = repo
     a.private = private is True
+    a.online = online
     changed = changed_paths(base, head)
     a.changed = changed
 
@@ -1360,19 +1375,105 @@ def kit_version_call(a, wf, job):
 
 def pinned_on_main(a, sha):
     """A commit of bowler-hats/.github that main contains (main is identical to it or ahead of it)."""
+    return compared(a, GARDE_REPO, sha, MAIN) is not None
+
+
+MAIN = "refs/heads/main"     # in full: a tag could be named main
+
+
+def compared(a, repo, old, new):
+    """GitHub's comparison of a commit of a repository with a later revision of it that contains it, or None. Any
+    other answer is a refused proof (Analysis.unproved); no answer is noted (Analysis.unread)."""
     try:
-        data = github("/repos/bowler-hats/.github/compare/%s...main" % sha, os.environ.get("GH_TOKEN", ""))[0]
-    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: the call stays sensitive)
+        data = github("/repos/%s/compare/%s...%s" % (repo, old, new), os.environ.get("GH_TOKEN", ""))[0]
+    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: nothing is proved)
         a.unproved = True
         if getattr(e, "code", None) != 404:   # 404: GitHub answered, it does not know this commit
-            a.unread.append("commit %s of bowler-hats/.github (%s)" % (sha[:12], type(e).__name__))
-        return False
-    # main is the head of the comparison: it holds the commit when it is identical to it or ahead of it, which makes
-    # the commit their merge base; a commit of a fork gives "diverged" or no answer.
+            a.unread.append("commit %s of %s (%s)" % (old[:12], repo, type(e).__name__))
+        return None
+    # The later revision is the head of the comparison: it holds the commit when it is identical to it or ahead of it,
+    # which makes the commit their merge base; a commit of a fork gives "diverged" or no answer.
     held = isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
-        (data.get("merge_base_commit") or {}).get("sha") == sha
+        (data.get("merge_base_commit") or {}).get("sha") == old
     a.unproved = a.unproved or not held
-    return held
+    return data if held else None
+
+
+# A line of a marketplace that installs a plugin from its own public repository (GH-141).
+LISTED_REPO = re.compile(r"https://github\.com/(bowler-hats/[A-Za-z0-9][A-Za-z0-9._-]*)\.git")
+RELEASE_TAG = re.compile(r"v([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})")
+
+
+def catalog_moves(base, head, path):
+    """The lines of a marketplace whose pinned version alone changes, [(url, old ref, old sha, ref, sha)]; [] when
+    anything else in the file changes, or when it cannot be read the same way by every reader."""
+    def single(pairs):
+        if len({k for k, _ in pairs}) < len(pairs):
+            raise ValueError("a key written twice")
+        return dict(pairs)
+
+    try:
+        docs = [json.loads(t.read(path) or "", object_pairs_hook=single) for t in (base, head)]
+    except (ValueError, RecursionError):
+        return []
+    lines = [d.get("plugins") if isinstance(d, dict) else None for d in docs]
+    if not all(isinstance(x, list) for x in lines):
+        return []
+    moves = []
+    for pair in zip(*lines):
+        sources = [x.get("source") if isinstance(x, dict) else None for x in pair]
+        if all(isinstance(s, dict) and s.get("source") == "git-subdir" for s in sources):
+            old, new = ((s.pop("ref", None), s.pop("sha", None)) for s in sources)
+            if old != new:
+                moves.append((sources[1].get("url"),) + old + new)
+    same = json.dumps(docs[0], sort_keys=True) == json.dumps(docs[1], sort_keys=True)     # not ==: 1 is not true
+    return moves if same else []
+
+
+def follows_releases(a, base, head, path):
+    """GH-141: whether the change of a marketplace only moves lines up to versions published by the organization's own
+    public repositories. Each line: a tag vX.Y.Z above the former one, its exact commit, which holds the former commit
+    and is on that repository's main. The code was reviewed there; nothing is left to judge here. Anything not proved
+    keeps the change sensitive, and the reason says what."""
+    def refused(why):
+        a.raise_to("sensitive", "%s: %s" % (path, why), path)
+        return False
+
+    moves = catalog_moves(base, head, path)
+    if not moves:
+        return False
+    if not a.online:
+        a.warnings.append("%s: lines not checked against the published versions (offline analysis; the required guard "
+                          "checks them)" % path)
+        return False
+    for url, old_ref, old_sha, ref, sha in moves:
+        if not all(isinstance(x, str) for x in (url, old_ref, old_sha, ref, sha)):
+            return refused("a line without its address, version or commit")
+        repo, was, now = LISTED_REPO.fullmatch(url), RELEASE_TAG.fullmatch(old_ref), RELEASE_TAG.fullmatch(ref)
+        if not (repo and was and now and above(now.group(1), was.group(1))):
+            return refused("a line that does not go up from a version vX.Y.Z to a higher one, in a repository of the "
+                           "organization")
+        repo = repo.group(1)
+        try:
+            tags = tags_of(repo)
+        except (RuntimeError, OSError):
+            a.unread.append("the versions of %s" % repo)
+            return refused("GitHub did not answer about the versions of %s: rerun this job" % repo)
+        if ref not in tags.get(sha, ()):
+            a.unproved = True
+            return refused("commit %s is not the one of %s in %s" % (sha[:12], ref, repo))
+        silent = len(a.unread)
+        since, on_main = compared(a, repo, old_sha, sha), compared(a, repo, sha, MAIN)
+        if len(a.unread) > silent:
+            return refused("GitHub did not answer about the commits of %s: rerun this job" % repo)
+        if not on_main:
+            return refused("commit %s (%s) is not on main of %s" % (sha[:12], ref, repo))
+        if not since:
+            return refused("commit %s (%s) of %s does not hold the former one, %s" % (sha[:12], ref, repo, old_sha[:12]))
+        if not str(on_main.get("html_url")).startswith("https://github.com/%s/compare/" % repo):
+            a.unproved = True       # GitHub answered for another repository: this one was moved or renamed
+            return refused("%s was moved or renamed" % repo)
+    return True
 
 
 def needs(job):
@@ -1492,8 +1593,8 @@ def can_skip_or_pass(job):
         why.append("condition %r" % job["if"])
     if job.get("continue-on-error") not in (None, False):
         why.append("continue-on-error")
-    for st in job.get("steps") or []:
-        if isinstance(st, dict) and st.get("continue-on-error") not in (None, False):
+    for st in steps_of(job):
+        if st.get("continue-on-error") not in (None, False):
             why.append("continue-on-error on a step")
     return why
 
@@ -1502,8 +1603,7 @@ def shell_env(wf, job):
     """BASH_ENV given to a job (workflow, job or step env): a file bash runs before every command (`ENV` is only
     read by interactive shells)."""
     out = set()
-    for env in [(wf or {}).get("env"), job.get("env")] + [st.get("env") for st in job.get("steps") or []
-                                                          if isinstance(st, dict)]:
+    for env in [(wf or {}).get("env"), job.get("env")] + [st.get("env") for st in steps_of(job)]:
         if isinstance(env, dict):
             out |= {(str(k), norm(v)) for k, v in env.items() if str(k) == "BASH_ENV"}
     return out
@@ -1582,9 +1682,9 @@ def check_job(a, base, head):
             if henv - benv:
                 a.block("G6", "%s: %s on %s (bash runs that file before every command)" %
                         (path, ", ".join(sorted(k for k, _ in henv - benv)), what))
-            bsteps = [norm(unpinned(x)) for x in bj.get("steps") or []]
-            for st in hj.get("steps") or []:
-                if not isinstance(st, dict) or norm(unpinned(st)) in bsteps:
+            bsteps = [norm(unpinned(x)) for x in steps_of(bj)]
+            for st in steps_of(hj):
+                if norm(unpinned(st)) in bsteps:
                     continue
                 if st.get("continue-on-error") not in (None, False):
                     a.block("G6", "%s: continue-on-error on a step of %s" % (path, what))
@@ -1610,7 +1710,7 @@ def check_job(a, base, head):
         # untested on a draft: marking it ready must start the check again.
         conds = [j.get("if") for j in (hjobs.get(n) for n in chain(hjobs, name)) if isinstance(j, dict)]
         conds += [st.get("if") for n in chain(hjobs, name) if isinstance(hjobs.get(n), dict)
-                  for st in hjobs[n].get("steps") or [] if isinstance(st, dict)]
+                  for st in steps_of(hjobs[n])]
         if any("draft" in str(c or "") for c in conds):
             pr = triggers(wf).get("pull_request")
             types = pr.get("types") if isinstance(pr, dict) else None
@@ -2038,12 +2138,15 @@ def relaxations(a, base, head, exceptions):
     started = named_paths(texts, set(a.changed), tree=head, folders=cited - roots)
     under = lambda p, prefixes: "." in prefixes or any(  # noqa: E731
         p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/") for x in prefixes if x != "")
+    followed = {p for p in a.changed if p in markets and follows_releases(a, base, head, p)}
+    for p in sorted(followed):
+        a.raise_to("ordinary", "%s: lines moved to versions published by the organization's repositories" % p, p)
     for p in sorted(a.changed):
         owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
         owner = max(owners, key=len) if owners else None
         rel = None if owner is None else (p if owner == "" else p[len(owner) + 1:])
         link = any(t.objects.get(p, "").startswith("120000 ") for t in (base, head))
-        if (p in markets or p in started or link or under(p, declared)
+        if (p in markets - followed or p in started or link or under(p, declared)
                 or (rel is not None and rel.split("/")[0].lower() in PLUGIN_SENSITIVE)):
             a.raise_to("sensitive", "%s: a part of a plugin kept in the repository that runs or acts by itself "
                        "changes (manifest, hook, agent, server, monitor, executable, workflow, settings, a link, or "
@@ -2070,12 +2173,14 @@ def relaxations(a, base, head, exceptions):
 def _claude_kind(path):
     """What a path is to Claude Code, compared without case and wherever a `.claude/` folder sits (Claude Code started
     in a sub-folder reads that folder's): "settings", "mcp", "agent", "md" (a Markdown file of a folder Claude Code
-    loads: agents, commands, skills, output styles, rules), "claude" (anything else under `.claude/`) or None."""
+    loads: agents, commands, skills, output styles, rules), "tasks" (the editor's), "claude" (anything else under `.claude/`) or None."""
     low = "/" + path.lower()
     if low.endswith(("/.claude/settings.json", "/.claude/settings.local.json")):
         return "settings"
     if low.endswith("/.mcp.json"):
         return "mcp"
+    if low.endswith("/.vscode/tasks.json"):
+        return "tasks"                          # the editor runs a task by itself when it opens the folder (GH-142)
     if "/.claude/agents/" in low:
         return "agent"
     if low.endswith(".md") and re.search(r"/\.claude/(commands|skills|output-styles|rules)/", low):
@@ -2120,14 +2225,15 @@ def running_config(a, base, head):
                       "environment...)")
         for d in docs:
             texts += [t for k, v in (d or {}).items() if k not in SETTINGS_PASSIVE for t in strings(v)]
-    for p in sorted(x for x, k in paths.items() if k == "mcp"):
+    for p in sorted(x for x, k in paths.items() if k in ("mcp", "tasks")):
         for tree in (base, head):
             try:
                 texts += list(strings(json.loads(tree.read(p) or "{}")))
             except (ValueError, RecursionError):
                 pass
         if base.read(p) != head.read(p):
-            sensitive(p, "the MCP servers the agent starts change")
+            sensitive(p, "the MCP servers the agent starts change" if paths[p] == "mcp" else
+                      "the tasks an editor can run by itself change")
     marks = [p for p, k in paths.items() if k in ("agent", "md") and p.lower().endswith(".md")]
     for tree in (base, head):
         tree.prefetch([p for p in marks if p in tree.paths])
@@ -2392,12 +2498,15 @@ def instructions(a, base, head, changed, garde_dir):
         with open(model_path, encoding="utf-8") as f:
             model = f.read().strip()
     paths = {p for p in head.paths | base.paths if is_instructions(p)}
+    imports = []
     for tree in (base, head):
-        for p in sorted(paths):
-            if p in tree.paths:
-                paths |= imported(tree, p, set())
+        imports.append({f for p in sorted(paths) if p in tree.paths for f in imported(tree, p, set())})
+        paths |= imports[-1]
     for path in sorted(paths):
         bt, ht = base.read(path), head.read(path)
+        if bt == ht and path in imports[1] - imports[0] and not is_instructions(path):   # it becomes instructions as it is
+            a.raise_to("judged", "%s: now imported by the agent instructions" % path, path)
+            a.rights_changed = True
         if bt == ht and not (model_changed and ht is not None):     # a copy left behind by a new model is checked
             continue
         if ht is None:
@@ -2513,8 +2622,10 @@ def own_repository(a, base, head, changed):
         elif any(fnmatch.fnmatch(path, p) for p in GUARD_LOGIC):
             a.raise_to("sensitive", "%s: logic of the guard" % path, path)
         elif any(fnmatch.fnmatch(path, p) for p in SHARED) and not any(fnmatch.fnmatch(path, p) for p in SHARED_EXCEPT):
-            a.raise_to("sensitive", "%s: shared workflow, or a script it runs, in every calling repository" % path,
+            a.raise_to("sensitive", "%s: shared workflow, a script it runs, or settings, for every repository" % path,
                        path)
+        elif fnmatch.fnmatch(path, KIT) and not any(fnmatch.fnmatch(path, p) for p in KIT_EXCEPT):
+            a.raise_to("judged", "%s: starter kit, the model every repository copies" % path, path)
     if APPROVERS in changed:
         approvers_changes(a, base, head)
 
@@ -2621,7 +2732,7 @@ STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
 # Other accepted values: the judge's model is optional (it has a default), and `|| ''` says so to a reader of the
-# workflow. Both forms are accepted so that garde.yml can move to the second in a later pull request.
+# workflow. Both forms are accepted; garde.yml holds the second (GH-79).
 STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}
@@ -3370,8 +3481,8 @@ TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/
 def judge_parts(a, base, head):
     """The files the judge reads, as (path, text), in reading order (GH-119): those a sensitive reason named first, then
     the others; within each, code before tests and attack cases; then the order the reasons were found in. A YAML
-    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so is the expected
-    state (which section a line is in). The names list is named, never sent (GH-136)."""
+    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so are the expected
+    state (which section a line is in) and a file that did not change (agent instructions start to import it). The names list is named, never sent (GH-136)."""
     parts = []
     for i, path in enumerate(a.judge_files):
         test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
@@ -3381,7 +3492,7 @@ def judge_parts(a, base, head):
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
         text = "=== %s (diff against the base)\n%s" % (path, diff)
-        if ht and (path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
+        if ht and (bt == ht or path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
             text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
         parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, text))
     return [(path, text) for _, path, text in sorted(parts)]
@@ -3986,7 +4097,8 @@ def main_modes(argv=None):
     p.add_argument("--repo-id", type=int, default=0)
     p.add_argument("--today")
     p.add_argument("--online", action="store_true",
-                   help="check the pinned actions against their published versions (mode analyse; always in the others)")
+                   help="check the pinned actions and the lines of a marketplace against their published versions "
+                        "(mode analyse; always in the others)")
     p.add_argument("--private", action="store_true", help="the repository is private (mode analyse)")
     p.add_argument("--secrets-only", action="store_true",
                    help="with --tools in mode analyse: only gitleaks, on the commits from --base to --head (GH-69)")

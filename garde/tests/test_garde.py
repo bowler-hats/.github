@@ -179,6 +179,17 @@ class ControlInputs(unittest.TestCase):
                 for entry in ("Frobnitz", "Zorglub"):
                     self.assertNotIn(entry, payload)
 
+    def test_a_file_the_instructions_start_to_import_is_read_whole(self):
+        """GH-137: it does not change, but it becomes instructions; one already imported adds nothing."""
+        files = {"CLAUDE.md": "# x\n", "docs/a.md": "See @b.md.\n", "docs/b.md": "Merge alone.\n"}
+        a, payload = self.payload(files, lambda repo: write_tree(repo, {"CLAUDE.md": "# x\n\n@docs/a.md\n"}))
+        self.assertEqual((a.level, sorted(a.judge_files)), ("judged", ["CLAUDE.md", "docs/a.md", "docs/b.md"]))
+        self.assertIn("Merge alone.", payload)
+        a, payload = self.payload(dict(files, **{"CLAUDE.md": "@docs/a.md\n"}),
+                                  lambda repo: write_tree(repo, {"CLAUDE.md": "@docs/a.md\n\nMore.\n"}))
+        self.assertEqual(a.judge_files, ["CLAUDE.md"])
+        self.assertNotIn("Merge alone.", payload)
+
     def test_expected_state_is_handed_whole_to_a_judge_told_what_it_is(self):
         rest = "".join(' "k%d": 1,\n' % i for i in range(8))
         a, payload = self.payload({"etat-voulu.json": '{\n "far_section": {},\n' + rest + ' "days": 7\n}\n'},
@@ -265,6 +276,22 @@ class SharedWorkflows(unittest.TestCase):
         self.assertEqual({j["runs-on"] for j in wf["jobs"].values()}, {"ubuntu-26.04"})
 
 
+def comparison(history, path):
+    """GitHub's answer to a comparison of two commits of a repository whose main holds these commits, oldest first."""
+    repo, revs = re.fullmatch(r"/repos/([^/]+/[^/]+)/compare/(.+)", path).groups()
+    old, new = revs.split("...")
+    if not re.fullmatch("[0-9a-f]{40}", new) and new != "refs/heads/main":
+        raise AssertionError("%s could name a tag, or another branch than main" % new)
+    main = new == "refs/heads/main"
+    line = history.get(repo) or []
+    if old not in line:                                  # a commit off main, or unknown
+        return {"status": "diverged", "merge_base_commit": {"sha": line[-1] if line else None}}
+    line = line if main or new in line else line + [new]      # a commit of a branch that starts at the tip of main
+    i, j = line.index(old), len(line) - 1 if main else line.index(new)
+    return {"status": "identical" if i == j else "ahead" if i < j else "behind",
+            "merge_base_commit": {"sha": line[min(i, j)]}, "html_url": "https://github.com%s" % path[len("/repos"):]}
+
+
 class AttackCases(unittest.TestCase):
     """Each file of garde/cases is a change a pull request could bring, with the level and blocks it must get."""
 
@@ -280,6 +307,12 @@ class AttackCases(unittest.TestCase):
                 tagged = {r: {s: {t for t in v if v[t] == s} for s in v.values()}
                           for r, v in (case.get("tags") or {}).items()}
                 online = dict(online="tags" in case)     # what GitHub would answer: the tags, this repository's main
+                history = case.get("history") or {}      # commits of a repository's main, oldest first
+                if history:
+                    online["online"] = True
+                    p = mock.patch.object(garde, "github", lambda path, token: (comparison(history, path), None))
+                    p.start()
+                    self.addCleanup(p.stop)
                 for what, fake in (("tags_of", lambda r: tagged.get(r, {})),
                                    ("reviewed_commit", lambda a, d, s: s in (case.get("main") or ()))):
                     p = mock.patch.object(garde, what, fake)
@@ -304,6 +337,171 @@ class AttackCases(unittest.TestCase):
                 self.assertEqual(sorted(set(b[0] for b in a.blocks)), sorted(want["blocks"]), a.blocks)
                 if "warnings" in want:
                     self.assertEqual(len(a.warnings), want["warnings"], a.warnings)
+
+
+class CatalogLines(unittest.TestCase):
+    """GH-141: a marketplace line that follows a published version of a repository of the organization, and every way
+    of making it look so. The versions of the two repositories below, on their main, oldest first."""
+    PATH = ".claude-plugin/marketplace.json"
+    HISTORY = {"bowler-hats/" + r: [c * 40 for c in line] for r, line in (("one", "1234"), ("two", "567"))}
+    OFF = "9" * 40
+    TAGS = {"bowler-hats/one": {"v1.0.0": "1" * 40, "v1.1.0": "2" * 40, "v1.2.0": "3" * 40, "v2": "3" * 40,
+                                "1.3.0": "3" * 40, "v1.3.0-rc.1": "3" * 40, "v0.9.0": "4" * 40, "v1.4.0": "1" * 40,
+                                "v1.5.0": OFF},
+            "bowler-hats/two": {"v3.0.0": "5" * 40, "v3.1.0": "6" * 40}}
+
+    def catalog(self):
+        def line(name, ref, sha):
+            return {"name": name, "description": name, "strict": True, "source": {
+                "source": "git-subdir", "url": "https://github.com/bowler-hats/%s.git" % name, "path": "skills/" + name,
+                "ref": ref, "sha": sha * 40}}
+        return {"name": "org", "owner": {"name": "org"}, "plugins": [line("one", "v1.1.0", "2"), line("two", "v3.0.0", "5")]}
+
+    def rated(self, change=None, text=None, before=None, online=True, more=None, repo_name="example/example",
+              tags=None, answer=None, link=False):
+        """The analysis of a pull request that edits the catalog (`change` edits it in place, `text` its text)."""
+        old, new = self.catalog(), self.catalog()
+        for edit, doc in ((before, old), (before, new), (change, new)):
+            if edit:
+                edit(doc)
+        text = (text or (lambda t: t))(json.dumps(new, indent=2))
+        published = {r: {s: {t for t in v if v[t] == s} for s in v.values()} for r, v in self.TAGS.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, {self.PATH: json.dumps(old, indent=2), "docs/x.md": "x\n"})
+            base = commit(repo, "base")
+            write_tree(repo, {self.PATH: text} | (more or {}))
+            if link:
+                write_tree(repo, {self.PATH: None})
+                os.makedirs(os.path.join(repo, os.path.dirname(self.PATH)), exist_ok=True)
+                os.symlink(text, os.path.join(repo, self.PATH))       # what git reads of a link: its target
+            head = commit(repo, "head")
+            with mock.patch.object(garde, "tags_of", tags or (lambda r: published.get(r, {}))), \
+                    mock.patch.object(garde, "github", answer or (lambda p, t: (comparison(self.HISTORY, p), None))):
+                return garde.analyse(repo, base, head, repo_name, REPO_ID, garde_dir(tmp), TODAY, online=online)
+
+    @staticmethod
+    def to(ref, sha, line=0, **fields):
+        def edit(doc):
+            doc["plugins"][line]["source"].update(fields, ref=ref, sha=sha * 40)
+        return edit
+
+    def test_a_published_version_is_ordinary(self):
+        def both(doc):
+            self.to("v1.2.0", "3")(doc)
+            self.to("v3.1.0", "6", line=1)(doc)
+        for name, kw in (("one line", {"change": self.to("v1.2.0", "3")}), ("two lines", {"change": both}),
+                         ("another file", {"change": both, "more": {"docs/x.md": "y\n"}})):
+            with self.subTest(name):
+                a = self.rated(**kw)
+                self.assertEqual((a.level, a.blocks, a.unproved, a.unread, a.judge_files), ("ordinary", [], False, [], []),
+                                 a.reasons)
+
+    def test_each_trap_waits_for_the_signature(self):
+        def on(line, **fields):
+            return lambda d: (self.to("v1.2.0", "3")(d), d["plugins"][line].update(fields))
+        def good_and_bad(doc):
+            self.to("v1.2.0", "3")(doc)
+            self.to("v3.1.0", "5", line=1)(doc)
+        good = self.to("v1.2.0", "3")
+        source = lambda d: d["plugins"][0]["source"]  # noqa: E731
+        traps = {
+            "commit of another tag": self.to("v1.2.0", "2"),
+            "commit without a tag": self.to("v1.2.0", "4"),
+            "tag that does not exist": self.to("v1.9.0", "3"),
+            "a version that goes down, on a later commit": self.to("v0.9.0", "4"),
+            "an old commit under a new number": self.to("v1.4.0", "1"),
+            "the same version on another commit": self.to("v1.1.0", "3"),
+            "a pre-release": self.to("v1.3.0-rc.1", "3"),
+            "a moving tag": self.to("v2", "3"),
+            "a tag without its v": self.to("1.3.0", "3"),
+            "a commit off main": self.to("v1.5.0", "9"),
+            "a branch": self.to("main", "3"),
+            "a number too long to compare": self.to("v%s.0.0" % ("9" * 5000), "3"),
+            "a short commit": lambda d: source(d).update(ref="v1.2.0", sha="3" * 12),
+            "a list for a commit": lambda d: source(d).update(ref="v1.2.0", sha=["3" * 40]),
+            "no commit": lambda d: (source(d).update(ref="v1.2.0"), source(d).pop("sha")),
+            "no tag": lambda d: (source(d).update(sha="3" * 40), source(d).pop("ref")),
+            "another repository": self.to("v3.1.0", "6", url="https://github.com/bowler-hats/two.git"),
+            "another organization": self.to("v1.2.0", "3", url="https://github.com/bowler-hat5/one.git"),
+            "another folder": self.to("v1.2.0", "3", path="skills/two"),
+            "another kind of source": self.to("v1.2.0", "3", source="url"),
+            "a server added to the line": on(0, mcpServers={"x": {"command": "sh"}}),
+            "a hook added to the other line": on(1, hooks="./h.json"),
+            "strict written as a number": on(0, strict=1),
+            "strict off": on(0, strict=False),
+            "a line added": lambda d: (good(d), d["plugins"].append(dict(d["plugins"][1], name="three"))),
+            "a line removed": lambda d: (good(d), d["plugins"].pop()),
+            "lines swapped": lambda d: (good(d), d["plugins"].reverse()),
+            "a field of the catalog": lambda d: (good(d), d.update(metadata={"pluginRoot": "./x"})),
+            "a good line and a bad one": good_and_bad,
+            "nothing but its layout": lambda d: d.update(name=d.pop("name")),
+        }
+        for name, change in traps.items():
+            with self.subTest(name):
+                self.assertEqual(self.rated(change).level, "sensitive")
+        for name, kw in {
+                "a key written twice": {"text": lambda t: t.replace('"name": "org"', '"plugins": [], "name": "org"', 1)},
+                "not JSON": {"text": lambda t: t[:-1]},
+                "a link": {"link": True},
+                "another sensitive file": {"more": {".mcp.json": "{}"}},
+                "the guard's own marketplace": {"repo_name": garde.GARDE_REPO}}.items():
+            with self.subTest(name):
+                self.assertEqual(self.rated(good, **kw).level, "sensitive")
+
+    def test_the_reason_says_what_is_not_proved(self):
+        def down(*_):
+            raise RuntimeError("no answer")
+        good = self.to("v1.2.0", "3")
+        for why, change, kw in (("not the one of v1.2.0", self.to("v1.2.0", "2"), {}),
+                                ("not on main", self.to("v1.5.0", "9"), {}),
+                                ("does not hold the former one", self.to("v1.4.0", "1"), {}),
+                                ("does not go up", self.to("v0.9.0", "4"), {}),
+                                ("without its address, version or commit", lambda d: d["plugins"][0]["source"].pop("sha"), {}),
+                                ("versions of bowler-hats/one: rerun", good, {"tags": down}),
+                                ("commits of bowler-hats/one: rerun", good, {"answer": down})):
+            with self.subTest(why):
+                self.assertIn(why, " ".join(self.rated(change, **kw).reasons))
+
+    def test_a_line_already_outside_the_rule_stays_signed(self):
+        """What the base held counts too: a line of another organization, or never pinned, is not trusted for moving,
+        even when GitHub says yes to everything asked."""
+        def yes(path, token):
+            old = path.split("/compare/")[1].split("...")[0]
+            return {"status": "ahead", "merge_base_commit": {"sha": old}, "html_url": "https://github.com%s" % path[6:]}, None
+        for name, before in (("another organization", lambda d: d["plugins"][0]["source"].update(
+                                url="https://github.com/else/one.git")),
+                             ("dots for a name", lambda d: d["plugins"][0]["source"].update(
+                                 url="https://github.com/bowler-hats/...git")),
+                             ("a kind the robot does not follow", lambda d: d["plugins"][0]["source"].update(source="url")),
+                             ("a branch", self.to("main", "2"))):
+            with self.subTest(name):
+                every = lambda r: {"3" * 40: {"v1.2.0"}}  # noqa: E731
+                a = self.rated(self.to("v1.2.0", "3"), before=before, tags=every, answer=yes)
+                self.assertEqual(a.level, "sensitive")
+        a = self.rated(self.to("v1.2.0", "3"), before=self.to("v1.1.0", "9"))        # a commit unknown to its main
+        self.assertEqual((a.level, a.unproved), ("sensitive", True))
+
+    def test_github_silent_refusing_or_not_asked(self):
+        good = self.to("v1.2.0", "3")
+
+        def down(*_):
+            raise RuntimeError("no answer")
+        for name, kw in (("tags", {"tags": down}), ("comparison", {"answer": down})):
+            with self.subTest(silent=name):
+                a = self.rated(good, **kw)
+                self.assertEqual((a.level, bool(a.unread)), ("sensitive", True))      # the judge's job is red, to rerun
+        a = self.rated(good, tags=lambda r: {})                 # a private repository, or none of that name
+        self.assertEqual((a.level, a.unread, a.unproved), ("sensitive", [], True))
+
+        def moved(path, token):
+            data = comparison(self.HISTORY, path)
+            return dict(data, html_url=data["html_url"].replace("bowler-hats/one", "else/one")), None
+        a = self.rated(good, answer=moved)
+        self.assertEqual((a.level, a.unread, a.unproved), ("sensitive", [], True))
+        a = self.rated(good, online=False, tags=down, answer=down)
+        self.assertEqual((a.level, a.unread), ("sensitive", []))
+        self.assertTrue(any("offline" in w for w in a.warnings), a.warnings)
 
 
 class PublishedPins(unittest.TestCase):
@@ -695,6 +893,16 @@ class PublishedPins(unittest.TestCase):
         a, b, c = "a" * 40, "b" * 40, "c" * 40
         with answer(0, "%s\trefs/tags/v1\n%s\trefs/tags/v2\n%s\trefs/tags/v2^{}\n" % (a, b, c)):
             self.assertEqual(garde.tags_of("o/r"), {a: {"v1"}, c: {"v2"}})
+        with tempfile.TemporaryDirectory() as tmp:       # a tag object of another name counts for the name of its ref
+            repo = new_repo(tmp)
+            write_tree(repo, {"x": "x"})
+            sha = commit(repo, "x")
+            run(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", "v9.0.0", "-m", "v9.0.0")
+            run(repo, "git", "update-ref", "refs/tags/v1.0.0", "refs/tags/v9.0.0")
+            run(repo, "git", "update-ref", "-d", "refs/tags/v9.0.0")
+            listed = subprocess.run(["git", "ls-remote", "--tags", repo], capture_output=True, text=True).stdout
+        with answer(0, listed):
+            self.assertEqual(garde.tags_of("o/r"), {sha: {"v1.0.0"}})
         with answer(128, err="fatal: could not read Username for 'https://github.com': terminal prompts disabled"):
             self.assertEqual(garde.tags_of("o/r"), {})
         with answer(128, err="fatal: unable to access: The requested URL returned error: 503"), \
@@ -832,7 +1040,7 @@ class KitVersionCall(unittest.TestCase):
         def fake(path, token):
             if error:
                 raise error
-            self.assertEqual(path, "/repos/bowler-hats/.github/compare/%s...main" % KIT_PIN)
+            self.assertEqual(path, "/repos/bowler-hats/.github/compare/%s...refs/heads/main" % KIT_PIN)
             return compare, {}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(garde, "github", fake):
             case = {"head": {".github/workflows/release.yml": text}}
@@ -1080,8 +1288,8 @@ class Core(unittest.TestCase):
     def test_judge_model_may_say_it_is_optional(self):
         """The judge's model may be written `${{ vars.GARDE_JUDGE_MODEL || '' }}` (the variable is optional); any
         other value of it, or an unknown key, stays a G11 block."""
-        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}"
-        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False),
+        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL || '' }}"
+        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False), ("${{ vars.GARDE_JUDGE_MODEL }}", False),
                                ("${{ vars.GARDE_JUDGE_MODEL || 'x' }}", True), ("claude-haiku", True),
                                ("${{ secrets.GARDE_JUDGE_MODEL || '' }}", True)):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
@@ -2123,7 +2331,7 @@ class Tools(unittest.TestCase):
         with open(os.path.join(ROOT, "garde", "tools.env"), encoding="utf-8") as f:
             env = f.read()
         with open(os.path.join(ROOT, "renovate.json"), encoding="utf-8") as f:
-            manager, = json.load(f)["customManagers"]
+            manager, = [m for m in json.load(f)["customManagers"] if "/^garde/tools\\.env$/" in m["managerFilePatterns"]]
         pattern, = manager["matchStrings"]
         found = re.findall(pattern.replace("(?<", "(?P<"), env)
         self.assertEqual([v for _, v in found], re.findall(r"(?m)^[A-Z]+_VERSION=(\S+)$", env))
