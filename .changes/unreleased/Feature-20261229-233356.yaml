@@ -1,3 +1,0 @@
-kind: Feature
-body: 'The starter kit holds the check of a private repository that publishes no image (kit/private/): its jobs go to the organization''s self-hosted runner, and to GitHub''s when it is offline. Until now only a private repository with an image got it; the others spent GitHub minutes for every job.'
-time: 2026-12-29T23:33:56.006563316Z
