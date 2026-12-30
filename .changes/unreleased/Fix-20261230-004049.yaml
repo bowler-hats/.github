@@ -1,0 +1,3 @@
+kind: Fix
+body: The guard's workflow says that the judge's model variable is optional, so the weekly control no longer reports it as missing. The guard's README lists what makes a change sensitive point by point instead of one long table cell.
+time: 2026-12-30T00:40:49.084589351Z

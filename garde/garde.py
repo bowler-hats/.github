@@ -2621,7 +2621,7 @@ STEP_ENV = {"GH_TOKEN": "${{ github.token }}"} | {
     k: "${{ vars.%s }}" % k for k in ("GARDE_FEDERATION_RULE_ID", "GARDE_ORGANIZATION_ID", "GARDE_SERVICE_ACCOUNT_ID",
                                       "GARDE_WORKSPACE_ID", "GARDE_JUDGE_MODEL")}
 # Other accepted values: the judge's model is optional (it has a default), and `|| ''` says so to a reader of the
-# workflow. Both forms are accepted so that garde.yml can move to the second in a later pull request.
+# workflow. Both forms are accepted; garde.yml holds the second (GH-79).
 STEP_ENV_ALSO = {"GARDE_JUDGE_MODEL": "${{ vars.GARDE_JUDGE_MODEL || '' }}"}
 OWN_CHECKOUT = {"repository": GARDE_REPO, "ref": "${{ steps.src.outputs.sha }}", "path": ".garde",
                 "persist-credentials": False}

@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The shared Renovate preset now follows an image pinned in a workflow variable, and this repository''s settings follow changie: Trivy and the QEMU emulator that every image build runs aged without a sign. The check runs Renovate's validator on the preset before each merge, since an error in it reaches every repository at once.'
+time: 2026-12-30T00:40:49.075771168Z

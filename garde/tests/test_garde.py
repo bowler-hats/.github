@@ -1080,8 +1080,8 @@ class Core(unittest.TestCase):
     def test_judge_model_may_say_it_is_optional(self):
         """The judge's model may be written `${{ vars.GARDE_JUDGE_MODEL || '' }}` (the variable is optional); any
         other value of it, or an unknown key, stays a G11 block."""
-        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}"
-        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False),
+        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL || '' }}"
+        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False), ("${{ vars.GARDE_JUDGE_MODEL }}", False),
                                ("${{ vars.GARDE_JUDGE_MODEL || 'x' }}", True), ("claude-haiku", True),
                                ("${{ secrets.GARDE_JUDGE_MODEL || '' }}", True)):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
@@ -2123,7 +2123,7 @@ class Tools(unittest.TestCase):
         with open(os.path.join(ROOT, "garde", "tools.env"), encoding="utf-8") as f:
             env = f.read()
         with open(os.path.join(ROOT, "renovate.json"), encoding="utf-8") as f:
-            manager, = json.load(f)["customManagers"]
+            manager, = [m for m in json.load(f)["customManagers"] if "/^garde/tools\\.env$/" in m["managerFilePatterns"]]
         pattern, = manager["matchStrings"]
         found = re.findall(pattern.replace("(?<", "(?P<"), env)
         self.assertEqual([v for _, v in found], re.findall(r"(?m)^[A-Z]+_VERSION=(\S+)$", env))
