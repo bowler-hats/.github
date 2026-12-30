@@ -199,6 +199,28 @@ class VersionCheck(unittest.TestCase):
         self.feature()
         self.assertFails(self.check(), "CHANGELOG.md has no version")
 
+    def test_a_fragment_without_delivered_change_fails(self):
+        commit(self.d, "notes", {"dev/notes.md": "x\n", ".changes/unreleased/.gitkeep": ""})
+        self.assertEqual(self.check().returncode, 0)
+        self.changie("new", "--kind", "Fix", "--body", "Notes. Told to nobody.")
+        commit(self.d, "fragment")
+        self.assertFails(self.check(), "so no fragment")
+
+    def test_a_delivered_change_brings_its_own_fragment_with_a_text(self):
+        git(self.d, "checkout", "-q", "main")
+        self.changie("new", "--kind", "Fix", "--body", "Another change. Left behind.")
+        self.base = commit(self.d, "left on the base")
+        git(self.d, "checkout", "-q", "-B", "work", "main")
+        commit(self.d, "change", {"app.txt": "y\n"})
+        self.release()
+        self.assertFails(self.check(), "no fragment of its own")
+        for body in ('""', "", "''", '" "'):
+            git(self.d, "checkout", "-q", "-B", "work", "main")
+            commit(self.d, "change", {"app.txt": "y\n", ".changes/unreleased/Fix-x.yaml":
+                                      "kind: Fix\nbody: %s\ntime: 2026-12-01T00:00:00Z\n" % body})
+            self.release()
+            self.assertFails(self.check(), "has no text")
+
     def test_fragment_left(self):
         self.feature()
         self.release()

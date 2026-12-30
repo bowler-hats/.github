@@ -48,7 +48,7 @@ class Pret(unittest.TestCase):
         os.symlink(os.path.join(HERE, "fake_changie.sh"), os.path.join(self.bin, "changie"))
         self.state = {
             "pulls": {"7": {"branch": "feature", "draft": True, "live": True, "author": "someone",
-                            "body": "Registre:\n- GH-1 : closed\n"}},
+                            "body": "Relecture: cibl\u00e9e Opus\nRegistre:\n- GH-1 : closed\n"}},
             "files": {},
             "check_runs": [{"id": 101, "name": "check", "status": "completed", "conclusion": "success",
                             "started_at": OLD, "completed_at": OLD}],
@@ -140,7 +140,7 @@ class Pret(unittest.TestCase):
     def test_public_repository_with_a_clean_text_merges(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = self.FORM + "Zorblaxes and quux, the common case"
+        self.state["pulls"]["7"]["body"] = self.FORM + "Les Zorblaxes et les quux, dans le cas common"
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("merged", self.after)
@@ -148,7 +148,7 @@ class Pret(unittest.TestCase):
     def test_public_repository_stops_on_a_name_in_the_body_without_naming_it(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["visibility"] = "public"
-        self.state["pulls"]["7"]["body"] = self.FORM + "see https://github.com/bowler-hats/common/pull/1 and QUUX."
+        self.state["pulls"]["7"]["body"] = self.FORM + "Voir https://github.com/bowler-hats/common/pull/1 et QUUX."
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
         self.assertIn("body of pull request #7 holds private-names entry 2 4", r.stderr)
@@ -295,7 +295,7 @@ class Pret(unittest.TestCase):
         self.commit("src/app.txt", "two\n")
         r = self.run_pret()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("has no fragment", r.stderr)
+        self.assertIn("adds no fragment", r.stderr)
         self.assertNotIn("merged", self.after)
 
     def test_waits_for_another_ready_pull_request(self):
@@ -975,7 +975,7 @@ class Pret(unittest.TestCase):
         self.state["body_when_ready"] = "Edited.\n"
         r = self.run_pret(PRET_NAMES=self.names_file(), PRET_TEST="1")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("its body changed and lost its form", r.stderr)
+        self.assertIn("its title or its body changed and no longer passes", r.stderr)
         self.assertNotIn("merged", self.after)
         self.assertTrue(self.after["pulls"]["7"]["draft"])
 
@@ -984,8 +984,140 @@ class Pret(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_french_speaking_public_repository_needs_no_form(self):
-        r = self.public("Tout en fran\u00e7ais.\n", "# x\n\nLanguage case: francophone\n")
+        r = self.public("Relecture: Opus\nTout en fran\u00e7ais.\n", "# x\n\nLanguage case: francophone\n")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_text_in_the_other_language_is_refused(self):
+        francophone = "# x\n\nLanguage case: francophone\n"
+        french = self.FORM + "Le d\u00e9tail, pour la suite.\n"
+        for body, claude, title, what in (
+                (french, None, "Corrige la lecture des fragments", "the title is in French"),
+                (french.replace("What: x", "What: corrige la lecture des fragments"), None, "A change", "Risk"),
+                (self.FORM + "What the script does when it is run.\n", None, "A change", "is in English"),
+                ("Tout.\n", francophone, "Read the fragments of the branch", "the title is in English")):
+            with self.subTest(what=what):
+                r = self.public(body, claude, title=title)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(what if what != "Risk" else "the part of the body before '## D\u00e9tail (fran\u00e7ais)' is in French", r.stderr)
+                self.assertNotIn("merged", self.after)
+        for title, code in (("Lit les fragments de la branche", 0), ("Read the fragments of the branch", 1)):
+            with self.subTest(private=title):
+                self.setUp()
+                self.commit("dev/notes.md", "notes\n")
+                self.state["pulls"]["7"]["title"] = title
+                self.assertEqual(self.run_pret(PRET_TEST="1").returncode, code)
+
+    def test_a_change_of_more_than_notes_names_its_reader(self):
+        def run(path, relecture, **kw):
+            self.setUp()
+            self.commit(path, "x\n")
+            self.state["pulls"]["7"].update(body=relecture + "Constats:\n- aucun\nRegistre:\n- GH-1 : closed\n", **kw)
+            return self.run_pret(PRET_TEST="1", NOT_DELIVERED="^")
+        for relecture in ("Relecture: cibl\u00e9e Opus \u2014 constats : 0 / 2 / 1\n", "Relecture (contexte neuf):\n\n- sous-agent, 2 constats\n",
+                          "Relecture:\nfresh context, nothing found\n"):
+            with self.subTest(relecture=relecture):
+                r = run("CLAUDE.md", relecture)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for relecture in ("", "Relecture:\n", "Relecture: auteur (Opus)\n", "Relecture: aucune, pas de sous-agent\n",
+                          "Relecture: tests verts\n", "Relecture:\n- none\n", "Relecture: pas de relecture neuve\n"):
+            with self.subTest(relecture=relecture):
+                r = run("tools/x.sh", relecture)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("have it reviewed in a fresh context", r.stderr)
+                self.assertNotIn("merged", self.after)
+        for path, kw in (("dev/AVANCEMENT.md", {}), ("README.md", {}), ("tools/x.sh", {"author": "renovate[bot]"})):
+            with self.subTest(path=path, kw=kw):
+                r = run(path, "", **kw)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    # `--open`: the whole delivery in one command.
+    def opening(self, title="Change", body=None, **env):
+        self.state["pulls"] = {k: v for k, v in self.state["pulls"].items() if k != "7"}
+        path = os.path.join(self.tmp, "body.md")
+        with open(path, "w") as f:
+            f.write("Relecture: cibl\u00e9e Opus\nRegistre:\n- GH-1 : closed\n" if body is None else body)
+        return self.run_pret("--open", title, path, **env)
+
+    def posts(self):
+        return [c for c in self.calls() if "POST" in c]
+
+    def test_open_writes_the_version_pushes_once_and_merges(self):
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/Feature-1.yaml", "kind: Feature\nbody: Two.\n")
+        r = self.opening()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("opened #8: https://github.com/org/repo/pull/8", r.stderr)
+        self.assertEqual(self.after["merged"]["title"], "Change (#8)")
+        self.assertEqual(self.after["merged"]["sha"], git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(git(self.work, "log", "-1", "--format=%s"), "Release v0.1.0")
+        self.assertEqual(len([c for c in self.posts() if c[-1].endswith("/pulls") or "repos/org/repo/pulls" in c]), 1)
+        self.assertFalse([c for c in self.calls() if "ready_for_review" in " ".join(c)], "opened ready: one run of the checks")
+
+    def test_open_publishes_nothing_when_something_is_missing(self):
+        def attempt(path, what, **kw):
+            with self.subTest(what=what):
+                self.setUp()
+                self.commit(path, "two\n")
+                self.state.update(kw.pop("state", {}))
+                r = self.opening(PRET_NAMES=self.names_file(), PRET_TEST="1", **kw)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(what, r.stderr)
+                self.assertEqual(self.posts(), [])
+                self.assertEqual(git(self.origin, "branch", "--list", "feature"), "")
+        attempt("src/app.txt", "adds no fragment")
+        attempt("src/app.txt", "fresh context", body="Registre:\n- GH-1 : closed\n")
+        attempt("dev/notes.md", "the title is in English", title="Read the notes of the branch")
+        attempt("dev/notes.md", "holds private-names entry", title="Zorblax", body=self.FORM, state={"visibility": "public"})
+        attempt("dev/notes.md", "already open for branch feature", state={"pulls": {"9": {"branch": "feature", "live": False}}})
+        self.setUp()
+        self.commit("dev/notes.md", "two\n")
+        self.write(".changes/unreleased/Fix-1.yaml", "kind: Fix\nbody: x\n")
+        self.assertIn("fragment not committed: .changes/unreleased/Fix-1.yaml", self.opening().stderr)
+        self.setUp()
+        git(self.work, "checkout", "-q", "main")
+        self.assertIn("branch of its own, not on main", self.opening().stderr)
+
+    def test_open_takes_a_branch_already_pushed_and_a_second_try(self):
+        self.commit("dev/notes.md", "two\n")
+        self.state["create_fails"] = True
+        r = self.opening()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("run the same command again", r.stderr)
+        del self.state["create_fails"]
+        r = self.opening()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_open_waits_for_another_ready_pull_request_before_it_pushes(self):
+        self.commit("dev/notes.md", "two\n")
+        self.state["pulls"]["3"] = {"branch": "other", "draft": False, "body": ""}
+        r = self.opening(PRET_TIMEOUT="0")
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertEqual(self.posts(), [])
+
+    def test_open_turns_a_pull_request_that_fails_into_a_draft(self):
+        self.commit("dev/notes.md", "two\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        r = self.opening()
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(self.after["pulls"]["8"]["draft"])
+
+    def test_open_refuses_a_wrong_call(self):
+        for args in (("--open",), ("--open", "Title"), ("--open", "", os.devnull), ("--open", "Title", "/absent"), ("--open", "T", "f", "x")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_pret(*args).returncode, 2)
+
+    def test_a_fragment_goes_with_a_delivered_change_only(self):
+        fragment = "kind: Fix\nbody: %s\n"
+        for files, what in (({"dev/notes.md": "x\n", ".changes/unreleased/Fix-1.yaml": fragment % "Text."}, "so no fragment"),
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % '""'}, "has no text"),
+                            ({"src/app.txt": "two\n", ".changes/unreleased/Fix-1.yaml": fragment % ""}, "has no text")):
+            with self.subTest(what=what):
+                self.setUp()
+                for path, text in files.items():
+                    self.commit(path, text)
+                r = self.run_pret()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(what, r.stderr)
 
     def test_an_unknown_language_case_does_not_merge(self):
         for claude in ("Language case: french\n", "Language case: francophone\nLanguage case: international\n",

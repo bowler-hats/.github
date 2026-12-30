@@ -86,7 +86,7 @@ if method == "GET" and re.fullmatch(r"repos/[^/]+/[^/]+", path):
     if "--jq" in rest:  # only `--jq .visibility` is used
         print(vis)
         sys.exit(0)
-    out({"visibility": vis, "id": state.get("repo_id", 4242), "full_name": state.get("full_name", path[len("repos/"):])})
+    out({"default_branch": "main", "visibility": vis, "id": state.get("repo_id", 4242), "full_name": state.get("full_name", path[len("repos/"):])})
 if method == "GET" and path == "repos/bowler-hats/.github/contents/garde/approvers.json":
     if "approvers" not in state:
         sys.stderr.write("HTTP 404: Not Found\n")
@@ -104,6 +104,13 @@ if method == "GET" and route.startswith("pulls?"):
     found = [pull(n) for n in state["pulls"]]
     found = [p for p in found if p["state"] == "open" and (not head or p["head"]["ref"] == head.group(1))]
     out(found)
+if method == "POST" and route == "pulls":
+    if state.get("create_fails") or not head_of(fields["head"]):
+        sys.stderr.write("Validation Failed (HTTP 422)\n")
+        sys.exit(1)
+    state["pulls"]["8"] = {"branch": fields["head"], "live": True, "draft": False, "title": fields["title"], "body": fields["body"]}
+    save()
+    out(pull(8))
 if method == "GET" and re.fullmatch(r"pulls/\d+", route):
     out(pull(route.split("/")[1]))
 if method == "GET" and re.fullmatch(r"pulls/\d+/files\?.*", route):
