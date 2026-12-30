@@ -1,3 +1,0 @@
-kind: Feature
-body: The garde plugin now prints one line at session start when the machine's npm would ignore min-release-age (npm older than 11.10.0, or no positive delay). It stays silent otherwise and never blocks a session.
-time: 2026-12-29T23:38:12.498239931Z
