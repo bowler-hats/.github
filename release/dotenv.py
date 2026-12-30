@@ -14,7 +14,7 @@ import sys
 LINE = re.compile(r"^# ([A-Z][A-Z0-9_]*)=(.*)$")
 ACTIVE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(.*)$")   # as a dotenv reader may take it
 SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(^|_)(PASS|PAT|KEY)(E?S)?[0-9]*(_|$)|APIKEY|"
-                         r"ACCESSKEY|(^|_)AUTH(_|$)|PRIVATE|CREDENTIAL|COOKIE|SALT|DSN|JWT|BEARER|"
+                         r"ACCESSKEY|AUTHKEY|CERT_?ID|(^|_)AUTH(_|$)|PRIVATE|CREDENTIAL|COOKIE|SALT|DSN|JWT|BEARER|"
                          # in French: mot de passe, MDP, jeton, cle/clef, sel, privee (SECRET covers secret/secrete)
                          r"MOTS?_?DE_?PASSE|(^|_)PASSE(_|$)|(^|_)(MDP|CLEF?|PRIVEE?|SEL)S?[0-9]*(_|$)|JETON)")
 CREDENTIALS_IN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s@:]*:[^/\s@]+@")   # scheme://user:password@host

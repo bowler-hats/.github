@@ -939,6 +939,7 @@ class Analysis:
         self.facts = []         # what that proof says, for the judge
         self.unproved = False   # a proof was refused: see judge()
         self.online = False     # whether GitHub may be asked (not in the plugin's hook)
+        self.stack = False      # a stack is judged: the judge is told what to look for (GH-157)
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -1016,6 +1017,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
     control_inputs(a, base, head)
+    stacks(a, base, head)
     reusable_calls(a, base, head, garde_dir)
     call_runners(a, base, head, garde_dir)
     if repo == GARDE_REPO:
@@ -1111,6 +1113,260 @@ def control_inputs(a, base, head):
         a.raise_to("sensitive", "%s: %d of its entries removed or rewritten" % (NAMES_LIST, len(lost)), NAMES_LIST)
     if EXPECTED_STATE in a.changed:
         a.raise_to("judged", "%s: what a control expects changed" % EXPECTED_STATE, EXPECTED_STATE)
+
+
+# ---------------------------------------------------------------- the Docker stacks of a repository (GH-157)
+
+# A compose file, by its name or by a `services:` line, and an example of the environment it reads.
+COMPOSE_NAME = re.compile(r"(^|/)[\w.-]*compose[\w.-]*\.ya?ml$", re.I)
+COMPOSE_BODY = re.compile(r"^services:", re.M)
+STACK_NODES = 100000    # a compose file that holds more, once its aliases are followed, is not read
+ENV_EXAMPLE = re.compile(r"(^|/)(\.env[\w.-]*|[\w.-]*env\.example)$", re.I)
+ENV_NAME = re.compile(r"^[ \t]*#?[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=", re.M)
+# The name of a secret: the pattern of release/dotenv.py, which the guard's plugin does not carry (a test compares them).
+SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(^|_)(PASS|PAT|KEY)(E?S)?[0-9]*(_|$)|APIKEY|"
+                         r"ACCESSKEY|AUTHKEY|CERT_?ID|(^|_)AUTH(_|$)|PRIVATE|CREDENTIAL|COOKIE|SALT|DSN|JWT|BEARER|"
+                         r"MOTS?_?DE_?PASSE|(^|_)PASSE(_|$)|(^|_)(MDP|CLEF?|PRIVEE?|SEL)S?[0-9]*(_|$)|JETON)")
+VARIABLE_NAME = re.compile(r"(?<!\$)\$\{?([A-Za-z_]\w*)")
+VARIABLE_DEFAULT = re.compile(r"\$\{[A-Za-z_]\w*:?-([^{}]*)\}")
+VARIABLE_BARE = re.compile(r"\$\{([A-Za-z_]\w*)(?!\w)[^{}]*\}")
+# The keys of a service that give it nothing of the host, and those read below. Any other key is judged when it appears,
+# one that Compose adds later included.
+SERVICE_KEYS = frozenset("""
+    annotations attach blkio_config cap_drop command configs container_name cpu_count cpu_percent cpu_period cpu_quota
+    cpu_shares cpus cpuset depends_on dns dns_opt dns_search domainname entrypoint environment expose extra_hosts
+    healthcheck hostname image init labels links logging mac_address mem_limit mem_reservation mem_swappiness
+    memswap_limit networks oom_kill_disable oom_score_adj pids_limit platform ports profiles pull_policy read_only restart scale
+    shm_size stdin_open stop_grace_period stop_signal storage_opt sysctls tmpfs tty ulimits user working_dir
+    build cap_add cgroup deploy devices device_cgroup_rules ipc network_mode pid privileged secrets security_opt
+    use_api_socket userns_mode uts volumes""".split())
+BUILD_KEYS = frozenset(("args cache_from context dockerfile dockerfile_inline labels no_cache platforms pull shm_size "
+                        "tags target").split())
+STACK_KEYS = frozenset(("configs", "name", "networks", "secrets", "services", "version", "volumes"))
+DEFAULT_CAPS = frozenset(("AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE",
+                          "NET_RAW", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"))
+HOST_CAPS = frozenset(("ALL", "BPF", "DAC_READ_SEARCH", "PERFMON", "SYS_ADMIN", "SYS_BOOT", "SYS_MODULE", "SYS_PTRACE",
+                       "SYS_RAWIO"))
+HOST_FOLDER = re.compile(r"^(/|/home|/mnt|/opt|/srv|/var|/var/lib|/var/lib/(docker|containerd)(/.*)?|"
+                         r"(/var)?/run(/((docker|containerd|crio|podman|dbus|systemd|user|k3s|libvirt|buildkit)(/.*)?|"
+                         r".*\.sock(et)?))?|"
+                         r"/(etc|proc|sys|dev|boot|root|usr|lib|lib64|bin|sbin)(/.*)?)$|docker\.sock|^~/?$")
+HOST_READ = re.compile(r"^(/etc/(ssl/certs|ca-certificates|pki/ca-trust)(/.*)?|/etc/(hostname|machine-id)|/usr/share/.+|"
+                       r"/lib/modules|/dev/shm)$")      # read by many programs, gives no control: judged when read-only
+HOST_FILE_ALLOWED = ("/etc/localtime", "/etc/timezone")          # the time zone, read by many images
+# A right of a GitHub App as code writes it (`issues: 'write'`), in a repository that has a stack.
+APP_RIGHT = re.compile(r"""['"]?\b(actions|administration|checks|contents|deployments|environments|issues|members|"""
+                       r"""metadata|packages|pages|pull_requests|repository_hooks|secrets|security_events|single_file|"""
+                       r"""statuses|variables|vulnerability_alerts|workflows|organization_[a-z_]+)['"]?\s*:\s*"""
+                       r"""['"](read|write|admin)['"]""")
+APP_CODE = re.compile(r"\.(c?js|mjs|ts|py|json|go|rb|sh|html)$")
+
+
+def with_defaults(x):
+    """A value of a compose file with the default of each variable in its place (`${N:-host}` is host), or `$N`."""
+    if isinstance(x, dict):
+        return {str(k): with_defaults(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [with_defaults(v) for v in x]
+    if not isinstance(x, str):
+        return x
+    for _ in range(5):
+        x, n = VARIABLE_DEFAULT.subn(r"\1", x)
+        if not n:
+            break
+    return VARIABLE_BARE.sub(r"$\1", x)
+
+
+def items_of(x):
+    """The entries of a compose list, which may be written as one word or as a mapping."""
+    return [] if x is None else x if isinstance(x, list) else ["%s=%s" % kv for kv in x.items()] if isinstance(x, dict) \
+        else [x]
+
+
+def volume_source(v):
+    """What a volume line mounts: a named volume, a folder of the host, or "" (a volume without a name)."""
+    if isinstance(v, dict):
+        return str(v.get("source") or "")
+    return str(v).split(":")[0] if ":" in str(v) else ""
+
+
+def host_folder(path, read_only=False):
+    """What a folder of the host gives a container, as (level, words) pairs: the folder, and the right to write in it.
+    Nothing for the time zone."""
+    path = os.path.normpath(re.sub("/+", "/", path)) if path[:1] == "/" else path.rstrip("/")
+    if path in HOST_FILE_ALLOWED:
+        return set()
+    level = "sensitive" if HOST_FOLDER.search(path) else "judged"
+    return {("judged" if HOST_READ.search(path) else level, "host folder " + path)} | \
+        (set() if read_only else {(level, "host folder %s, writable" % path)})
+
+
+def secret_names(service):
+    """The secrets a service (or a top-level entry) receives: every variable it names, and the variables it passes on
+    under their own name (`- PAT_1`, or a key without a value) to its environment or its build, that are named like
+    one."""
+    names = {n for text in strings(service) for n in VARIABLE_NAME.findall(text)}
+    service = service if isinstance(service, dict) else {}
+    build = service.get("build") if isinstance(service.get("build"), dict) else {}
+    for env in (service.get("environment"), build.get("args")):
+        if isinstance(env, dict):
+            names |= {str(k) for k, v in env.items() if v is None or "$" in str(v)}
+        elif isinstance(env, list):
+            names |= {str(e).split("=", 1)[0] for e in env if "=" not in str(e) or "$" in str(e).split("=", 1)[1]}
+    return {n for n in names if SECRET_NAME.search(n.upper())}
+
+
+def service_access(s):
+    """What a service has of the host: (level, words) pairs."""
+    out = set()
+    if str(s.get("privileged") or "").lower() not in ("", "false", "no", "off", "0"):
+        out.add(("sensitive", "privileged"))
+    if s.get("use_api_socket"):
+        out.add(("sensitive", "use_api_socket"))
+    for key in ("devices", "device_cgroup_rules"):
+        out |= {("judged" if (volume_source(v) or str(v)) == "/dev/net/tun" else "sensitive", "%s %s" % (key, v))
+                for v in items_of(s.get(key))}
+    for cap in items_of(s.get("cap_add")):
+        cap = re.sub(r"^CAP_", "", str(cap).upper())
+        if cap not in DEFAULT_CAPS:
+            out.add(("sensitive" if cap in HOST_CAPS else "judged", "cap_add " + cap))
+    for key in ("cgroup", "ipc", "network_mode", "pid", "userns_mode", "uts"):
+        value = str(s.get(key) or "")
+        if value == "host":
+            out.add(("sensitive", key + " host"))
+        elif value.startswith(("container:", "$")):
+            out.add(("judged", "%s %s" % (key, value)))
+    for v in items_of(s.get("security_opt")):
+        if re.search(r"unconfined|disable|no-new-privileges[:=]false", str(v)):
+            out.add(("sensitive" if "unconfined" in str(v) else "judged", "security_opt %s" % v))
+    for v in items_of(s.get("volumes")):
+        source = volume_source(v)
+        if isinstance(v, dict) and v.get("type") == "bind" or re.match(r"[./~$]", source):
+            read_only = v.get("read_only") is True if isinstance(v, dict) else \
+                "ro" in str(v).split(":")[-1].split(",")
+            out |= host_folder(source, read_only)
+    if "devices" in strings(s.get("deploy")):
+        out.add(("judged", "deploy devices"))
+    build = s.get("build")
+    out |= {("judged", "build " + k) for k in (build if isinstance(build, dict) else ()) if k not in BUILD_KEYS}
+    out |= {("judged", "the entry %s of %s" % (v.get("source") if isinstance(v, dict) else v, key))
+            for key in ("secrets", "configs") for v in items_of(s.get(key))}
+    out |= {("judged", str(e)) for e in items_of(s.get("environment")) if re.match(r"(DOCKER|CONTAINER)_HOST\b", str(e))}
+    return out | {("judged", "%s %s" % (k, v)) for k, x in s.items() if k not in SERVICE_KEYS and not k.startswith("x-")
+                  for v in items_of(x) if v != ""}
+
+
+def read_stack(text):
+    """(access, secrets) of a compose file: Counters of (service, level, words) and of (service, name). None when it
+    cannot be read, whatever the reason: a file that stopped the guard would stop the change that repairs it too."""
+    try:
+        return stack_gives(load_yaml(text))
+    except Exception:  # noqa: BLE001 - a date that does not exist, an alias of itself, a number too long...
+        return None
+
+
+def stack_gives(data):
+    queue, nodes = [data], 0
+    while queue:
+        x, nodes = queue.pop(), nodes + 1
+        if nodes > STACK_NODES:
+            return None
+        queue.extend(x.values() if isinstance(x, dict) else x if isinstance(x, list) else ())
+    if data is None:
+        return collections.Counter(), collections.Counter()
+    services = data.get("services") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(services or {}, dict) or \
+            any(not isinstance(s, (dict, type(None))) for s in (services or {}).values()):
+        return None
+    access, secrets, users = collections.Counter(), collections.Counter(), collections.defaultdict(set)
+    for name, s in (services or {}).items():
+        for v in items_of(with_defaults((s or {}).get("volumes"))):
+            if re.match(r"\w", volume_source(v)):
+                users[volume_source(v)].add(str(name))
+        secrets.update((str(name), n) for n in secret_names(s or {}))
+        access.update((str(name),) + fact for fact in service_access(with_defaults(s or {})))
+    access.update((name, "judged", "the volume %s, which it shares" % volume)
+                  for volume, names in users.items() if len(names) > 1 for name in names)
+    for key, x in with_defaults(data).items():
+        if key not in STACK_KEYS and not key.startswith("x-"):
+            access.update(("(stack)", "judged", "%s %s" % (key, v)) for v in items_of(x))
+        for name, v in (x.items() if key in ("volumes", "secrets", "configs") and isinstance(x, dict) else ()):
+            secrets.update(("(stack)", n) for n in secret_names(data[key][name]))
+            v = v if isinstance(v, dict) else {}
+            opts = v.get("driver_opts") if isinstance(v.get("driver_opts"), dict) else {}
+            device = str(opts.get("device") or "")
+            device = device if re.match(r"[./~$:]", device) or "bind" in str(opts.get("o") or "") else ""     # not tmpfs
+            given = {"volumes": device or v.get("external") or v.get("driver") not in (None, "local"),
+                     "secrets": True, "configs": v.get("file") or v.get("external") or v.get("environment")}[key]
+            if given:
+                where = str(device or v.get("file") or v.get("environment") or v.get("driver") or "external")
+                level = max([lv for lv, _ in host_folder(where)] or ["judged"]) if where[:1] in ("/", "~") else "judged"
+                access[("(stack)", level, "%s %s: %s" % (key, name, where))] += 1
+    return access, secrets
+
+
+def stacks(a, base, head):
+    """GH-157. What the Docker stacks of a repository gain, read over all its compose files at once: a file moved or
+    renamed, an image or an ordinary variable changes nothing. What gives a service the machine is sensitive (the
+    Docker socket, privileged, a device, a namespace or a system folder of the host); a new secret, a secret given to
+    one more service, another folder of the host, a volume two services now share, a key the guard does not know, a new right of a GitHub
+    App: judged."""
+    def of(tree):
+        yamls = [p for p in tree.paths if re.search(r"\.ya?ml$", p, re.I) and not p.startswith(".github/")
+                 and not TEST_PATH.search(p)]
+        envs = [p for p in tree.paths if ENV_EXAMPLE.search(p) and not TEST_PATH.search(p)]
+        tree.prefetch(yamls + envs)
+        return {p for p in yamls if COMPOSE_NAME.search(p) or COMPOSE_BODY.search(tree.read(p))}, set(envs)
+
+    (bc, be), (hc, he) = of(base), of(head)
+    if not bc and not hc:
+        return
+    if (bc | hc | be | he) & set(a.changed):
+        stacks_gain(a, base, head, bc, be, hc, he)
+    code = [p for p in a.changed if p in head.paths and APP_CODE.search(p) and not TEST_PATH.search(p)
+            and os.path.basename(p) != "package-lock.json"]
+    new = {p: set(APP_RIGHT.findall(head.read(p))) - set(APP_RIGHT.findall(base.read(p) or "")) for p in code}
+    if any(new.values()):
+        old = [p for p in base.paths if APP_CODE.search(p) and not TEST_PATH.search(p)]
+        base.prefetch(old)
+        known = {m for p in old for m in APP_RIGHT.findall(base.read(p))}
+        for p in code:
+            if new[p] - known:
+                a.raise_to("judged", "%s: a right of a GitHub App this repository did not name: %s" % (
+                    p, ", ".join("%s %s" % m for m in sorted(new[p] - known))), p)
+                a.stack = True
+
+
+def stacks_gain(a, base, head, bc, be, hc, he):
+    was, had = collections.Counter(), collections.Counter()
+    for p in bc:
+        access, secrets = read_stack(base.read(p)) or (collections.Counter(), collections.Counter())
+        was, had = was + access, had + secrets
+    known = {n for _, n in had} | {n for p in be for n in ENV_NAME.findall(base.read(p))}
+    # The files that did not change come first: what they hold is not a gain of the file that did.
+    for p in sorted(hc, key=lambda p: (p in a.changed, p)):
+        found = read_stack(head.read(p))
+        if found is None:
+            if p in a.changed:
+                a.raise_to("judged", "%s: a compose file the guard cannot read" % p, p)
+                a.stack = True
+            continue
+        access, secrets = found
+        gained, given = access - was, secrets - had
+        was, had = was - access, had - secrets
+        said = {(level, "%s: %s" % (service, what)) for service, level, what in gained} | \
+            {("judged", "%s receives the %s %s" % (service, "secret" if n in known else "new secret", n))
+             for service, n in given}
+        for level in ("sensitive", "judged"):
+            words = sorted(w for of, w in said if of == level)
+            if words:
+                a.raise_to(level, "%s: the stack gains %s" % (p, one_line(", ".join(words), 600)), p)
+                a.stack = True
+    for p in sorted(he & set(a.changed)):
+        words = {n for n in ENV_NAME.findall(head.read(p)) if SECRET_NAME.search(n.upper())} - known
+        if words:
+            a.raise_to("judged", "%s: a new secret, %s" % (p, one_line(", ".join(sorted(words)), 600)), p)
+            a.stack = True
 
 
 # ---------------------------------------------------------------- G12 calls of reusable workflows
@@ -3468,6 +3724,11 @@ The change includes `etat-voulu.json`, the state a control compares the organiza
 change to that file loosens it: a threshold moved so that an alert comes later or never, a value set to null, an
 exemption or exception added, an expected or forbidden entry removed."""
 
+# The same for a Docker stack (GH-157).
+JUDGE_STACK = """\
+The change includes a Docker stack that runs on the owner's server. Answer BLOCK also when a service receives a secret,
+a folder of the host, another service's data or a right that its evident purpose does not need."""
+
 
 JUDGE_LIMIT = 150000
 
@@ -3861,7 +4122,8 @@ def judge(a, ev, target, garde_dir=None):
     if not judged:
         model = os.environ.get("GARDE_JUDGE_MODEL") or model
     try:
-        system = "%s\n\n%s" % (JUDGE_SYSTEM, JUDGE_EXPECTED) if EXPECTED_STATE in a.judge_files else None
+        more = [t for t, on in ((JUDGE_EXPECTED, EXPECTED_STATE in a.judge_files), (JUDGE_STACK, a.stack)) if on]
+        system = "\n\n".join([JUDGE_SYSTEM] + more) if more else None
         verdicts = ask_answers(payload, model, answers=answers, system=system)
     except NoOpinion as e:
         summary("juge: no opinion, %s" % e)

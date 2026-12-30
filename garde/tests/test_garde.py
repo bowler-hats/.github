@@ -10,6 +10,7 @@ import contextlib
 import datetime
 import glob
 import hashlib
+import importlib.util
 import io
 import json
 import struct
@@ -127,6 +128,178 @@ def build(tmp, case, name):
     write_tree(repo, {p: t for p, t in head_files.items() if t is not None})
     head = commit(repo, "head")
     return repo, base, head, garde.GARDE_REPO if case.get("own") else "example/example"
+
+
+class Stacks(unittest.TestCase):
+    """GH-157: what a repository's Docker stacks gain."""
+
+    BASE = ("services:\n  web:\n    image: example/web:1\n    environment:\n      API_TOKEN: ${API_TOKEN}\n"
+            "  db:\n    image: example/db:1\n")
+
+    def analysis(self, before, after):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, before)
+            base = commit(repo, "base")
+            for path in set(before) - set(after):
+                os.remove(os.path.join(repo, path))
+            write_tree(repo, after)
+            head = commit(repo, "head")
+            return garde.analyse(repo, base, head, "example/example", REPO_ID, ROOT, TODAY, private=True)
+
+    def gain(self, lines, top="", name="docker-compose.yml"):
+        return self.analysis({name: self.BASE}, {name: self.BASE + "".join("    %s\n" % x for x in lines.split("\n")) + top})
+
+    def test_what_gives_the_machine_is_sensitive(self):
+        for lines in ("privileged: true", "privileged: ${P:-true}", "use_api_socket: true", "devices: [/dev/kvm]",
+                      "cap_add: [ALL]", "cap_add: [CAP_SYS_ADMIN]", "network_mode: host", "network_mode: ${N:-host}",
+                      "pid: host", "security_opt: ['seccomp:unconfined']", "volumes: ['/:/host:ro']", "volumes: ['/etc:/x']",
+                      "volumes: ['${SOCK:-/var/run/docker.sock}:/s']", "volumes: ['/srv/../var/run/docker.sock:/s']",
+                      "volumes: [{type: bind, source: /run/docker.sock, target: /s}]", "volumes: ['/var/lib/docker/:/x']",
+                      "volumes: ['//etc:/x']", "volumes: ['~/x/docker.sock:/s']", "device_cgroup_rules: ['c 1:3 mr']",
+                      "volumes: ['${A:-${B:-/etc}}:/x']", "pid: '${A:-${B:-host}}'",
+                      "volumes: ['/run/containerd:/x']", "volumes: ['/run/app/control.sock:/s']", "volumes: ['/etc/shadow:/x:ro']",
+                      "volumes: ['/etc/ssl/private:/x:ro']", "volumes: ['/lib/modules:/lib/modules']", "ipc: host",
+                      "userns_mode: host", "uts: host", "cgroup: host", "cap_add: [SYS_PTRACE]", "cap_add: [SYS_MODULE]",
+                      "cap_add: [DAC_READ_SEARCH]", "volumes: ['/run/docker:/x']",
+                      "volumes: [{type: bind, source: /usr/share/x, target: /x}]"):
+            with self.subTest(lines=lines):
+                a = self.gain(lines)
+                self.assertEqual((a.level, a.judge_files, a.stack), ("sensitive", ["docker-compose.yml"], True))
+        a = self.gain("volumes: ['sock:/s']",
+                      "volumes:\n  sock: {driver_opts: {type: none, o: bind, device: /var/run}}\n")
+        self.assertEqual(a.level, "sensitive")
+
+    def test_what_a_service_gains_is_judged(self):
+        for lines in ("environment: {API_TOKEN: '${API_TOKEN}'}", "environment: [API_TOKEN]", "environment: [NEW_KEY]",
+                      "environment: {NEW_KEY: }", "environment: {X: '${NEW_PASSWORD:?to set}'}", "command: run $API_TOKEN",
+                      "volumes: [./data:/data]", "volumes: ['${DATA}:/data']", "cap_add: [NET_ADMIN]", "env_file: .env",
+                      "extends: {file: x.yml, service: y}", "group_add: ['999']", "a_key_of_tomorrow: 1", "secrets: [x]",
+                      "post_start: [{command: x}]", "network_mode: ${N}", "build: {context: ., ssh: [default]}",
+                      "deploy: {resources: {reservations: {devices: [{driver: nvidia}]}}}", "volumes_from: [web]",
+                      "network_mode: container:other", "security_opt: ['label=disable']", "devices: [/dev/net/tun]",
+                      "volumes: ['/etc/ssl/certs:/etc/ssl/certs:ro']", "volumes: ['/run/app:/run/app']",
+                      "volumes: ['/lib/modules:/lib/modules:ro,z']",
+                      "volumes: [{type: bind, source: /usr/share/x, target: /x, read_only: true}]",
+                      "build: {context: ., args: [NPM_TOKEN]}", "build: {context: ., args: {NEW_TOKEN: }}", "configs: [x]",
+                      "environment: {DOCKER_HOST: 'tcp://proxy:2375'}", "environment: [CONTAINER_HOST=x]",
+                      "environment: {NEW_KEY: '${X}'}", "security_opt: ['no-new-privileges:false']",
+                      "devices: ['/dev/net/tun:/dev/net/tun']", "devices: [{source: /dev/net/tun, target: /dev/net/tun}]"):
+            with self.subTest(lines=lines):
+                a = self.gain(lines)
+                self.assertEqual((a.level, a.judge_files, a.stack), ("judged", ["docker-compose.yml"], True))
+        for top in ("include: [other.yml]\n", "volumes: {x: {external: true}}\n", "secrets: {x: {file: ./x}}\n",
+                    "configs: {x: {file: ./x}}\n", "configs: {x: {environment: X}}\n", "volumes: {x: {driver: rclone}}\n",
+                    "configs: {x: {content: '${API_TOKEN}'}}\n"):
+            with self.subTest(top=top):
+                self.assertEqual(self.gain("init: true", top).level, "judged")
+        self.assertEqual(self.gain("privileged: !override true").level, "judged")                      # cannot be read
+        self.assertEqual(self.gain("volumes: [./d:/d]", name="server.yml").level, "judged")    # not named compose
+        a = self.analysis({"server.yml": "services: {web: {image: x}}\n"},
+                          {"server.yml": "services: {web: {image: x, privileged: true}}\n"})
+        self.assertEqual(a.level, "sensitive")
+
+    def test_one_more_value_of_a_key_already_there(self):
+        for one, two in (("env_file: [.env]", "env_file: [.env, web.env]"), ("group_add: ['1']", "group_add: ['1', '999']"),
+                         ("extends: {service: a}", "extends: {service: b}"), ("volumes_from: [a]", "volumes_from: [a, b]")):
+            before, after = (self.BASE + "    %s\n" % x for x in (one, two))
+            self.assertEqual(self.analysis({"compose.yml": before}, {"compose.yml": after}).level, "judged", two)
+            self.assertEqual(self.analysis({"compose.yml": before}, {"compose.yml": before + "    init: true\n"}).level,
+                             "ordinary", one)
+
+    def test_a_folder_made_read_only_is_no_gain(self):
+        write, read = (self.BASE + "    volumes: ['./d:/d%s']\n" % x for x in ("", ":ro"))
+        self.assertEqual(self.analysis({"compose.yml": write}, {"compose.yml": read}).level, "ordinary")
+        self.assertEqual(self.analysis({"compose.yml": read}, {"compose.yml": write}).level, "judged")
+
+    def test_a_file_that_yaml_cannot_load_never_stops_the_guard(self):
+        """An error would stop the change that repairs the file too: the base is read again."""
+        bomb = "a0: &a0 [x, x]\n" + "".join("a%d: &a%d [*a%d, *a%d, *a%d, *a%d]\n" % ((i, i) + (i - 1,) * 4)
+                                            for i in range(1, 16))
+        for bad in ("    labels: {d: 2026-02-30}\n", "    labels: &x {d: *x}\n", "    labels: {d: !!int abc}\n",
+                    "    labels: {d: !!bool abc}\n", "    labels: {d: !!timestamp abc}\n", "    labels: {d: %s}\n" % ("9" * 5000),
+                    "    labels: %s1%s\n" % ("[" * 3000, "]" * 3000), "x-a:\n" + re.sub("(?m)^", "  ", bomb),
+                    "x-a:\n" + re.sub("(?m)^", "  ", bomb.replace("x", "1"))):
+            with self.subTest(bad=bad[:40]):
+                broken = self.analysis({"compose.yml": self.BASE}, {"compose.yml": self.BASE + bad})
+                self.assertEqual((broken.level, broken.judge_files, broken.stack), ("judged", ["compose.yml"], True))
+                self.assertIn("cannot read", " ".join(broken.reasons))
+                self.assertEqual(self.analysis({"compose.yml": self.BASE + bad}, {"compose.yml": self.BASE}).level, "judged")
+                other = {"compose.yml": self.BASE + bad, "b/compose.yml": "services: {}\n"}
+                self.assertEqual(self.analysis({"compose.yml": self.BASE + bad}, other).level, "ordinary")
+
+    def test_tests_and_workflows_are_no_stack(self):
+        for path in ("tests/compose.yml", ".github/compose.yml"):
+            a = self.analysis({"compose.yml": self.BASE}, {"compose.yml": self.BASE, path: self.BASE + "    privileged: true\n"})
+            self.assertFalse(a.stack, path)
+        a = self.analysis({"compose.yml": self.BASE}, {"compose.yml": self.BASE, "tests/.env.example": "NEW_KEY=\n"})
+        self.assertEqual(a.level, "ordinary")
+
+    def test_what_gives_nothing_stays_ordinary(self):
+        for lines in ("environment: {THEME: '${THEME:-dark}'}", "volumes: [data:/data]", "cap_add: [CHOWN]", "privileged: false",
+                      "volumes: ['/etc/localtime:/etc/localtime:ro']", "mem_limit: 1g", "network_mode: service:web",
+                      "environment: {AUTH_ENABLED: 'true'}", "security_opt: ['no-new-privileges:true']", "x-note: secret",
+                      "volumes: ['/etc/timezone:/etc/timezone:ro']", "labels: {traefik.enable: 'true'}"):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.gain(lines, "volumes: {data: , run: {driver_opts: {type: tmpfs, device: tmpfs}}}\n").level,
+                                 "ordinary")
+        moved = self.analysis({"docker-compose.yml": self.BASE, ".env.example": "API_TOKEN=\n"},
+                              {"deploy/compose.yaml": self.BASE, "deploy/.env.example": "# API_TOKEN=\nTHEME=\n"})
+        self.assertEqual(moved.level, "ordinary")
+        self.assertEqual(self.analysis({"a.yml": "x: 1\n"}, {"a.yml": "x: 2\n", ".env.example": "API_TOKEN=\n"}).level,
+                         "ordinary")                                                          # no stack here
+
+    def test_two_stacks_with_a_service_of_the_same_name(self):
+        other = self.BASE.replace("API_TOKEN: ${API_TOKEN}", "LANG: C")
+        a = self.analysis({"a/compose.yml": self.BASE, "b/compose.yml": other},
+                          {"a/compose.yml": self.BASE, "b/compose.yml": self.BASE})
+        self.assertEqual((a.level, a.judge_files), ("judged", ["b/compose.yml"]))
+        self.assertIn("web receives the secret API_TOKEN", " ".join(a.reasons))
+        a = self.analysis({"b/compose.yml": self.BASE}, {"b/compose.yml": self.BASE, "a/compose.yml": self.BASE})
+        self.assertEqual(a.judge_files, ["a/compose.yml"])                                    # the file that gained it
+        a = self.analysis({"a/compose.yml": self.BASE, "b/compose.yml": other},
+                          {"a/compose.yml": self.BASE + "    init: true\n", "b/compose.yml": other})
+        self.assertEqual(a.level, "ordinary")
+
+    def test_a_volume_another_service_uses(self):
+        base = self.BASE.replace("    image: example/web:1\n", "    image: example/web:1\n    volumes: [keys:/keys]\n")
+        for lines, level in (("volumes: ['keys:/k:ro']", "judged"), ("volumes: [own:/k]", "ordinary")):
+            a = self.analysis({"compose.yml": base}, {"compose.yml": base + "    %s\n" % lines})
+            self.assertEqual(a.level, level, lines)
+        self.assertEqual(self.analysis({"compose.yml": base}, {"compose.yml": base.replace("[keys:", "[other:")}).level,
+                         "ordinary")
+
+    def test_new_secret_in_the_example_and_new_right_of_an_app(self):
+        a = self.analysis({"compose.yml": self.BASE, ".env.example": "A=1\n"},
+                          {"compose.yml": self.BASE, ".env.example": "A=1\n# NEW_PASSWORD=\n"})
+        self.assertEqual((a.level, a.judge_files, a.stack), ("judged", [".env.example"], True))
+        a = self.analysis({"compose.yml": self.BASE, ".env.example": "OLD_KEY=\n"},
+                          {"compose.yml": self.BASE + "    environment: [OLD_KEY]\n", ".env.example": "OLD_KEY=\n"})
+        self.assertIn("db receives the secret OLD_KEY", " ".join(a.reasons))                 # known, not new
+        app = "export const P = { issues: 'read' };\n"
+        for after, level in (("export const P = { issues: 'read', contents: 'write' };\n", "judged"), (app + "x\n", "ordinary")):
+            a = self.analysis({"compose.yml": self.BASE, "app.mjs": app}, {"compose.yml": self.BASE, "app.mjs": after})
+            self.assertEqual((a.level, a.stack), (level, level == "judged"))
+            old = {"compose.yml": self.BASE, "old.mjs": "x = { contents: 'write' };\n", "app.mjs": app}
+            self.assertEqual(self.analysis(old, dict(old, **{"app.mjs": after})).level, "ordinary")    # named elsewhere
+            a = self.analysis({"app.mjs": app}, {"app.mjs": after})
+            self.assertEqual(a.level, "ordinary")                                             # no stack here
+
+    def test_the_pattern_of_secret_names_is_the_one_of_the_release_scripts(self):
+        spec = importlib.util.spec_from_file_location("dotenv", os.path.join(ROOT, "release", "dotenv.py"))
+        dotenv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dotenv)
+        self.assertEqual(garde.SECRET_NAME.pattern, dotenv.SECRET_NAME.pattern)
+
+    def test_the_stack_clause_goes_only_with_a_stack(self):
+        for stack, files, more in ((True, ["compose.yml"], [garde.JUDGE_STACK]), (False, ["compose.yml"], []),
+                                   (True, ["etat-voulu.json", "compose.yml"], [garde.JUDGE_EXPECTED, garde.JUDGE_STACK])):
+            a, fake = analysis("judged"), FakeApi()
+            a.judge_files, a.stack = files, stack
+            Judge().judge_out(a, fake)
+            system = Judge().msgs(fake)[0][3]
+            system = (system if isinstance(system, dict) else json.loads(system))["system"]
+            self.assertEqual(system, "\n\n".join([garde.JUDGE_SYSTEM] + more))
 
 
 class ControlInputs(unittest.TestCase):
