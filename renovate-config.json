@@ -3,7 +3,7 @@
   "description": [
     "Shared Renovate preset of the organization. A repository extends it with \"github>bowler-hats/.github:renovate-config\" and keeps in its own renovate.json what is its own: merge hours, exceptions, extra managers.",
     "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag, short or full (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
-    "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with its weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay.",
+    "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with a weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay.",
     "What every repository would otherwise repeat is set here: Paris time; npm 11, the major that Node 26 gives the workflows (raise it here when Node ships a newer one); compiled Python requirements (header written with --output-file=, which pip-compile needs) read by pip-compile alone; Dockerfile versions announced by a \"# renovate:\" comment; an image default repeated in .env.example as \"# X_IMAGE=name:tag@sha256:...\"; an image pinned in a workflow variable as \"X_IMAGE: name:tag@sha256:...\"; this organization's own images, never raised by Renovate (their releases write them).",
     "ignorePaths replaces the list of config:recommended, which also skips every test, tests and __tests__ folder: the tools a repository's tests install are dependencies like the others, and nobody would see them age."
   ],
@@ -42,6 +42,9 @@
   "lockFileMaintenance": {
     "enabled": true,
     "minimumReleaseAge": null,
+    "schedule": [
+      "on monday"
+    ],
     "automerge": false
   },
   "pip_requirements": {
@@ -78,7 +81,7 @@
   ],
   "packageRules": [
     {
-      "description": "Non-major updates, grouped once a week, merged by themselves once green.",
+      "description": "Non-major updates, grouped once a week, on Monday, merged by themselves once green. The whole day: the hosted Renovate passes a repository every few hours at best, once a day at worst, and missed a window of six hours.",
       "matchUpdateTypes": [
         "minor",
         "patch",
@@ -88,7 +91,7 @@
       ],
       "groupName": "non-major dependencies",
       "schedule": [
-        "before 6am on monday"
+        "on monday"
       ],
       "automerge": true
     },
@@ -100,7 +103,7 @@
       "automerge": false
     },
     {
-      "description": "Lock file maintenance of the npm manager (package-lock.json; yarn.lock and pnpm-lock.yaml too), weekly (the default schedule of lockFileMaintenance), merged by itself once green: npm holds the 3-day delay itself (.npmrc min-release-age). A repository on yarn or pnpm sets their own delay (yarn npmMinimalAgeGate, pnpm minimumReleaseAge) or turns this rule off in its renovate.json.",
+      "description": "Lock file maintenance of the npm manager (package-lock.json; yarn.lock and pnpm-lock.yaml too), weekly, merged by itself once green: npm holds the 3-day delay itself (.npmrc min-release-age). A repository on yarn or pnpm sets their own delay (yarn npmMinimalAgeGate, pnpm minimumReleaseAge) or turns this rule off in its renovate.json.",
       "matchManagers": [
         "npm"
       ],
@@ -140,7 +143,7 @@
       ],
       "groupName": "shared workflows",
       "schedule": [
-        "before 6am on monday"
+        "on monday"
       ]
     },
     {
