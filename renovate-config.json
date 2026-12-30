@@ -2,7 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Shared Renovate preset of the organization. A repository extends it with \"github>bowler-hats/.github:renovate-config\" and keeps in its own renovate.json what is its own: merge hours, exceptions, extra managers.",
-    "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag, short or full (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
+    "Package updates wait 3 days after their release, security fixes included (14 days for a new version of a third-party action); npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag, short or full (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
     "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with a weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay.",
     "What every repository would otherwise repeat is set here: Paris time; npm 11, the major that Node 26 gives the workflows (raise it here when Node ships a newer one); compiled Python requirements (header written with --output-file=, which pip-compile needs) read by pip-compile alone; Dockerfile versions announced by a \"# renovate:\" comment; an image default repeated in .env.example as \"# X_IMAGE=name:tag@sha256:...\"; an image pinned in a workflow variable as \"X_IMAGE: name:tag@sha256:...\"; this organization's own images, never raised by Renovate (their releases write them).",
     "ignorePaths replaces the list of config:recommended, which also skips every test, tests and __tests__ folder: the tools a repository's tests install are dependencies like the others, and nobody would see them age."
@@ -167,6 +167,14 @@
       "labels": [
         "moved-tag"
       ]
+    },
+    {
+      "description": "Actions of other publishers than GitHub and this organization wait 14 days, what Renovate advises before an automatic merge of third-party code: nobody reads an action's code, so the delay is what lets a hijacked release be found. A security alert keeps its own delay (GitHub raises none for an action pinned by commit: ask for that update from the dashboard).",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action", "workflow"],
+      "matchPackageNames": ["!actions/**", "!github/**", "!bowler-hats/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumReleaseAge": "14 days"
     },
     {
       "description": "Image digests: the branch check of Renovate reads a release date that a digest update does not carry, so renovate/stability-days stayed pending for good (renovatebot/renovate#45236). This rule lets that check pass only where the date Renovate holds is the tag's own and older than 3 days, the delay of this preset: Docker and Ubuntu version schemes, and a node tag with a full version (node:26-bookworm-slim is dated by another tag, so it stays pending). To remove once Renovate is fixed.",

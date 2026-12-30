@@ -1,285 +1,22 @@
-"""Tests of the session guards of the `garde` plugin (garde/hooks/session_guard.py): their handler, the judgment of a subagent start,
-the lookup of agent definitions, the journal, and the promise never to block nor speak.
+"""Tests of the session guards of the `garde` plugin (garde/hooks/): their handlers, what they refuse and what they let
+pass, the plugin's manifest and its subagents.
 
 Run: python3 -m unittest discover -s garde/tests -p 'test_session_plugin.py' -v   (standard library only).
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PLUGIN = os.path.join(ROOT, "garde")
-HOOK = os.path.join(PLUGIN, "hooks", "session_guard.py")
-sys.path.insert(0, os.path.join(PLUGIN, "hooks"))
-import session_guard  # noqa: E402  (no longer started by hooks.json: goes with its tests in the next change)
-
 MODEL_HOOK = os.path.join(PLUGIN, "hooks", "subagent_model.py")
-
-BAN = "No subagent, and no advisor."
-
-
-def agent(**inp):
-    return {"hook_event_name": "PreToolUse", "tool_name": "Agent", "session_id": "0123456789abcdef",
-            "cwd": "/nonexistent", "tool_input": inp}
-
-
-def run(event, env=None, raw=None):
-    e = dict(os.environ)
-    e.update(env or {})
-    return subprocess.run([sys.executable, "-I", HOOK], input=raw if raw is not None else json.dumps(event),
-                          capture_output=True, text=True, env=e, timeout=30)
-
-
-def write_agent(folder, name, **front):
-    os.makedirs(folder, exist_ok=True)
-    body = "".join("%s: %s\n" % kv for kv in front.items())
-    with open(os.path.join(folder, name + ".md"), "w", encoding="utf-8") as f:
-        f.write("---\nname: %s\ndescription: \"a test agent: model, effort\"\n%s---\nBody.\n" % (name, body))
-
-
-class Isolated(unittest.TestCase):
-    """Every judgment runs with an empty configuration folder, so that the machine's agents do not count."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.conf = os.path.join(self.tmp.name, "conf")
-        os.makedirs(self.conf)
-        p = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.conf})
-        p.start()
-        self.addCleanup(p.stop)
-
-    def judge(self, ev):
-        return {c: (v, r) for c, v, r in session_guard.judge(ev)}
-
-
-class Judgment(Isolated):
-    def test_everything_named(self):
-        j = self.judge(agent(subagent_type="general-purpose", model="opus", effort="high", prompt=BAN))
-        self.assertEqual(j, {"delegation": ("0", "type general-purpose"), "appel-sous-agent": ("0", "type general-purpose")})
-
-    def test_default_type_without_model_nor_effort(self):
-        j = self.judge(agent(prompt=BAN))
-        self.assertEqual(j["delegation"], ("1", "type general-purpose, model not named"))
-        self.assertEqual(j["appel-sous-agent"], ("1", "type general-purpose, effort not named"))
-
-    def test_fable_by_the_call(self):
-        for m in ("fable", "Fable", "claude-fable-5-2"):
-            self.assertEqual(self.judge(agent(model=m, effort="low", prompt=BAN))["delegation"],
-                             ("1", "type general-purpose, model Fable"), m)
-
-    def test_ban_needs_both_marks(self):
-        for prompt, ok in ((BAN, True), ("Aucun sous-agent ; pas d'advisor.", True), ("sans sous-agent ni advisor", True),
-                           ("No subagents. Advisor: none.", True), ("No subagent.", False), ("No advisor.", False),
-                           ("", False)):
-            v, r = self.judge(agent(model="haiku", effort="low", prompt=prompt))["appel-sous-agent"]
-            self.assertEqual(v, "0" if ok else "1", prompt)
-            if not ok:
-                self.assertIn("no ban on subagents and the advisor in the prompt", r)
-
-    def test_fork_runs_on_its_parent(self):
-        j = self.judge(agent(subagent_type="fork", prompt="anything"))
-        self.assertEqual(j, {"delegation": ("0", "type fork"), "appel-sous-agent": ("0", "type fork")})
-
-    def test_fable_named_on_a_fork_still_counts(self):
-        self.assertEqual(self.judge(agent(subagent_type="fork", model="fable"))["delegation"][0], "1")
-
-    def test_other_tools_and_events_write_nothing(self):
-        self.assertEqual(session_guard.judge({"tool_name": "Bash", "tool_input": {"command": "ls"}}), [])
-        self.assertEqual(session_guard.judge(dict(agent(), hook_event_name="PostToolUse")), [])
-
-    def test_task_is_judged_like_agent(self):
-        ev = dict(agent(model="sonnet", effort="low", prompt=BAN), tool_name="Task")
-        self.assertEqual(self.judge(ev)["delegation"][0], "0")
-
-
-    def test_same_judgment_as_the_original_on_its_edge_cases(self):
-        # the key `effort` counts even when empty, a blank model counts as named, the ban needs no word boundary
-        self.assertEqual(self.judge(agent(model="haiku", effort=None, prompt=BAN))["appel-sous-agent"][0], "0")
-        self.assertEqual(self.judge(agent(model="  ", effort="low", prompt=BAN))["delegation"][0], "0")
-        self.assertEqual(self.judge(agent(model="haiku", effort="low", prompt="no sub-agentic work, no advisor"))
-                         ["appel-sous-agent"][0], "0")
-
-    def test_event_without_its_name_writes_nothing(self):
-        ev = agent(model="haiku")
-        del ev["hook_event_name"]
-        self.assertEqual(session_guard.judge(ev), [])
-
-    def test_input_that_is_not_an_object_is_a_failure(self):
-        with self.assertRaises(ValueError):
-            session_guard.judge(dict(agent(), tool_input=[1]))
-
-
-class Definitions(Isolated):
-    def test_user_agent_fixes_model_and_effort(self):
-        write_agent(os.path.join(self.conf, "agents"), "reader", model="haiku", effort="low")
-        j = self.judge(agent(subagent_type="reader", prompt=BAN))
-        self.assertEqual(j["delegation"], ("0", "type reader, model from its definition"))
-        self.assertEqual(j["appel-sous-agent"], ("0", "type reader"))
-
-    def test_inherit_is_not_named(self):
-        write_agent(os.path.join(self.conf, "agents"), "reader", model="inherit")
-        self.assertEqual(self.judge(agent(subagent_type="reader", prompt=BAN))["delegation"],
-                         ("1", "type reader, model not named"))
-
-    def test_fable_in_the_definition(self):
-        write_agent(os.path.join(self.conf, "agents"), "reader", model="fable", effort="low")
-        self.assertEqual(self.judge(agent(subagent_type="reader", prompt=BAN))["delegation"],
-                         ("1", "type reader, model Fable, model from its definition"))
-
-    def test_the_call_wins_over_the_definition(self):
-        write_agent(os.path.join(self.conf, "agents"), "reader", model="fable", effort="low")
-        self.assertEqual(self.judge(agent(subagent_type="reader", model="haiku", prompt=BAN))["delegation"],
-                         ("0", "type reader"))
-
-    def test_project_agent_before_user_agent(self):
-        proj = os.path.join(self.tmp.name, "proj")
-        subprocess.run(["git", "init", "-q", proj], check=True)
-        write_agent(os.path.join(proj, ".claude", "agents"), "reader", model="sonnet", effort="low")
-        write_agent(os.path.join(self.conf, "agents"), "reader", model="fable", effort="low")
-        ev = agent(subagent_type="reader", prompt=BAN)
-        ev["cwd"] = os.path.join(proj)
-        self.assertEqual(self.judge(ev)["delegation"][0], "0")
-
-    def test_agents_folder_of_a_subfolder_of_the_project(self):
-        proj = os.path.join(self.tmp.name, "proj")
-        sub = os.path.join(proj, "pkg", "inner")
-        os.makedirs(sub)
-        subprocess.run(["git", "init", "-q", proj], check=True)
-        write_agent(os.path.join(proj, "pkg", ".claude", "agents"), "reader", model="sonnet", effort="low")
-        ev = agent(subagent_type="reader", prompt=BAN)
-        ev["cwd"] = sub
-        self.assertEqual(self.judge(ev)["delegation"][0], "0")
-
-    def test_definition_that_is_not_a_regular_file_is_not_read(self):
-        folder = os.path.join(self.conf, "agents")
-        os.makedirs(folder)
-        os.mkfifo(os.path.join(folder, "reader.md"))   # reading it would hang the hook
-        self.assertEqual(self.judge(agent(subagent_type="reader", prompt=BAN))["delegation"][0], "1")
-
-    def test_marketplace_sources_do_not_count(self):
-        write_agent(os.path.join(self.conf, "plugins", "marketplaces", "market", "tools", "agents"), "runner",
-                    model="haiku", effort="low")
-        self.assertEqual(self.judge(agent(subagent_type="tools:runner", prompt=BAN))["delegation"][0], "1")
-
-    def test_cwd_that_is_not_a_string(self):
-        ev = agent(subagent_type="reader", prompt=BAN)
-        ev["cwd"] = 12
-        self.assertEqual(self.judge(ev)["delegation"][0], "1")
-
-    def test_definition_found_by_frontmatter_name(self):
-        folder = os.path.join(self.conf, "agents")
-        os.makedirs(folder)
-        with open(os.path.join(folder, "other-file.md"), "w", encoding="utf-8") as f:
-            f.write("---\nname: reader\nmodel: 'sonnet'\neffort: \"low\"\n---\n")
-        self.assertEqual(self.judge(agent(subagent_type="reader", prompt=BAN))["appel-sous-agent"][0], "0")
-
-    def test_plugin_agent_by_manifest_name(self):
-        root = os.path.join(self.conf, "plugins", "synced", "org", "0f0e-some-id")
-        os.makedirs(os.path.join(root, ".claude-plugin"))
-        with open(os.path.join(root, ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as f:
-            json.dump({"name": "tools"}, f)
-        write_agent(os.path.join(root, "agents"), "runner", model="sonnet", effort="medium")
-        j = self.judge(agent(subagent_type="tools:runner", prompt=BAN))
-        self.assertEqual(j["delegation"], ("0", "type tools:runner, model from its definition"))
-        self.assertEqual(j["appel-sous-agent"][0], "0")
-
-    def test_plugin_agent_by_folder_name(self):
-        write_agent(os.path.join(self.conf, "plugins", "cache", "market", "tools", "1.0.0", "agents"), "runner",
-                    model="haiku")
-        j = self.judge(agent(subagent_type="tools:runner", prompt=BAN))
-        self.assertEqual(j["delegation"][0], "0")
-        self.assertEqual(j["appel-sous-agent"], ("1", "type tools:runner, effort not named"))
-
-    def test_mechanical_agent_of_this_plugin(self):
-        # The plugin as Claude Code installs it: the call names neither model nor effort, the definition fixes both.
-        root = os.path.join(self.conf, "plugins", "cache", "bowler-hats", "garde", "abc123")
-        shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("tests", "__pycache__"))
-        j = self.judge(agent(subagent_type="garde:mecanique", prompt=BAN))
-        self.assertEqual(j["delegation"], ("0", "type garde:mecanique, model from its definition"))
-        self.assertEqual(j["appel-sous-agent"], ("0", "type garde:mecanique"))
-
-    def test_mechanical_agent_from_the_running_copy(self):
-        # No install under the configuration folder (`--plugin-dir`, say): the running copy's own agents still count.
-        j = self.judge(agent(subagent_type="garde:mecanique", prompt=BAN))
-        self.assertEqual(j["delegation"], ("0", "type garde:mecanique, model from its definition"))
-        self.assertEqual(j["appel-sous-agent"], ("0", "type garde:mecanique"))
-
-    def test_unknown_agent_of_this_plugin_is_not_named(self):
-        j = self.judge(agent(subagent_type="garde:nothing", prompt=BAN))
-        self.assertEqual(j["delegation"], ("1", "type garde:nothing, model not named"))
-
-    def test_plugin_agent_of_another_plugin_does_not_count(self):
-        write_agent(os.path.join(self.conf, "plugins", "cache", "market", "other", "agents"), "runner", model="haiku")
-        self.assertEqual(self.judge(agent(subagent_type="tools:runner", prompt=BAN))["delegation"][0], "1")
-
-    def test_built_in_type_has_no_definition(self):
-        self.assertEqual(self.judge(agent(subagent_type="Explore", prompt=BAN))["delegation"],
-                         ("1", "type Explore, model not named"))
-
-    def test_unreadable_definition_is_skipped(self):
-        folder = os.path.join(self.conf, "agents")
-        os.makedirs(folder)
-        with open(os.path.join(folder, "reader.md"), "wb") as f:
-            f.write(b"\xff\xfe not text")
-        self.assertEqual(self.judge(agent(subagent_type="reader", prompt=BAN))["delegation"][0], "1")
-
-
-class NeverBlocksNorSpeaks(Isolated):
-    def journal(self):
-        return os.path.join(self.tmp.name, "state", "j.tsv")
-
-    def test_lines_written_and_nothing_said(self):
-        p = run(agent(subagent_type="general-purpose", prompt="x"),
-                {"SESSION_GUARDS_JOURNAL": self.journal(), "CLAUDE_CONFIG_DIR": self.conf})
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
-        with open(self.journal(), encoding="utf-8") as f:
-            rows = [line.rstrip("\n").split("\t") for line in f]
-        self.assertEqual(len(rows), 2)
-        for row in rows:
-            self.assertEqual(len(row), 7, row)
-            self.assertRegex(row[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-            self.assertEqual((row[1], row[4]), ("observation", ""))
-            self.assertTrue(row[5].startswith("session 01234567 ; type general-purpose"), row)
-        self.assertEqual([(r[2], r[3]) for r in rows], [("hook delegation", "1"), ("hook appel-sous-agent", "1")])
-        self.assertEqual(os.stat(self.journal()).st_mode & 0o777, 0o600)
-
-    def test_default_journal_under_xdg_state(self):
-        state = os.path.join(self.tmp.name, "xdg")
-        env = {"XDG_STATE_HOME": state, "CLAUDE_CONFIG_DIR": self.conf}
-        with mock.patch.dict(os.environ, env):
-            os.environ.pop("SESSION_GUARDS_JOURNAL", None)
-            self.assertEqual(session_guard.journal_path(), os.path.join(state, "bowler-hats", "session-guards.tsv"))
-
-    def test_broken_input_is_a_skip_line(self):
-        for raw in ("not json", "[1, 2]", "\x00", '{"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": [1]}'):
-            p = run(None, {"SESSION_GUARDS_JOURNAL": self.journal(), "CLAUDE_CONFIG_DIR": self.conf}, raw=raw)
-            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""), raw)
-        with open(self.journal(), encoding="utf-8") as f:
-            text = f.read()
-        self.assertEqual(text.count("observation\thook observation\tskip"), 4)
-
-    def test_unwritable_journal_still_exits_zero(self):
-        blocker = os.path.join(self.tmp.name, "file")
-        open(blocker, "w").close()
-        p = run(agent(), {"SESSION_GUARDS_JOURNAL": os.path.join(blocker, "j.tsv"), "CLAUDE_CONFIG_DIR": self.conf})
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
-
-    def test_tabs_and_newlines_in_the_input_stay_on_one_line(self):
-        p = run(agent(subagent_type="a\tb\nc\x1b[31m", prompt="x"), {"SESSION_GUARDS_JOURNAL": self.journal(),
-                                                              "CLAUDE_CONFIG_DIR": self.conf})
-        self.assertEqual(p.returncode, 0)
-        with open(self.journal(), encoding="utf-8") as f:
-            rows = [line.rstrip("\n").split("\t") for line in f]
-        self.assertEqual([len(r) for r in rows], [7, 7])
-        self.assertNotIn("\x1b", "".join("".join(r) for r in rows))
 
 
 class SubagentModel(unittest.TestCase):
@@ -308,7 +45,7 @@ class Manifest(unittest.TestCase):
     def test_hooks_file(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
-        self.assertEqual(set(hooks), {"PreToolUse", "SessionStart"})
+        self.assertEqual(set(hooks), {"PreToolUse"})
         [group] = [g for g in hooks["PreToolUse"] if "subagent_model" in json.dumps(g)]
         self.assertEqual(group["matcher"], "^(Agent|Task)$")
         [h] = group["hooks"]
@@ -333,56 +70,174 @@ class Manifest(unittest.TestCase):
                 self.assertEqual(front.split("tools:\n")[1], '- "Read"\n- "Grep"\n- "Glob"\n- "Bash"\n- "Write"\n')
 
     def test_standard_library_only(self):
-        with open(MODEL_HOOK, encoding="utf-8") as f:
-            src = f.read()
-        imports = {line.split()[1].split(".")[0] for line in src.splitlines() if line.startswith(("import ", "from "))}
-        self.assertEqual(imports - set(sys.stdlib_module_names), set())
+        for path in (MODEL_HOOK, PackageAge.SCRIPT):
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+            imports = {x.split()[1].split(".")[0] for x in src.splitlines() if x.startswith(("import ", "from "))}
+            self.assertEqual(imports - set(sys.stdlib_module_names), set())
 
 
-class NpmAge(unittest.TestCase):
-    """The session-start check of npm (hooks/npm_age.py): one line when npm would ignore the delay, nothing otherwise."""
-    SCRIPT = os.path.join(PLUGIN, "hooks", "npm_age.py")
+FAKE_NPM = """#!%s
+import os, sys
+args, env = sys.argv[1:], os.environ
+if args[:1] == ["--version"]:
+    print(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "version")).read())
+    sys.exit()
+given = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+before = given.get("before") or env.get("NPM_CONFIG_BEFORE")
+if before:
+    import datetime
+    before = datetime.datetime.strptime(before[:10], "%%Y-%%m-%%d").strftime("%%a %%b %%d %%Y 00:00:00 GMT+0000 (UTC)")
+print("before=%%s" %% (before or "null"))
+print("min-release-age=%%s" %% (given.get("min-release-age") or env.get("NPM_CONFIG_MIN_RELEASE_AGE") or "null"))
+""" % sys.executable
 
-    def run_with(self, npm):
-        with tempfile.TemporaryDirectory() as d:
-            if npm is not None:
-                path = os.path.join(d, "npm")
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("#!/bin/sh\n" + npm)
-                os.chmod(path, 0o755)
-            env = {"PATH": d, "HOME": d}
-            p = subprocess.run([sys.executable, "-I", self.SCRIPT], capture_output=True, text=True, env=env, timeout=60)
-        self.assertEqual((p.returncode, p.stderr), (0, ""))
-        return p.stdout
 
-    def test_old_npm_says_one_line(self):
-        out = self.run_with('[ "$1" = --version ] && echo 10.9.9 || echo 3\n')
-        self.assertEqual(len(out.splitlines()), 1)
-        self.assertIn("npm 10.9.9 ignores min-release-age", out)
+class PackageAge(unittest.TestCase):
+    """The check before a command (hooks/package_age.py): no install that could bring a package younger than the delay."""
+    SCRIPT = os.path.join(PLUGIN, "hooks", "package_age.py")
 
-    def test_npm_without_delay_says_one_line(self):
-        for age in ("null", "0", "", "x"):
-            out = self.run_with(f'[ "$1" = --version ] && echo 11.21.3 || echo "{age}"\n')
-            self.assertEqual(len(out.splitlines()), 1, age)
-            self.assertIn("has no min-release-age", out)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        for version in ("10.9.9", "11.21.3"):
+            folder = os.path.join(self.dir, version)
+            os.makedirs(folder)
+            for name, text in (("npm", FAKE_NPM), ("npx", FAKE_NPM), ("version", version), ("tsc-global", "")):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.chmod(os.path.join(folder, name), 0o755)
+        self.work = os.path.join(self.dir, "work", "sub")
+        os.makedirs(os.path.join(self.dir, "work", "node_modules", ".bin"))
+        os.makedirs(self.work)
+        os.makedirs(os.path.join(self.dir, "work", "web", "node_modules", ".bin"))
+        for tool in ("node_modules/.bin/tsc", "web/node_modules/.bin/local"):
+            with open(os.path.join(self.dir, "work", tool), "w", encoding="utf-8"):
+                pass
 
-    def test_silent_when_fine_absent_or_unreadable(self):
-        self.assertEqual(self.run_with('[ "$1" = --version ] && echo 11.21.3 || echo 3\n'), "")
-        self.assertEqual(self.run_with('[ "$1" = --version ] && echo 11.10.0 || echo 0.5\n'), "")
-        self.assertEqual(self.run_with(None), "")                       # no npm: nothing to say
-        self.assertEqual(self.run_with("exit 1\n"), "")                  # npm that fails: not this check's business
-        self.assertEqual(self.run_with("echo garbage\n"), "")
+    def reason(self, command, npm="10.9.9", env=None, cwd=None):
+        path = os.path.join(self.dir, npm) + os.pathsep + os.defpath if npm else os.path.join(self.dir, "none")
+        e = {"PATH": path, "HOME": self.dir, "NPM_CONFIG_MIN_RELEASE_AGE": "3", **(env or {})}
+        event = {"tool_name": "Bash", "cwd": cwd or self.work, "tool_input": {"command": command}}
+        p = subprocess.run([sys.executable, "-I", self.SCRIPT], input=json.dumps(event), capture_output=True, text=True,
+                           env=e, timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, ""), command)
+        if not p.stdout:
+            return None
+        out = json.loads(p.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        return out["permissionDecisionReason"]
+
+    def check(self, commands, refused, **kw):
+        for c in commands:
+            with self.subTest(command=c, **kw):
+                (self.assertIsNotNone if refused else self.assertIsNone)(self.reason(c, **kw))
+
+    def test_an_old_npm_is_refused_wherever_it_chooses_versions(self):
+        self.check(["npm install", "npm i left-pad", "npm --prefix web add x", "npm update", "npm audit fix", "npm create vite",
+                    "npm init vite@latest", "npm exec cowsay", "npm x -y cowsay@1", "npx cowsay", "npx -p a -- b",
+                    "npx tsc@6", "cd /tmp && npm i x", "mkdir new && cd new && npm i x", "bash -c 'npm i x'",
+                    "echo $(npm i x)", "bash <<'E'\nnpm i x\nE", "timeout 60 npm i x", "sudo npm i -g x",
+                    "npx -w web local", "nvm --version; npm i x", "npm --fund false i x",
+                    "NPM_CONFIG_BEFORE=2020-01-01; npm i x"], True)     # a variable the shell does not pass on
+
+    def test_an_old_npm_passes_with_a_date_or_nothing_to_choose(self):
+        self.check(["npm ci", "npm ci --ignore-scripts && npx vite build", "npm run install", "npm test", "npm view x",
+                    "npm config get before", "npm link", "npm init -y", "npm audit", "npx tsc --noEmit", "npx tsc-global",
+                    "npx --no cowsay", "npx --version", "npm i --dry-run x", "npx ./tool", "npm exec -c 'tsc'",
+                    "NPM_CONFIG_BEFORE=2020-01-01 npm i x", "env NPM_CONFIG_BEFORE=2020-01-01 npx cowsay",
+                    "export NPM_CONFIG_BEFORE=2020-01-01 && npm i x", "npm i x --before 2020-01-01",
+                    "npx --before=2020-01-01 cowsay", "npm i x --before=$(date +%F)", "D=2020-01-01; npm i --before=$D x",
+                    "echo npm install x", "git commit -m 'npm install x'", "grep 'npm i' README.md",
+                    "nvm use 24 && npm i x", "npx --prefix ../web local", "npm exec --prefix=../web -- local",
+                    "cat > a.sh <<'E'\nnpm i x\nE", "npm i 'x"], False)
+
+    def test_an_option_after_the_name_belongs_to_what_npx_runs(self):
+        self.check(["npx cowsay --before=2020-01-01", "npx cowsay --version"], True)
+
+    def test_a_new_npm_passes_unless_the_delay_is_lowered(self):
+        self.check(["npm i x", "npx cowsay", "npm i x --min-release-age=7", "npm i x --min-release-age-exclude=x"], False,
+                   npm="11.21.3")
+        self.check(["npm i x --min-release-age=0", "npm i x --min-release-age 1", "NPM_CONFIG_MIN_RELEASE_AGE=0 npm i x",
+                    "env NPM_CONFIG_MIN_RELEASE_AGE=0 npm i x", "export NPM_CONFIG_MIN_RELEASE_AGE=0; npx cowsay",
+                    "npm i x --before=2999-01-01", "npm i x --min-release-age-exclude='*'",
+                    "NPM_CONFIG_BEFORE=2020-01-01 npm i x --min-release-age=0",
+                    "NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE='*' npm i x"], True, npm="11.21.3")
+        self.check(["npm i x"], True, npm="11.21.3", env={"NPM_CONFIG_MIN_RELEASE_AGE": "0"})
+        self.check(["NPM_CONFIG_MIN_RELEASE_AGE=3 npm i x"], False, npm="11.21.3", env={"NPM_CONFIG_MIN_RELEASE_AGE": "0"})
+
+    def test_the_npm_of_the_line_is_the_one_read(self):
+        new = os.path.join(self.dir, "11.21.3")
+        self.check(["PATH=%s:$PATH npm i x" % new, "env PATH=%s:$PATH npm i x" % new, "%s/npm i x" % new,
+                    "export PATH=%s:$PATH; npx cowsay" % new], False)
+        self.check(["%s/10.9.9/npm i x" % self.dir], True, npm="11.21.3")
+        self.check(["npm i x"], False, npm=None)                     # no npm: nothing to install with
+
+    def test_the_message_is_a_command_that_passes(self):
+        why = self.reason("npm i x")
+        self.assertIn("npm 10.9 ignores min-release-age", why)
+        fix = re.search(r"NPM_CONFIG_BEFORE=\d{4}-\d\d-\d\d", why)[0]
+        for npm in ("10.9.9", "11.21.3"):
+            self.assertIsNone(self.reason(fix + " npm i x", npm=npm))
+        self.assertIsNone(self.reason(fix + " npm i x", npm="11.21.3", env={"NPM_CONFIG_MIN_RELEASE_AGE": "0"}))
+        self.assertNotIn("npm ci", why)
+        with open(os.path.join(self.work, "package-lock.json"), "w", encoding="utf-8"):
+            pass
+        self.assertIn("run `npm ci`", self.reason("npm install"))
+
+    @unittest.skipUnless(shutil.which("npm"), "no npm here")
+    def test_the_real_npm_answers_as_expected(self):
+        env = {"PATH": os.environ["PATH"]}
+        self.check(["NPM_CONFIG_BEFORE=2020-01-01 npm i x", "npm i x --before=2020-01-01"], False, env=env)
+        self.check(["npm i x --before=2999-01-01", "NPM_CONFIG_BEFORE=2999-01-01 npm i x"], True, env=env)
+
+    def test_python_packages_named_without_a_date(self):
+        self.check(["pip install six", "pip3 install -q --user six", "python3 -m pip install -U pip",
+                    "python3 -I -m pip install six", "pip install -v six", 'pip install "six==$V"',
+                    "uvx -v ruff", "uv add --no-binary six", "pipx install -f six", "pipx install --cooldown 1 six", "PIPX_COOLDOWN=3 pipx install six",
+                    "uv run --script --with six a.py", "uv run -w six a.py",
+                    "pip download six",
+                    "pip install -r r.txt six", "PIP_UPLOADED_PRIOR_TO=P9D pip install six",       # ignored before pip 26
+                    "pipx install six", "uv pip install six", "uv add six", "uv tool install six", "uvx six",
+                    "uvx --from six cmd", "uv run --with six,x a.py", "uv add --exclude-newer '1 day' six",
+                    "uvx --exclude-newer 2999-01-01 six"], True)
+        self.check(["pip install -r r.txt", "pip install --require-hashes -r r.txt", "pip install -e .", "pip install ./a.whl",
+                    "pip install --no-index six", "pip list",
+                    "pip install --upgrade-strategy eager -r r.txt", "uv pip install --link-mode copy -r r.txt",
+                    "pip install src/pkg", "pipx install --cooldown 3 six",
+                    'pip install "$PWD[dev]"', "pip install $(ls dist/*.whl)",
+                    "pip install --uploaded-prior-to=P3D six", "uv sync", "uv run a.py",
+                    "uv run pip --version", "uvx --exclude-newer '3 days' six", "uvx --exclude-newer 2020-01-01 six",
+                    "UV_EXCLUDE_NEWER='1 week' uvx six", "uv pip compile r.in", "uvx --exclude-newer $D six"], False)
+        with open(os.path.join(self.dir, "work", "pyproject.toml"), "w", encoding="utf-8") as f:
+            f.write('[tool.uv]\nexclude-newer = "3 days"\n')
+        self.check(["uv add six"], False)
+        self.check(["uvx six", "uv tool install six"], True)         # a tool does not read the project's setting
+
+    def test_each_python_tool_has_its_own_remedy(self):
+        for command, want in (("uv add six", "[tool.uv]"), ("uvx six", "right after `uvx`"), ("pipx run six", "use `uvx"),
+                              ("uv pip install six", "right after `uv pip install`"), ("pip install six", "--system")):
+            self.assertIn(want, self.reason(command), command)
+        run = "uv run --with six a.py"
+        self.assertIn("right after `uv run`", self.reason(run))
+        with open(os.path.join(self.dir, "work", "pyproject.toml"), "w", encoding="utf-8"):
+            pass
+        self.assertIn("[tool.uv]", self.reason(run))                # a project: the option would make its lockfile stale
+
+    def test_what_the_hook_cannot_read_passes(self):
+        for text in ("{}", '{"tool_input": {"command": "ls"}}', '{"tool_input": {"command": 1}}', '{"tool_input": null}'):
+            p = subprocess.run([sys.executable, "-I", self.SCRIPT], input=text, capture_output=True, text=True, timeout=30)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""), text)
 
     def test_hook_entry(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
-            [group] = json.load(f)["hooks"]["SessionStart"]
+            [group] = [g for g in json.load(f)["hooks"]["PreToolUse"] if "package_age" in json.dumps(g)]
+        self.assertEqual(group["matcher"], "^(Bash|Monitor|PowerShell)$")
         [h] = group["hooks"]
-        self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/npm_age.py"')
-        self.assertEqual(h["onFailure"], "continue")    # never blocks a session
-        with open(self.SCRIPT, encoding="utf-8") as f:
-            src = f.read()
-        imports = {line.split()[1].split(".")[0] for line in src.splitlines() if line.startswith(("import ", "from "))}
-        self.assertEqual(imports - set(sys.stdlib_module_names), set())
+        self.assertEqual(h["command"], 'python3 -I "${CLAUDE_PLUGIN_ROOT}/hooks/package_age.py"')
+        self.assertNotIn("async", h)
+        self.assertEqual(h["onFailure"], "continue")
 
 
 if __name__ == "__main__":

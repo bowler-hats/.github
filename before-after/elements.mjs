@@ -25,6 +25,7 @@ export const properties = async (page) => (await page.evaluate(() => [...getComp
 // its look (text, computed styles, drawing, state, bytes of its pictures), the rest is where it stands.
 export async function read(cdp, props, bodies) {
   const { documents, strings: S } = await cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: props });
+  S[-1] = ''; // the snapshot gives -1 for whatever is empty: an attribute (`<path stroke-dasharray="">`), a typed value, a text
   const at = Object.fromEntries(props.map((name, i) => [name, i]));
   const file = (url) => bodies.get(url) ?? (/^data:/.test(url) ? digest(url) : /^blob:/.test(url) ? 'blob' : url.split('/').pop());
   const out = [];
@@ -39,6 +40,24 @@ export async function read(cdp, props, bodies) {
     const [checked, selected, frames] = [rare(n.inputChecked), rare(n.optionSelected), rare(n.contentDocumentIndex)];
     const names = n.nodeName.map((i) => S[i]);
     const attributes = (i) => { const a = n.attributes[i] ?? []; return a.flatMap((_, k) => (k % 2 ? [] : [[S[a[k]], S[a[k + 1]]]])); };
+    // The snapshot does not lay out the text of a list: it goes to each option on the screen, or to the list when it is closed
+    // and shows only its chosen option.
+    const written = new Map();
+    n.nodeType.forEach((type, i) => {
+      if (type !== 3) return;
+      let up = n.parentIndex[i];
+      while (up >= 0 && names[up] !== 'OPTION') up = n.parentIndex[up];
+      if (up >= 0) written.set(up, (written.get(up) ?? '') + S[n.nodeValue[i]]);
+    });
+    const laid = new Set(layout.nodeIndex);
+    const listed = new Map();
+    names.forEach((name, i) => {
+      if (!/^OPT(ION|GROUP)$/.test(name) || !(laid.has(i) || (name === 'OPTION' && selected.has(i)))) return;
+      let up = i;
+      while (!laid.has(i) && up >= 0 && names[up] !== 'SELECT') up = n.parentIndex[up];
+      const label = attributes(i).find(([a]) => a === 'label')?.[1] || (written.get(i) ?? '').trim().replace(/\s+/g, ' ');
+      listed.set(up, (listed.get(up) ?? '') + label);
+    });
     const drawn = (i) => attributes(i).filter(([name]) => !UNSEEN.test(name)).join(' ');
     // Of a drawing: the svg that holds the node, and whether the node only defines something (a gradient, a marker).
     const svg = names.map((name) => (name.toLowerCase() === 'svg' ? { own: true, defs: '' } : null));
@@ -47,7 +66,7 @@ export async function read(cdp, props, bodies) {
       const up = n.parentIndex[i];
       svg[i] = svg[i] ?? (up >= 0 && svg[up] ? { root: svg[up].root ?? svg[up] } : null);
       defines[i] = svg[i]?.root && (DEFINES.test(name) || defines[up]);
-      if (defines[i]) svg[i].root.defs += `${name} ${drawn(i)} ${S[n.nodeValue[i]] ?? ''}\n`;
+      if (defines[i]) svg[i].root.defs += `${name} ${drawn(i)} ${S[n.nodeValue[i]]}\n`;
     });
     const known = new Map();
     const look = (k, mark = '', only = /./) => digest(layout.styles[k].map((s, p) => (!only.test(props[p]) || (props[p] === 'translate' && mark.startsWith('bottom')) ? '' : S[s])).join(';')
@@ -93,11 +112,11 @@ export async function read(cdp, props, bodies) {
       element.hard = !holds ? base.hard : !scrolls ? mine : area(mine) > 4 ? HUGE : [0, 0, 0, 0];
       element.view = holds ? cut(base.view, box) : base.view;
       element.seen = cut(base.view, box);
-      element.label = isText ? (S[layout.text[k]] ?? '').trim().slice(0, 40) : '';
+      element.label = isText ? S[layout.text[k]].trim().slice(0, 40) : '';
       const mark = attributes(i).find(([a]) => a === 'data-before-after')?.[1] ?? '';
       element.shape = [name, pseudo(i), isText ? '' : look(k, mark), name === 'BODY' ? canvas : '', mark, svg[i] ? drawn(i) : attributes(i).filter(([a]) => /^(placeholder|start|reversed|value)$/.test(a) && !(a === 'value' && name !== 'LI')).join(), source(i) && file(source(i)),
         svg[i]?.own ? digest(svg[i].defs) : '', checked.has(i), selected.has(i)].join('\t').replace(/\n/g, ' ');
-      element.sig = `${element.shape}\t${(isText ? S[layout.text[k]] ?? '' : '') + value(i) + area2(i)}`.replace(/\n/g, '⏎');
+      element.sig = `${element.shape}\t${(isText ? S[layout.text[k]] : '') + value(i) + area2(i) + (listed.get(i) ?? '')}`.replace(/\n/g, '⏎');
       element.bottom = mark.startsWith('bottom');
       if (frames.has(i)) {
         const side = (p) => parseFloat(css(p)) || 0;

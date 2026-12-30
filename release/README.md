@@ -8,7 +8,7 @@ One file per job, each with only its rights, but for `image.yml`, whose first jo
 |---|---|---|
 | `.github/workflows/version-check.yml` | `contents: read` | on a pull request: the delivered paths it changes come with a `Release vX.Y.Z` commit written by `tools/pret.sh` (`changie batch auto`, `changie merge`) on the base branch as it is now (never the commit the event names, which can be an old one), holding nothing but `.changes/` and `CHANGELOG.md`, nothing delivered after it, changie's configuration and versions those of the base (the pull request adds fragments only), the number and the files changie writes again from the fragments before it, no fragment left, no link under `.changes/` nor as `CHANGELOG.md`, above the base's version (`version-check.sh`); on a merge queue or a push to the default branch, where a squash leaves no release commit, the last three only; started by hand or on a schedule, the same against the default branch as it is now (as a pull request on another branch, as a push, against its parent, on a commit the default branch already holds) |
 | `.github/workflows/version-plan.yml` | `contents: read` | on a push to the default branch: the version `CHANGELOG.md` opens on, and whether it still has no tag (outputs `version`, `new`) |
-| `.github/workflows/version.yml` | `contents: write` | on a push to the default branch: tags that version on the pushed commit and publishes its GitHub release from `.changes/vX.Y.Z.md` (read from the commit, a regular file only), with the files of the artifact `assets` attached before it is published (an immutable release takes no file afterwards) once gitleaks found nothing in them; warns when the release is not immutable (the organization's setting); nothing when the tag exists (`version-release.sh`) |
+| `.github/workflows/version.yml` | `contents: write` | on a push to the default branch: tags that version on the pushed commit and publishes its GitHub release from `.changes/vX.Y.Z.md` (read from the commit, a regular file only), with the files of the artifact `assets` (its identifier, or its name) attached before it is published (an immutable release takes no file afterwards) once gitleaks found nothing in them; warns when the release is not immutable (the organization's setting); nothing when the tag exists (`version-release.sh`) |
 | `.github/workflows/image-build.yml` | `contents: read` | on a pull request: builds the image for every platform and runs Trivy on each (`platforms.sh`), on the runner of its input `runner` in a private repository, always on GitHub's in a public one; in the three image workflows, the build context, the Dockerfile and the Trivy policy stay inside the repository's checkout (`paths.sh`: relative, no `..`, no link that leads out) |
 | `.github/workflows/image.yml` | `contents: read`, `packages: write`, `id-token: write`, `attestations: write` | on a push to the default branch, for a new version, in three jobs: `build`, which only reads, builds every platform once and runs Trivy on each (`platforms.sh`); `publish`, which writes the packages and checks out nothing of the calling repository, pushes that same image, digest unchanged (`push-layout.sh`), as `ghcr.io/<owner>/<image>:X.Y.Z` with its SBOM and its provenance (mode max), never overwrites a published version, then gives that digest the moving tags `latest`, `X` and `X.Y`, each only when the version is the highest of its scope on GHCR, never `0` for 0.x (`moving_tags.py`), with no second build and each tag read back; `attest`, in a public repository only, signs the provenance of that digest (GitHub has no attestation for a private one below Enterprise Cloud; the caller grants the same rights either way). In a private repository, `build` and `publish` run on the runner of the input `runner`; in a public one, every job stays on GitHub's (outputs `digest`, `ref`; a compose stays pinned by digest) |
 | `.github/workflows/image-scan.yml` | `contents: read`, `packages: read` | every week (the caller's schedule): Trivy on the image of the latest release, or on its `latest` tag (`latest: true`) when the releases do not all rebuild it |
@@ -81,16 +81,16 @@ jobs:
     uses: bowler-hats/.github/.github/workflows/image.yml@<commit> # <version tag>
     with: {image: <name>, version: '${{ needs.plan.outputs.version }}'}
     permissions: {contents: read, packages: write, id-token: write, attestations: write}
-  render:   # the repository's own job: the compose pinned by digest (needs.image.outputs.ref), uploaded as an artifact
+  render:   # the repository's own job: the compose pinned by digest (needs.image.outputs.ref), uploaded as an artifact, whose identifier is its output `files` (`artifact-id` of the upload)
   release:
     needs: [plan, render]
     uses: bowler-hats/.github/.github/workflows/version.yml@<commit> # <version tag>
-    with: {assets: deploy-files}
+    with: {assets: "${{ needs.render.outputs.files || 'missing' }}"}
     permissions: {contents: write}
   deliver:
-    needs: [plan, release]
+    needs: [plan, render, release]
     uses: bowler-hats/.github/.github/workflows/deliver.yml@<commit> # <version tag>
-    with: {version: '${{ needs.plan.outputs.version }}', files: deploy-files}
+    with: {version: '${{ needs.plan.outputs.version }}', files: '${{ needs.render.outputs.files }}'}
     permissions: {contents: write}
 ```
 
