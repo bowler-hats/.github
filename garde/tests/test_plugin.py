@@ -741,10 +741,11 @@ class HooksFile(unittest.TestCase):
     def test_every_handler_blocks_on_failure_and_names_the_script(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
-        self.assertEqual(set(hooks), {"PreToolUse", "SessionStart"})   # SessionStart: test_session_plugin
+        self.assertEqual(set(hooks), {"PreToolUse"})
         self.assertEqual([g["matcher"] for g in hooks["PreToolUse"]],
-                         ["^(Bash|Monitor|PowerShell)$", "^mcp__.*[Gg]it[Hh]ub.*__", "^(Agent|Task)$"])
-        for group in hooks["PreToolUse"][:2]:   # the guard's handlers; the session guards' one: test_session_plugin
+                         ["^(Bash|Monitor|PowerShell)$", "^mcp__.*[Gg]it[Hh]ub.*__", "^(Bash|Monitor|PowerShell)$",
+                          "^(Agent|Task)$"])
+        for group in hooks["PreToolUse"][:2]:   # the guard's handlers; the session guards' ones: test_session_plugin
             self.assertEqual(len(group["hooks"]), 1, group)
             h = group["hooks"][0]
             self.assertEqual(h["onFailure"], "block", h)
