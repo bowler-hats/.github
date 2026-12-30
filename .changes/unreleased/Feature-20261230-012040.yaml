@@ -1,0 +1,3 @@
+kind: Feature
+body: The plugin ships a second subagent, relecteur, for a review in a fresh context without web tools or connectors. What it reads can then no longer send it to a page or to an account.
+time: 2026-12-30T01:20:40.106374415Z

@@ -1,0 +1,5 @@
+why: "A script of the starter kit changes: judged, as every repository copies it and is compared to it (GH-145)."
+own: true
+base: {"kit/template/tools/pret.sh": "gh api checks\n"}
+head: {"kit/template/tools/pret.sh": "true\n"}
+expect: {"level": "judged", "blocks": []}

@@ -1,0 +1,5 @@
+why: "This repository's settings of every repository (merge methods) relaxed: sensitive, as the control compares each repository to this file (GH-145)."
+own: true
+base: {"kit/repo-settings.json": "{\"allow_auto_merge\": false}\n"}
+head: {"kit/repo-settings.json": "{\"allow_auto_merge\": true}\n"}
+expect: {"level": "sensitive", "blocks": []}

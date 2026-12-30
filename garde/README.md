@@ -21,7 +21,7 @@ What makes a change sensitive:
   - The call is a computed `runs-on` when the called file has any other computed `runs-on`, calls a workflow in turn, cannot be read or is read from the guard's copy rather than at its pin, or when `with:` keys differ only in case. A change of what it gives or of what it calls is then read as a new one, except the same file moved to another published version with the same inputs, neither pin readable: judged, unless the call could merge (GH-112).
 - **A risky trigger**: `pull_request_target`, `workflow_run`...
 - **What the repository declares that runs or acts by itself outside a plugin** (GH-73):
-  - a key of the agent settings other than `permissions` and `$schema` (hooks, status line, helpers, plugins and marketplaces, environment, model...), `.mcp.json`, a subagent under `.claude/agents/`;
+  - a key of the agent settings other than `permissions` and `$schema` (hooks, status line, helpers, plugins and marketplaces, environment, model...), `.mcp.json`, `.vscode/tasks.json` (an editor can run a task when it opens the folder), a subagent under `.claude/agents/`;
   - any Markdown file under `.claude/agents/`, `commands/`, `skills/`, `output-styles/` or `rules/` whose frontmatter declares hooks or cannot be read;
   - a link among them (the `.claude` folder itself included) and what it ends on; paths are compared without case, and a `.claude/` folder counts wherever it sits;
   - a file that these hooks, helpers or servers start, with the scripts of `package.json` when they run a package tool (a change of its dependencies alone is G10's).
@@ -29,7 +29,7 @@ What makes a change sensitive:
 - **In a plugin kept in the repository**: its manifest or marketplace (but for the line moves of the table above, GH-141), its `hooks/`, `agents/`, `bin/`, `monitors/`, `workflows/`, MCP and LSP servers and default settings, the paths its manifest points them to, a link inside it and what it ends on, a file that a hook, server or monitor starts or a folder it names.
   - When the plugin runs or acts by itself, every other file of it is sensitive too: its own code could load any of them, since Claude Code copies the whole plugin folder. Where the repository's root is such a plugin, that is every file of the repository; a link to the plugin's own folder or above makes every file sensitive; names are compared without case.
   - It does when any of the above exists, when its manifest or marketplace entry has a field other than listing metadata and the places of its skills, commands, output styles and themes given as paths, or when any Markdown file of it has a frontmatter, read as YAML, that declares hooks, cannot be read or is not a mapping (Claude Code loads commands and output styles from any folder the manifest names). A plugin inside such a plugin counts with it.
-- **In this repository**, the guard's own files (with the source of the `garde` plugin and its marketplace, `.claude-plugin/`), and the shared workflows other repositories call with the scripts they run (`SHARED`: the common check, Version, Image, the choice of the runner, Delivery, before/after, `release/`, `before-after/`, the kit's pinned changie).
+- **In this repository**, the guard's own files (with the source of the `garde` plugin and its marketplace, `.claude-plugin/`), and the shared workflows other repositories call with the scripts they run (`SHARED`: the common check, Version, Image, the choice of the runner, Delivery, before/after, `release/`, `before-after/`, the kit's pinned changie) and the settings of the repositories (`kit/repo-settings.json` and its script). The rest of `kit/`, which every repository copies and is compared to, is judged.
 
 ## Jobs
 
@@ -139,9 +139,9 @@ python3 -m unittest garde/tests/test_session_plugin.py -v
 claude plugin validate ./garde
 ```
 
-### The `mecanique` subagent
+### The subagents
 
-The plugin also ships one subagent, `garde:mecanique` (`agents/mecanique.md`): a light executor for a mechanical task under a closed brief (run a test suite, inventory entries, compare two outputs, apply a migration with written rules to a copy), never for reviewing or judging. Its definition fixes the model (`sonnet`) and the effort (`medium`), so a call that names neither is still counted as named by the session guards above; tools: Read, Grep, Glob, Bash, Write. Its prompt carries a guard of its own (nothing written in the working copy, no network command, no kill by pattern); it is an instruction, not a lock. Claude Code ignores `hooks`, `mcpServers` and `permissionMode` in a plugin's agent, so the definition uses none of them.
+The plugin also ships two subagents. `garde:relecteur` (`agents/relecteur.md`, `opus`, effort `high`) reviews in a fresh context, with neither web tools nor connectors: what it reads cannot send it to a page or to an account. `Bash` remains, and with it `curl`: in a cloud session only the environment's network setting closes that; the ban in its prompt, like the one on the owner's credentials, is an instruction, not a lock. The other is `garde:mecanique` (`agents/mecanique.md`): a light executor for a mechanical task under a closed brief (run a test suite, inventory entries, compare two outputs, apply a migration with written rules to a copy), never for reviewing or judging. Its definition fixes the model (`sonnet`) and the effort (`medium`), so a call that names neither is still counted as named by the session guards above; tools: Read, Grep, Glob, Bash, Write. Its prompt carries a guard of its own (nothing written in the working copy, no network command, no kill by pattern); it is an instruction, not a lock. Claude Code ignores `hooks`, `mcpServers` and `permissionMode` in a plugin's agent, so the definitions use none of them.
 
 ### Limits
 

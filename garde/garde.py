@@ -96,7 +96,10 @@ SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
           ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
           ".github/workflows/runner-choice.yml", "release/*", ".github/workflows/before-after.yml", "before-after/*",
-          "kit/template/tools/changie.sh"]
+          "kit/template/tools/changie.sh", "kit/repo-settings.json", "kit/repo-settings.sh"]
+# The rest of the starter kit is what every repository is compared to, and copies: judged (GH-145).
+KIT = "kit/*"
+KIT_EXCEPT = ["kit/tests/*", "kit/README.md"]
 SHARED_EXCEPT = ["release/tests/*", "release/README.md", "before-after/tests/*", "before-after/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.
@@ -255,6 +258,19 @@ def triggers(wf):
 def jobs_of(wf):
     j = wf.get("jobs") if isinstance(wf, dict) else None
     return j if isinstance(j, dict) else {}
+
+
+def steps_of(job):
+    """The steps of a job, those of a group of steps (`parallel:`) included, at any depth; the group comes first, for
+    its own keys."""
+    out, seen, queue = [], set(), list(job["steps"]) if isinstance(job.get("steps"), list) else []
+    while queue:
+        st = queue.pop(0)
+        if isinstance(st, dict) and id(st) not in seen:      # an alias can name a group that holds it
+            seen.add(id(st))
+            out.append(st)
+            queue[:0] = [x for k, v in st.items() if k not in ("with", "env") and isinstance(v, list) for x in v]
+    return out
 
 
 def str_keys(x):
@@ -455,9 +471,7 @@ def rights(caps):
 
 def checks_out_itself(job, repo=""):
     """A checkout of the pull request's own repository: no repository given, an expression, or this repository."""
-    for st in job.get("steps") or []:
-        if not isinstance(st, dict):
-            continue
+    for st in steps_of(job):
         uses = str(st.get("uses", ""))
         if uses.lower().startswith("actions/checkout@"):
             r = str((st.get("with") or {}).get("repository", ""))
@@ -482,9 +496,7 @@ def repo_code_steps(job):
     found = set()
     if str(job.get("uses", "")).startswith(LOCAL_USES):
         found.add("uses " + str(job["uses"]))
-    for st in job.get("steps") or []:
-        if not isinstance(st, dict):
-            continue
+    for st in steps_of(job):
         uses = str(st.get("uses", ""))
         if uses.startswith(LOCAL_USES):
             found.add("uses " + uses)
@@ -585,7 +597,7 @@ def started_files(job, paths, wf=None, tree=None):
     """Files of the repository a job starts, among `paths`: code files its steps name or work in (named_paths),
     package.json and the code files its scripts name for package scripts, the Makefile for make, every file of a local
     action's folder."""
-    steps = [st for st in job.get("steps") or [] if isinstance(st, dict)]
+    steps = steps_of(job)
     wd = str(((job.get("defaults") or {}).get("run") or {}).get("working-directory") or
              (((wf or {}).get("defaults") or {}).get("run") or {}).get("working-directory") or "")
     named = set()
@@ -1581,8 +1593,8 @@ def can_skip_or_pass(job):
         why.append("condition %r" % job["if"])
     if job.get("continue-on-error") not in (None, False):
         why.append("continue-on-error")
-    for st in job.get("steps") or []:
-        if isinstance(st, dict) and st.get("continue-on-error") not in (None, False):
+    for st in steps_of(job):
+        if st.get("continue-on-error") not in (None, False):
             why.append("continue-on-error on a step")
     return why
 
@@ -1591,8 +1603,7 @@ def shell_env(wf, job):
     """BASH_ENV given to a job (workflow, job or step env): a file bash runs before every command (`ENV` is only
     read by interactive shells)."""
     out = set()
-    for env in [(wf or {}).get("env"), job.get("env")] + [st.get("env") for st in job.get("steps") or []
-                                                          if isinstance(st, dict)]:
+    for env in [(wf or {}).get("env"), job.get("env")] + [st.get("env") for st in steps_of(job)]:
         if isinstance(env, dict):
             out |= {(str(k), norm(v)) for k, v in env.items() if str(k) == "BASH_ENV"}
     return out
@@ -1671,9 +1682,9 @@ def check_job(a, base, head):
             if henv - benv:
                 a.block("G6", "%s: %s on %s (bash runs that file before every command)" %
                         (path, ", ".join(sorted(k for k, _ in henv - benv)), what))
-            bsteps = [norm(unpinned(x)) for x in bj.get("steps") or []]
-            for st in hj.get("steps") or []:
-                if not isinstance(st, dict) or norm(unpinned(st)) in bsteps:
+            bsteps = [norm(unpinned(x)) for x in steps_of(bj)]
+            for st in steps_of(hj):
+                if norm(unpinned(st)) in bsteps:
                     continue
                 if st.get("continue-on-error") not in (None, False):
                     a.block("G6", "%s: continue-on-error on a step of %s" % (path, what))
@@ -1699,7 +1710,7 @@ def check_job(a, base, head):
         # untested on a draft: marking it ready must start the check again.
         conds = [j.get("if") for j in (hjobs.get(n) for n in chain(hjobs, name)) if isinstance(j, dict)]
         conds += [st.get("if") for n in chain(hjobs, name) if isinstance(hjobs.get(n), dict)
-                  for st in hjobs[n].get("steps") or [] if isinstance(st, dict)]
+                  for st in steps_of(hjobs[n])]
         if any("draft" in str(c or "") for c in conds):
             pr = triggers(wf).get("pull_request")
             types = pr.get("types") if isinstance(pr, dict) else None
@@ -2162,12 +2173,14 @@ def relaxations(a, base, head, exceptions):
 def _claude_kind(path):
     """What a path is to Claude Code, compared without case and wherever a `.claude/` folder sits (Claude Code started
     in a sub-folder reads that folder's): "settings", "mcp", "agent", "md" (a Markdown file of a folder Claude Code
-    loads: agents, commands, skills, output styles, rules), "claude" (anything else under `.claude/`) or None."""
+    loads: agents, commands, skills, output styles, rules), "tasks" (the editor's), "claude" (anything else under `.claude/`) or None."""
     low = "/" + path.lower()
     if low.endswith(("/.claude/settings.json", "/.claude/settings.local.json")):
         return "settings"
     if low.endswith("/.mcp.json"):
         return "mcp"
+    if low.endswith("/.vscode/tasks.json"):
+        return "tasks"                          # the editor runs a task by itself when it opens the folder (GH-142)
     if "/.claude/agents/" in low:
         return "agent"
     if low.endswith(".md") and re.search(r"/\.claude/(commands|skills|output-styles|rules)/", low):
@@ -2212,14 +2225,15 @@ def running_config(a, base, head):
                       "environment...)")
         for d in docs:
             texts += [t for k, v in (d or {}).items() if k not in SETTINGS_PASSIVE for t in strings(v)]
-    for p in sorted(x for x, k in paths.items() if k == "mcp"):
+    for p in sorted(x for x, k in paths.items() if k in ("mcp", "tasks")):
         for tree in (base, head):
             try:
                 texts += list(strings(json.loads(tree.read(p) or "{}")))
             except (ValueError, RecursionError):
                 pass
         if base.read(p) != head.read(p):
-            sensitive(p, "the MCP servers the agent starts change")
+            sensitive(p, "the MCP servers the agent starts change" if paths[p] == "mcp" else
+                      "the tasks an editor can run by itself change")
     marks = [p for p, k in paths.items() if k in ("agent", "md") and p.lower().endswith(".md")]
     for tree in (base, head):
         tree.prefetch([p for p in marks if p in tree.paths])
@@ -2484,12 +2498,15 @@ def instructions(a, base, head, changed, garde_dir):
         with open(model_path, encoding="utf-8") as f:
             model = f.read().strip()
     paths = {p for p in head.paths | base.paths if is_instructions(p)}
+    imports = []
     for tree in (base, head):
-        for p in sorted(paths):
-            if p in tree.paths:
-                paths |= imported(tree, p, set())
+        imports.append({f for p in sorted(paths) if p in tree.paths for f in imported(tree, p, set())})
+        paths |= imports[-1]
     for path in sorted(paths):
         bt, ht = base.read(path), head.read(path)
+        if bt == ht and path in imports[1] - imports[0] and not is_instructions(path):   # it becomes instructions as it is
+            a.raise_to("judged", "%s: now imported by the agent instructions" % path, path)
+            a.rights_changed = True
         if bt == ht and not (model_changed and ht is not None):     # a copy left behind by a new model is checked
             continue
         if ht is None:
@@ -2605,8 +2622,10 @@ def own_repository(a, base, head, changed):
         elif any(fnmatch.fnmatch(path, p) for p in GUARD_LOGIC):
             a.raise_to("sensitive", "%s: logic of the guard" % path, path)
         elif any(fnmatch.fnmatch(path, p) for p in SHARED) and not any(fnmatch.fnmatch(path, p) for p in SHARED_EXCEPT):
-            a.raise_to("sensitive", "%s: shared workflow, or a script it runs, in every calling repository" % path,
+            a.raise_to("sensitive", "%s: shared workflow, a script it runs, or settings, for every repository" % path,
                        path)
+        elif fnmatch.fnmatch(path, KIT) and not any(fnmatch.fnmatch(path, p) for p in KIT_EXCEPT):
+            a.raise_to("judged", "%s: starter kit, the model every repository copies" % path, path)
     if APPROVERS in changed:
         approvers_changes(a, base, head)
 
@@ -3462,8 +3481,8 @@ TEST_PATH = re.compile(r"(^|/)(tests?|cases|specs?|__tests__|testdata|fixtures)/
 def judge_parts(a, base, head):
     """The files the judge reads, as (path, text), in reading order (GH-119): those a sensitive reason named first, then
     the others; within each, code before tests and attack cases; then the order the reasons were found in. A YAML
-    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so is the expected
-    state (which section a line is in). The names list is named, never sent (GH-136)."""
+    file that is not a test is also sent whole after its diff (where it runs, what it may do), and so are the expected
+    state (which section a line is in) and a file that did not change (agent instructions start to import it). The names list is named, never sent (GH-136)."""
     parts = []
     for i, path in enumerate(a.judge_files):
         test = bool(TEST_PATH.search(path)) and not WORKFLOW_OR_ACTION.search(path)
@@ -3473,7 +3492,7 @@ def judge_parts(a, base, head):
         bt, ht = base.read(path) or "", head.read(path) or ""
         diff = "".join(difflib.unified_diff(bt.splitlines(True), ht.splitlines(True), "a/" + path, "b/" + path))
         text = "=== %s (diff against the base)\n%s" % (path, diff)
-        if ht and (path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
+        if ht and (bt == ht or path == EXPECTED_STATE or (path.endswith((".yml", ".yaml")) and not test)):
             text += "\n\n=== %s (whole file after the change)\n%s" % (path, ht)
         parts.append(((a.judge_levels.get(path) != "sensitive", test, i), path, text))
     return [(path, text) for _, path, text in sorted(parts)]

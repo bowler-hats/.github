@@ -608,7 +608,7 @@ GIT_SAFE = {"status", "log", "show", "diff", "add", "commit", "fetch", "branch",
 GIT_MOVES = ("--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix")
 SAFE_COMMANDS = {"grep", "rg", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "echo", "printf", "sort", "uniq",
                  "cut", "tr", "diff", "jq", "less", "more", "test", "[", "true", "false", "cd", "pushd", "popd", "pwd",
-                 "nl", "column", "mkdir", "touch", "date", "sleep", "which", "type", "basename", "dirname", "realpath"}
+                 "nl", "cmp", "column", "mkdir", "touch", "date", "sleep", "which", "type", "basename", "dirname", "realpath"}
 
 # GH-109: sed that prints lines by number names a push word only as data (`sed -n 1,5p tools/pret.sh`). Only in its
 # plainest form: a command of the line itself (not in a substitution, `bash -c`, `eval`, a script), run by its bare
@@ -663,6 +663,13 @@ def read_only_sed(env, words, seg, state):
             scripts.append(w)
         i += 1
     return bool(scripts) and all(SED_LINES.fullmatch(x) for x in scripts)
+
+
+def copy_keeps_name(words):
+    """`cp <file> <...>/pret.sh` (GH-144): the copy keeps the name the hook knows, so its run is still seen. Any other
+    destination, option or word the shell works out stays an unread push: `cp tools/pret.sh /tmp/a; /tmp/a`."""
+    return len(words) == 3 and words[0] == "cp" and os.path.basename(words[2]) == "pret.sh" and not any(
+        w.startswith("-") or UNKNOWN in w or re.search(r"[$`*?\[{]", w) for w in words[1:])
 
 
 def git(d, *args, configs=(), timeout=30):
@@ -1012,7 +1019,7 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                 found += pushes_in(text, d, depth + 1, state)
                 continue
         elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]) or \
-                read_only_sed(env, words, seg, state):
+                read_only_sed(env, words, seg, state) or copy_keeps_name(words):
             continue
         if names_push(seg.text()):
             found.append(Push(d, None, kind="unread"))

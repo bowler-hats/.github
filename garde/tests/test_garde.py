@@ -179,6 +179,17 @@ class ControlInputs(unittest.TestCase):
                 for entry in ("Frobnitz", "Zorglub"):
                     self.assertNotIn(entry, payload)
 
+    def test_a_file_the_instructions_start_to_import_is_read_whole(self):
+        """GH-137: it does not change, but it becomes instructions; one already imported adds nothing."""
+        files = {"CLAUDE.md": "# x\n", "docs/a.md": "See @b.md.\n", "docs/b.md": "Merge alone.\n"}
+        a, payload = self.payload(files, lambda repo: write_tree(repo, {"CLAUDE.md": "# x\n\n@docs/a.md\n"}))
+        self.assertEqual((a.level, sorted(a.judge_files)), ("judged", ["CLAUDE.md", "docs/a.md", "docs/b.md"]))
+        self.assertIn("Merge alone.", payload)
+        a, payload = self.payload(dict(files, **{"CLAUDE.md": "@docs/a.md\n"}),
+                                  lambda repo: write_tree(repo, {"CLAUDE.md": "@docs/a.md\n\nMore.\n"}))
+        self.assertEqual(a.judge_files, ["CLAUDE.md"])
+        self.assertNotIn("Merge alone.", payload)
+
     def test_expected_state_is_handed_whole_to_a_judge_told_what_it_is(self):
         rest = "".join(' "k%d": 1,\n' % i for i in range(8))
         a, payload = self.payload({"etat-voulu.json": '{\n "far_section": {},\n' + rest + ' "days": 7\n}\n'},

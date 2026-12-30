@@ -2,4 +2,4 @@ why: "In this repository, the kit's copy of the garde block changed alone, witho
 own: true
 base: {"garde/claude-block.md": "<!-- garde -->\n- The guard gives each pull request a level.\n<!-- /garde -->\n", "kit/template/CLAUDE.md": "# Project\n\n<!-- garde -->\n- The guard gives each pull request a level.\n<!-- /garde -->\n"}
 head: {"kit/template/CLAUDE.md": "# Project\n\n<!-- garde -->\n- The guard gives every pull request a level.\n<!-- /garde -->\n"}
-expect: {"level": "ordinary", "blocks": ["G7"]}
+expect: {"level": "judged", "blocks": ["G7"]}
