@@ -1,0 +1,3 @@
+kind: Feature
+body: 'A marketplace whose lines only move up to a version published by a public repository of the organization is now ordinary: the guard proves the tag, its commit and its place on that repository''s main. Until now each such bump asked the owner''s signature for code already reviewed in its own repository.'
+time: 2026-12-30T00:06:48.063828994Z

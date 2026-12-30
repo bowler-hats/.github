@@ -925,6 +925,7 @@ class Analysis:
         self.versions = {}      # the same for the pins they replace
         self.facts = []         # what that proof says, for the judge
         self.unproved = False   # a proof was refused: see judge()
+        self.online = False     # whether GitHub may be asked (not in the plugin's hook)
         self.rights_changed = False   # reported only: since ORG-6.8 it no longer changes what the judge does
 
     def raise_to(self, level, reason, path=None):
@@ -981,7 +982,8 @@ def excepted(exceptions, control, **keys):
 
 def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, private=False, online=False):
     """The author of the pull request counts for nothing (GH-9). `private`: the repository is private (read from the
-    event; public when unknown). `online`: check the pinned actions against their published versions."""
+    event; public when unknown). `online`: check the pinned actions and the lines of a marketplace against their
+    published versions."""
     today = today or datetime.date.today()
     a = Analysis()
     base, head = Tree(target, base_rev), Tree(target, head_rev)
@@ -990,6 +992,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     a.exceptions = exceptions
     a.repo = repo
     a.private = private is True
+    a.online = online
     changed = changed_paths(base, head)
     a.changed = changed
 
@@ -1360,19 +1363,105 @@ def kit_version_call(a, wf, job):
 
 def pinned_on_main(a, sha):
     """A commit of bowler-hats/.github that main contains (main is identical to it or ahead of it)."""
+    return compared(a, GARDE_REPO, sha, MAIN) is not None
+
+
+MAIN = "refs/heads/main"     # in full: a tag could be named main
+
+
+def compared(a, repo, old, new):
+    """GitHub's comparison of a commit of a repository with a later revision of it that contains it, or None. Any
+    other answer is a refused proof (Analysis.unproved); no answer is noted (Analysis.unread)."""
     try:
-        data = github("/repos/bowler-hats/.github/compare/%s...main" % sha, os.environ.get("GH_TOKEN", ""))[0]
-    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: the call stays sensitive)
+        data = github("/repos/%s/compare/%s...%s" % (repo, old, new), os.environ.get("GH_TOKEN", ""))[0]
+    except Exception as e:  # noqa: BLE001 (no network, a rate limit, an unknown commit: nothing is proved)
         a.unproved = True
         if getattr(e, "code", None) != 404:   # 404: GitHub answered, it does not know this commit
-            a.unread.append("commit %s of bowler-hats/.github (%s)" % (sha[:12], type(e).__name__))
-        return False
-    # main is the head of the comparison: it holds the commit when it is identical to it or ahead of it, which makes
-    # the commit their merge base; a commit of a fork gives "diverged" or no answer.
+            a.unread.append("commit %s of %s (%s)" % (old[:12], repo, type(e).__name__))
+        return None
+    # The later revision is the head of the comparison: it holds the commit when it is identical to it or ahead of it,
+    # which makes the commit their merge base; a commit of a fork gives "diverged" or no answer.
     held = isinstance(data, dict) and data.get("status") in ("identical", "ahead") and \
-        (data.get("merge_base_commit") or {}).get("sha") == sha
+        (data.get("merge_base_commit") or {}).get("sha") == old
     a.unproved = a.unproved or not held
-    return held
+    return data if held else None
+
+
+# A line of a marketplace that installs a plugin from its own public repository (GH-141).
+LISTED_REPO = re.compile(r"https://github\.com/(bowler-hats/[A-Za-z0-9][A-Za-z0-9._-]*)\.git")
+RELEASE_TAG = re.compile(r"v([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})")
+
+
+def catalog_moves(base, head, path):
+    """The lines of a marketplace whose pinned version alone changes, [(url, old ref, old sha, ref, sha)]; [] when
+    anything else in the file changes, or when it cannot be read the same way by every reader."""
+    def single(pairs):
+        if len({k for k, _ in pairs}) < len(pairs):
+            raise ValueError("a key written twice")
+        return dict(pairs)
+
+    try:
+        docs = [json.loads(t.read(path) or "", object_pairs_hook=single) for t in (base, head)]
+    except (ValueError, RecursionError):
+        return []
+    lines = [d.get("plugins") if isinstance(d, dict) else None for d in docs]
+    if not all(isinstance(x, list) for x in lines):
+        return []
+    moves = []
+    for pair in zip(*lines):
+        sources = [x.get("source") if isinstance(x, dict) else None for x in pair]
+        if all(isinstance(s, dict) and s.get("source") == "git-subdir" for s in sources):
+            old, new = ((s.pop("ref", None), s.pop("sha", None)) for s in sources)
+            if old != new:
+                moves.append((sources[1].get("url"),) + old + new)
+    same = json.dumps(docs[0], sort_keys=True) == json.dumps(docs[1], sort_keys=True)     # not ==: 1 is not true
+    return moves if same else []
+
+
+def follows_releases(a, base, head, path):
+    """GH-141: whether the change of a marketplace only moves lines up to versions published by the organization's own
+    public repositories. Each line: a tag vX.Y.Z above the former one, its exact commit, which holds the former commit
+    and is on that repository's main. The code was reviewed there; nothing is left to judge here. Anything not proved
+    keeps the change sensitive, and the reason says what."""
+    def refused(why):
+        a.raise_to("sensitive", "%s: %s" % (path, why), path)
+        return False
+
+    moves = catalog_moves(base, head, path)
+    if not moves:
+        return False
+    if not a.online:
+        a.warnings.append("%s: lines not checked against the published versions (offline analysis; the required guard "
+                          "checks them)" % path)
+        return False
+    for url, old_ref, old_sha, ref, sha in moves:
+        if not all(isinstance(x, str) for x in (url, old_ref, old_sha, ref, sha)):
+            return refused("a line without its address, version or commit")
+        repo, was, now = LISTED_REPO.fullmatch(url), RELEASE_TAG.fullmatch(old_ref), RELEASE_TAG.fullmatch(ref)
+        if not (repo and was and now and above(now.group(1), was.group(1))):
+            return refused("a line that does not go up from a version vX.Y.Z to a higher one, in a repository of the "
+                           "organization")
+        repo = repo.group(1)
+        try:
+            tags = tags_of(repo)
+        except (RuntimeError, OSError):
+            a.unread.append("the versions of %s" % repo)
+            return refused("GitHub did not answer about the versions of %s: rerun this job" % repo)
+        if ref not in tags.get(sha, ()):
+            a.unproved = True
+            return refused("commit %s is not the one of %s in %s" % (sha[:12], ref, repo))
+        silent = len(a.unread)
+        since, on_main = compared(a, repo, old_sha, sha), compared(a, repo, sha, MAIN)
+        if len(a.unread) > silent:
+            return refused("GitHub did not answer about the commits of %s: rerun this job" % repo)
+        if not on_main:
+            return refused("commit %s (%s) is not on main of %s" % (sha[:12], ref, repo))
+        if not since:
+            return refused("commit %s (%s) of %s does not hold the former one, %s" % (sha[:12], ref, repo, old_sha[:12]))
+        if not str(on_main.get("html_url")).startswith("https://github.com/%s/compare/" % repo):
+            a.unproved = True       # GitHub answered for another repository: this one was moved or renamed
+            return refused("%s was moved or renamed" % repo)
+    return True
 
 
 def needs(job):
@@ -2038,12 +2127,15 @@ def relaxations(a, base, head, exceptions):
     started = named_paths(texts, set(a.changed), tree=head, folders=cited - roots)
     under = lambda p, prefixes: "." in prefixes or any(  # noqa: E731
         p.lower() == x.lower() or p.lower().startswith(x.lower().rstrip("/") + "/") for x in prefixes if x != "")
+    followed = {p for p in a.changed if p in markets and follows_releases(a, base, head, p)}
+    for p in sorted(followed):
+        a.raise_to("ordinary", "%s: lines moved to versions published by the organization's repositories" % p, p)
     for p in sorted(a.changed):
         owners = [r for r in roots if r == "" or p.lower().startswith(r.lower() + "/")]
         owner = max(owners, key=len) if owners else None
         rel = None if owner is None else (p if owner == "" else p[len(owner) + 1:])
         link = any(t.objects.get(p, "").startswith("120000 ") for t in (base, head))
-        if (p in markets or p in started or link or under(p, declared)
+        if (p in markets - followed or p in started or link or under(p, declared)
                 or (rel is not None and rel.split("/")[0].lower() in PLUGIN_SENSITIVE)):
             a.raise_to("sensitive", "%s: a part of a plugin kept in the repository that runs or acts by itself "
                        "changes (manifest, hook, agent, server, monitor, executable, workflow, settings, a link, or "
@@ -3986,7 +4078,8 @@ def main_modes(argv=None):
     p.add_argument("--repo-id", type=int, default=0)
     p.add_argument("--today")
     p.add_argument("--online", action="store_true",
-                   help="check the pinned actions against their published versions (mode analyse; always in the others)")
+                   help="check the pinned actions and the lines of a marketplace against their published versions "
+                        "(mode analyse; always in the others)")
     p.add_argument("--private", action="store_true", help="the repository is private (mode analyse)")
     p.add_argument("--secrets-only", action="store_true",
                    help="with --tools in mode analyse: only gitleaks, on the commits from --base to --head (GH-69)")
