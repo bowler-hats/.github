@@ -1078,10 +1078,10 @@ class Core(unittest.TestCase):
                 self.assertEqual((a.level, a.blocks), (want, []), a.reasons)
 
     def test_judge_model_may_say_it_is_optional(self):
-        """The judge's model may be written `${{ vars.GARDE_JUDGE_MODEL || '' }}` (the variable is optional); any
-        other value of it, or an unknown key, stays a G11 block."""
-        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL }}"
-        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL || '' }}", False),
+        """The judge's model is written `${{ vars.GARDE_JUDGE_MODEL || '' }}` (the variable is optional), or without
+        its default; any other value of it, or an unknown key, stays a G11 block."""
+        old = "GARDE_JUDGE_MODEL: ${{ vars.GARDE_JUDGE_MODEL || '' }}"
+        for value, blocked in (("${{ vars.GARDE_JUDGE_MODEL }}", False),
                                ("${{ vars.GARDE_JUDGE_MODEL || 'x' }}", True), ("claude-haiku", True),
                                ("${{ secrets.GARDE_JUDGE_MODEL || '' }}", True)):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
