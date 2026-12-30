@@ -211,6 +211,16 @@ def git(repo, *args):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+class LockHeader(unittest.TestCase):
+    def test_renovate_can_read_and_raise_it(self):
+        """Renovate reads the command of the header: options with an equal sign only, and no fixed date, which would hide
+        every later version; the shared preset leaves these files to that reader alone (GH-139)."""
+        command = (HERE / "requirements.txt").read_text(encoding="utf-8").splitlines()[1]
+        self.assertIn(" --python-version=", command)
+        self.assertIn(" --output-file=before-after/requirements.txt", command)
+        self.assertNotIn("--exclude-newer", command)
+
+
 class Reference(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
