@@ -95,9 +95,9 @@ PRESET = "renovate-config.json"
 SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check.yml",
           ".github/workflows/version-plan.yml", ".github/workflows/version.yml", ".github/workflows/image-build.yml",
           ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
-          ".github/workflows/runner-choice.yml", "release/*",
+          ".github/workflows/runner-choice.yml", "release/*", ".github/workflows/before-after.yml", "before-after/*",
           "kit/template/tools/changie.sh"]
-SHARED_EXCEPT = ["release/tests/*", "release/README.md"]
+SHARED_EXCEPT = ["release/tests/*", "release/README.md", "before-after/tests/*", "before-after/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.
 REPO_CODE = re.compile(

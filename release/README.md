@@ -66,7 +66,7 @@ Building and publishing an image needs Docker with buildx, `skopeo`, `jq`, `git`
 
 The choice is made once per run: running the failed jobs again keeps it, even with `RUNNER_DOCKER=no` set since. A machine that stops after it was chosen leaves the build in the queue: start it again and the run goes on. After 24 hours, GitHub cancels the job that waits: run the failed jobs again; the image to publish is kept three days from its build, waiting included, and later the whole run starts again. If the machine cannot start, cancel the run, set `RUNNER_DOCKER=no` and run every job again; release a new version only when the image of that one is already published (a published version is never overwritten).
 
-`kit/image/` holds the workflows (check, release, weekly scan) of a repository that publishes an image, ready to copy: `private/` with this choice, `public/` without it. In a private repository, the jobs that come after `image` test the result they need (`if: ${{ !cancelled() && needs.image.result == 'success' }}`): `image.yml` skips its job `attest` there, and a skip can travel down a chain of `needs`.
+`kit/private/` holds the check of a private repository that publishes no image, with this choice. `kit/image/` holds the workflows (check, release, weekly scan) of a repository that publishes an image, ready to copy: `private/` with this choice, `public/` without it. In a private repository, the jobs that come after `image` test the result they need (`if: ${{ !cancelled() && needs.image.result == 'success' }}`): `image.yml` skips its job `attest` there, and a skip can travel down a chain of `needs`.
 
 A repository that publishes an image, on a push to the default branch, in this order:
 

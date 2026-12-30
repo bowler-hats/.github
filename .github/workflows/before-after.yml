@@ -1,0 +1,142 @@
+# Before/after of a pull request that changes what is displayed: the same screens of the base and of the branch merged
+# with it, whole pages, changed zones framed, in one page that GitHub opens in the browser (artifact, kept 7 days; its
+# link is in the run's summary). No model, no secret, read-only token, nothing committed, nothing published elsewhere.
+# It informs, it never judges: a screen that could not be compared, or a step that fails, is written at the top of the
+# summary and of the page, and the job still passes (a red check would hold every merge). Only a wrong call fails.
+# The pull request's own code runs here (its build, its server, its pages), as in the repository's tests: hence no secret
+# may ever be passed to this workflow. Scripts are read from this repository at the commit of this file. Calls, settings:
+# before-after/README.md.
+name: before-after
+on:
+  workflow_call:
+    inputs:
+      settings:
+        description: the repository's settings file (screens, how to build and serve them), relative to the repository
+        type: string
+        required: true
+      runner:
+        description: the runner, as JSON, the one the repository's own check already uses (`"ubuntu-26.04"` or `["self-hosted", "docker"]`), GitHub's by default; ignored in a public repository
+        type: string
+        default: '"ubuntu-26.04"'
+permissions: {}
+jobs:
+  before-after:
+    # The caller's runner in a private repository only, decided by GitHub before any machine takes the job.
+    runs-on: ${{ github.event.repository.private && fromJSON(inputs.runner) || 'ubuntu-26.04' }}
+    timeout-minutes: 40 # above the sum of the steps' own limits, which end in a warning and not in red
+    permissions:
+      contents: read
+    # The page of an older push is of no use. This cancels no check: only the latest run of a head counts.
+    concurrency:
+      group: before-after-${{ github.event.pull_request.number }}-${{ inputs.settings }}
+      cancel-in-progress: true
+    steps:
+      - name: Source of this workflow
+        id: src
+        env:
+          JOB: ${{ toJSON(job) }}
+        run: |
+          repo=$(jq -r '.workflow_repository // empty' <<<"$JOB")
+          sha=$(jq -r '.workflow_sha // empty' <<<"$JOB")
+          test "$repo" = bowler-hats/.github || { echo "::error::before/after defined in '$repo'"; exit 1; }
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit for the before/after ('$sha')"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: A pull request only
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          test "$EVENT" = pull_request || { echo "::error::before/after called on '$EVENT': a pull request only"; exit 1; }
+      - name: Scripts at the commit of this workflow
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bowler-hats/.github
+          ref: ${{ steps.src.outputs.sha }}
+          path: .common
+          sparse-checkout: before-after
+          persist-credentials: false
+      - name: Pull request merged with its base, both parents
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Does it change what is displayed?
+        id: touched
+        env:
+          SETTINGS: ${{ inputs.settings }}
+        run: |
+          any=$(timeout 60 node .common/before-after/compare.mjs --touched target HEAD^1 HEAD "target/$SETTINGS" | tail -n 1) || any=yes
+          test "$any" = no || any=yes # a settings file may print too, and an unreadable answer is not a no
+          echo "any=$any" >> "$GITHUB_OUTPUT"
+          test "$any" = yes || echo "Avant/après : aucun fichier d'affichage ne change." >> "$GITHUB_STEP_SUMMARY"
+      - name: Pinned tools
+        id: tools
+        if: steps.touched.outputs.any == 'yes'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          (cd .common/before-after && npm ci --ignore-scripts --no-audit --no-fund)
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r .common/before-after/requirements.txt
+      - name: Before and after
+        id: compare
+        if: steps.touched.outputs.any == 'yes'
+        env:
+          SETTINGS: ${{ inputs.settings }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TOOLS: ${{ steps.tools.outcome }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          rm -f "$out"/{summary.txt,page.html} "$RUNNER_TEMP"/before-after*.html
+          export PYTHON="$RUNNER_TEMP/venv/bin/python"
+          code=1
+          if [ "$TOOLS" = success ]; then
+            timeout -k 10 900 node .common/before-after/compare.mjs target HEAD^1 HEAD "target/$SETTINGS" "$out" && code=0 || code=$?
+          fi
+          if [ ! -s "$out/summary.txt" ]; then
+            [ "$code" != 0 ] || code=1 # a settings file that ends the tool itself
+            why="l'outil s'est arrêté (code $code)"
+            test "$TOOLS" = success || why="ses outils n'ont pas pu être installés"
+            echo "NON COMPARÉ : $why, voir le journal du job" > "$out/summary.txt"
+          fi
+          test -s "$out/page.html" || { echo '<!DOCTYPE html><meta charset="utf-8">'; cat "$out/summary.txt"; } > "$out/page.html"
+          # The name of the file says whether something needs a look: tools/pret.sh reads it.
+          name=before-after.html
+          if [ "$code" != 0 ]; then
+            name=before-after-to-check.html
+            echo "::warning title=Avant/après::Un écran n'a pas pu être comparé ou reste à regarder : voir le résumé."
+          fi
+          mv "$out/page.html" "$RUNNER_TEMP/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: The page
+        id: page
+        if: steps.touched.outputs.any == 'yes'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/${{ steps.compare.outputs.name }}
+          archive: false
+          retention-days: 7
+          overwrite: true
+      - name: Summary
+        if: ${{ !cancelled() && steps.touched.outputs.any == 'yes' }}
+        env:
+          URL: ${{ steps.page.outputs.artifact-url }}
+        run: |
+          { if [ -n "$URL" ]; then printf '## [Voir avant et après](%s)\n\n' "$URL"; else printf "La page n'a pas pu être déposée.\n\n"; fi
+            echo '````text'
+            tr -d '`' < "$RUNNER_TEMP/out/summary.txt" | cut -c1-600
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"

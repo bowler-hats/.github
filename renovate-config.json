@@ -2,8 +2,9 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Shared Renovate preset of the organization. A repository extends it with \"github>bowler-hats/.github:renovate-config\" and keeps in its own renovate.json what is its own: merge hours, exceptions, extra managers.",
-    "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
+    "Package updates wait 3 days after their release, security fixes included; npm itself holds the same delay through .npmrc. Undated registries cannot be held by that delay: their updates never merge by themselves; nor can a moved action tag, short or full (an action dates from its commit, which its author sets): it never merges by itself either. Non-major updates are grouped once a week and merge by themselves once the checks are green; majors and security fixes never merge by themselves. Renovate merges by itself rather than the platform, so the merge hours a repository sets (automergeSchedule) hold.",
     "Two pieces of config:best-practices are taken: a pull request from Renovate when a repository's own Renovate file uses a deprecated option (configMigration), and a package without a release for a year marked as abandoned (abandonments). The others are left out: digest pins are already here; lock file maintenance is already on, with its weekly schedule (maintainLockFilesWeekly would add nothing); security:minimumReleaseAgeNpm would weaken the delay set here, which covers every package, by dropping it for pin, replacement, bump and lock file updates; pinDevDependencies would open pin pull requests that merge on their own, without the delay.",
+    "What every repository would otherwise repeat is set here: Paris time; npm 11, the major that Node 26 gives the workflows (raise it here when Node ships a newer one); compiled Python requirements (header written with --output-file=, which pip-compile needs) read by pip-compile alone; Dockerfile versions announced by a \"# renovate:\" comment; an image default repeated in .env.example as \"# X_IMAGE=name:tag@sha256:...\"; this organization's own images, never raised by Renovate (their releases write them).",
     "ignorePaths replaces the list of config:recommended, which also skips every test, tests and __tests__ folder: the tools a repository's tests install are dependencies like the others, and nobody would see them age."
   ],
   "extends": [
@@ -11,7 +12,8 @@
     "docker:pinDigests",
     "helpers:pinGitHubActionDigests",
     ":configMigration",
-    "abandonments:recommended"
+    "abandonments:recommended",
+    "customManagers:dockerfileVersions"
   ],
   "ignorePaths": [
     "**/node_modules/**",
@@ -22,25 +24,47 @@
     "**/.mise/locks/**",
     "**/.config/mise/locks/**"
   ],
-  "timezone": "UTC",
+  "timezone": "Europe/Paris",
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
   "platformAutomerge": false,
   "constraints": {
-    "npm": ">=11.10.0"
+    "npm": "^11.10.0"
   },
   "vulnerabilityAlerts": {
     "minimumReleaseAge": "3 days",
     "automerge": false,
     "labels": [
       "security"
-    ]
+    ],
+    "rangeStrategy": "bump"
   },
   "lockFileMaintenance": {
     "enabled": true,
     "minimumReleaseAge": null,
     "automerge": false
   },
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/(^|/)([^/]*[-_.])?requirements([-_.][^/]*)?\\.txt$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "An image default repeated as a comment in .env.example: raised with the compose file, in the same pull request.",
+      "managerFilePatterns": [
+        "/(^|/)\\.env\\.example$/"
+      ],
+      "matchStrings": [
+        "# [A-Z_]+_IMAGE=(?<depName>[a-z0-9./-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "description": "Non-major updates, grouped once a week, merged by themselves once green.",
@@ -85,6 +109,20 @@
       "enabled": false
     },
     {
+      "description": "GitHub Actions in a group of their own: in a product repository they deliver nothing, so they merge without a version number even while an update that delivers is waiting for one.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "groupName": "GitHub Actions"
+    },
+    {
       "description": "Shared workflows and actions of this organization: grouped once a week, apart from third-party updates.",
       "matchPackageNames": [
         "bowler-hats/.github"
@@ -95,7 +133,7 @@
       ]
     },
     {
-      "description": "A GitHub Action or a reusable workflow whose full version tag now points to another commit (a moved tag, the shape of a tag hijack): one group for all of them, raised at any time, never merged by itself. The release age of an action counts from its commit date, which its author sets, so the delay does not protect actions.",
+      "description": "A GitHub Action or a reusable workflow whose version tag (short or full) now points to another commit (a moved tag, the shape of a tag hijack): one group for all of them, raised at any time, never merged by itself. The release age of an action counts from its commit date, which its author sets, so the delay does not protect actions.",
       "matchManagers": [
         "github-actions"
       ],
@@ -106,7 +144,7 @@
       "matchUpdateTypes": [
         "digest"
       ],
-      "matchCurrentValue": "/^v?\\d+\\.\\d+\\.\\d+$/",
+      "matchCurrentValue": "/^v?\\d+(\\.\\d+)*$/",
       "groupName": "moved action tags",
       "schedule": [
         "at any time"
@@ -132,6 +170,24 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
+      "description": "Images of a Dockerfile, a compose file or .env.example (tests apart) in a weekly group of their own: they are what a repository delivers, so a new image waiting for its version number does not hold the other updates.",
+      "matchFileNames": [
+        "**/Dockerfile",
+        "**/Dockerfile.*",
+        "**/{docker-,}compose*.{yml,yaml}",
+        "**/.env.example",
+        "!**/tests/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "groupName": "images"
+    },
+    {
       "description": "Docker registries other than Docker Hub (ghcr.io, mcr.microsoft.com...) give Renovate no release date, so the default timestamp-required would hold their updates forever: they are raised without an age check and never merge by themselves; merge them no earlier than 3 days after the upstream release.",
       "matchDatasources": [
         "docker"
@@ -143,6 +199,31 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "groupName": "undated images",
       "automerge": false
+    },
+    {
+      "description": "A new minor version of a language in an image (python, rust) changes what the code runs on: in a group of its own, never merged by itself.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "python",
+        "rust"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "groupName": "language runtimes",
+      "automerge": false
+    },
+    {
+      "description": "Images published by this organization's repositories: their own releases write the version and digest.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/bowler-hats/**"
+      ],
+      "enabled": false
     }
   ],
   "logLevelRemap": [

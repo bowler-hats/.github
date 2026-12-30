@@ -897,9 +897,9 @@ class KitVersionCall(unittest.TestCase):
                 self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
 
 
-class KitImage(unittest.TestCase):
-    """GH-108: the workflows of kit/image/, copied over the template, are not blocked by the guard; the public form is
-    not read as a computed runner."""
+class KitVariants(unittest.TestCase):
+    """GH-108, GH-140: the workflows of kit/private/ and kit/image/, copied over the template, are not blocked by the
+    guard; the public form is not read as a computed runner."""
 
     def test_copied_over_the_template(self):
         kit = os.path.join(ROOT, "kit")
@@ -919,9 +919,10 @@ class KitImage(unittest.TestCase):
         for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
             with open(path, encoding="utf-8") as f:
                 shared[".github/workflows/" + os.path.basename(path)] = f.read()
-        for kind in ("public", "private"):
+        for folder in ("image/public", "image/private", "private"):
+            kind = os.path.basename(folder)
             for over in (False, True):
-                with self.subTest(kind=kind, over_the_template=over), tempfile.TemporaryDirectory() as tmp, \
+                with self.subTest(folder=folder, over_the_template=over), tempfile.TemporaryDirectory() as tmp, \
                         mock.patch.object(garde, "github", side_effect=OSError("offline")):
                     gd = garde_dir(tmp)      # with its history: the calls are read at the commit they are pinned to
                     write_tree(gd, shared)
@@ -930,7 +931,7 @@ class KitImage(unittest.TestCase):
                     base = {".github/workflows/ci.yml": None}
                     if over:
                         base.update(filled(os.path.join(kit, "template"), pin))
-                    head = {**base, **filled(os.path.join(kit, "image", kind), pin)}
+                    head = {**base, **filled(os.path.join(kit, folder), pin)}
                     repo, first, last, name = build(tmp, {"base": base, "head": head}, kind)
                     a = garde.analyse(repo, first, last, name, REPO_ID, gd, TODAY, private=kind == "private")
                     self.assertEqual(a.blocks, [])

@@ -18,18 +18,18 @@
 #      it through the API at that exact head, the pull request's body as commit message; the guard's jobs must have run
 #      on GitHub's own runners. In a public repository, the
 #      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
-#      guard's `verrou` or `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
+#      guard's `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
 #      hold the queue.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
-# A sensitive pull request stops at step 6 on `verrou` (exit 3), and so does a judged one on `juge` when the judge
+# A sensitive pull request stops at step 6 on `juge` (exit 3), and so does a judged one when the judge
 # objects or gives no verdict (GH-100: the owner signs it the same way), after posting on it, once, a comment with the approval
 # link of the pull request at its head (the `page` of garde/approvers.json on the default branch of PRET_GARDE; no
 # approval line in it; not posted again when a comment already holds that exact link): show the owner the judge's
 # opinion, which the script prints, the guard's summary and that link; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun
-# the job that failed (`verrou` or `juge`) once the guard's run is finished, and run this script again (the head
-# stays the same).
+# the job `juge` once the guard's run is finished, and run this script again (the head stays the same, unless the
+# base moved: the guard then carries the signature to the updated head when it finds the same change, GH-115).
 #
 # Usage: tools/pret.sh [pull request number]        (default: the open pull request of the current branch)
 # Settings, from tools/pret.conf (bash), the environment winning:
@@ -380,6 +380,21 @@ push_ready() {
 
 runs() { api "repos/$repo/commits/$head/check-runs?per_page=100"; }
 
+# The page of the organization's before/after (`before-after/README.md` of PRET_GARDE) for this head, when there is one:
+# printed for the session to show the owner. Never stops the script.
+before_after() {
+  local name found="" url
+  for name in before-after.html before-after-to-check.html; do
+    found+=$(api "repos/$repo/actions/artifacts?name=$name&per_page=100" 2>/dev/null) || { say "could not look for the before and after of what is displayed: see the run's summary"; return 0; }
+  done
+  url=$(jq -rs --arg r "https://github.com/$repo" --arg h "$head" \
+          '[.[].artifacts[] | select(.workflow_run.head_sha == $h and (.expired | not))] | max_by(.id) // empty
+           | "\($r)/actions/runs/\(.workflow_run.id)/artifacts/\(.id)"
+             + (if .name == "before-after-to-check.html" then " (not everything could be compared: look at its top)" else "" end)' \
+          <<<"$found" 2>/dev/null) || return 0
+  [ -z "$url" ] || say "before and after of what is displayed: $url"
+}
+
 # The approval link of the pull request at its head, from the `page` the guard reads (garde/approvers.json on the
 # default branch of PRET_GARDE), posted once on the pull request so that the owner finds it there; the comment holds
 # no approval line. Sets `link` (empty when the page or the repository id cannot be read); never stops the script.
@@ -435,7 +450,7 @@ rerun_job() {
     run=$(api "repos/$repo/check-runs/$id") || die "cannot read check run $id"
     if [ "$(jq -r .status <<<"$run")" = completed ]; then
       if out=$(api -X POST "repos/$repo/actions/jobs/$id/rerun" 2>&1); then break; fi
-      # GitHub refuses while another job of the same workflow run (garde, verrou) still runs.
+      # GitHub refuses while another job of the same workflow run (garde) still runs.
       case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
     fi
     over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
@@ -556,7 +571,7 @@ wait_checks() {
     pending=$(jq -r '([.check_runs[] | select(.status != "completed" or .stale)] | length) + .running' <<<"$data")
     failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
-    # The guard's jobs that wait for the owner's signature: verrou (sensitive), juge (judged, GH-100).
+    # The guard's job that waits for the owner's signature: juge (verrou, its lock's former job, is still understood).
     case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
     # 5. A juge that did not ask the model because the pull request was a draft is rerun once, now that it is ready:
     # the guard asks on that rerun. One that answered on this head is never rerun, whatever it gave: the guard asks
@@ -584,6 +599,7 @@ wait_checks() {
       guard_hosted "$data" # before the owner is asked too: the judge's opinion comes from these jobs
       if [ -n "$owner" ]; then
         approval_link
+        before_after
         judge_opinion "$data"
         stop "pull request #$n waits for the owner's signature (${owner// / and } failed: sensitive, or judged with the judge's objection or no verdict): show the owner the judge's opinion above, in plain words, the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job ${owner// / and } once the guard's run is finished, and run this script again" 3
       fi
@@ -599,6 +615,7 @@ for round in 1 2 3; do
   update_and_release
   push_ready
   wait_checks
+  before_after
   # The commit message is the pull request's body, read now (it may have been edited while the checks ran): without
   # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer
   # read); an empty body leaves that default.

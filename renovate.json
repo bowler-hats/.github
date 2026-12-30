@@ -3,14 +3,6 @@
   "extends": [
     "github>bowler-hats/.github:renovate-config"
   ],
-  "pip_requirements": {
-    "enabled": false
-  },
-  "pip-compile": {
-    "managerFilePatterns": [
-      "/^garde/requirements\\.txt$/"
-    ]
-  },
   "customManagers": [
     {
       "customType": "regex",

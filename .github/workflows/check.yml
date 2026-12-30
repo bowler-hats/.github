@@ -4,8 +4,8 @@
 # this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and public
 # attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request is the
 # one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and those of
-# the release scripts; `check` always runs and fails unless every job it needs passed (a skipped required check would
-# count as passed). Read-only token; no secret.
+# the release scripts; `before-after`, the tests of the before/after of displayed changes; `check` always runs and
+# fails unless every job it needs passed (a skipped required check would count as passed). Read-only token; no secret.
 name: check
 on:
   pull_request:
@@ -46,8 +46,28 @@ jobs:
         env:
           GARDE_TOOLS: ${{ runner.temp }}/garde-tools
         run: '"$GARDE_TOOLS/venv/bin/python" -m unittest discover -s release/tests -v'
+  before-after:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Tests of the before/after (reference sites with a known change)
+        run: |
+          (cd before-after && npm ci --ignore-scripts --no-audit --no-fund)
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r before-after/requirements.txt
+          export CHROME=/usr/bin/google-chrome PYTHON="$RUNNER_TEMP/venv/bin/python"
+          "$PYTHON" -m unittest discover -s before-after/tests -v
   check:
-    needs: [common, version, tests]
+    needs: [common, version, tests, before-after]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

@@ -1144,7 +1144,8 @@ class Workflows(unittest.TestCase):
                           "publish": {"contents": "read", "packages": "write"},
                           "attest": {"packages": "write", "id-token": "write", "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
-            "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}}}
+            "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}},
+            "before-after.yml": {"before-after": {"contents": "read"}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
     SECRETS = {"runner-choice.yml": "RUNNER_STATUS_TOKEN"}
 
@@ -1187,7 +1188,8 @@ class Workflows(unittest.TestCase):
         sources += [os.path.join(ROOT, "kit", "template", ".github", "workflows", f)
                     for f in os.listdir(os.path.join(ROOT, "kit", "template", ".github", "workflows"))]
         sources += glob.glob(os.path.join(ROOT, "kit", "image", "*", ".github", "workflows", "*.yml"))
-        sources.append(os.path.join(RELEASE, "README.md"))
+        sources += glob.glob(os.path.join(ROOT, "kit", "private", ".github", "workflows", "*.yml"))
+        sources += [os.path.join(RELEASE, "README.md"), os.path.join(ROOT, "before-after", "README.md")]
         for path in sources:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
@@ -1241,7 +1243,7 @@ class Workflows(unittest.TestCase):
                     self.assertIn("ref: ${{ steps.src.outputs.sha }}\n", own)
                     self.assertIn("path: .common\n", own)
                     self.assertEqual(body.count("persist-credentials: false"), body.count("actions/checkout@"))
-                    for script in re.findall(r"\.common/([\w./-]+\.(?:sh|py))", body):
+                    for script in re.findall(r"\.common/([\w./-]+\.(?:sh|py|mjs))", body):
                         self.assertTrue(os.path.isfile(os.path.join(ROOT, script)), script)
 
     def test_writing_jobs_check_their_event(self):
@@ -1401,7 +1403,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(permissions(jobs(text)["version"]), {"contents": "write"})
         check = read("check.yml")
         self.assertIn("uses: $/.github/workflows/version-check.yml\n    permissions:\n", check)
-        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests\]\n    if: \$\{\{ always\(\) \}\}\n")
+        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests, before-after\]\n    if: \$\{\{ always\(\) \}\}\n")
 
 
 class RunnerChoice(unittest.TestCase):
