@@ -270,6 +270,23 @@ class NewRepo(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout), (0, ""), args)
             self.assertFalse(os.path.exists(os.path.join(self.dir, "CHANGELOG.md")))
 
+    def test_a_repository_that_says_it_has_no_versions_and_keeps_them(self):
+        self.fill(PUBLIC + ("--image",))
+        self.finish()
+        self.write("tools/pret.conf", "NOT_DELIVERED='.'\n")
+        said = self.run_script("--check", "public", self.dir).stdout
+        for x in ("to remove: CHANGELOG.md ", "to remove: .changes ", "to remove: tools/changie.sh ", "to remove: .github/workflows/release.yml ",
+                  "version-check.yml is called", "image.yml is called"):
+            self.assertIn(x, said)
+
+    def test_check_raises_nothing_false_on_an_older_repository(self):
+        self.fill(PUBLIC)
+        self.finish()
+        self.write("dev/tests/node_modules/x/CHANGELOG.md", "x\n")
+        self.write(".github/workflows/ci.yml", "# Never a self-hosted runner here\n" + self.read(".github/workflows/check.yml"))
+        os.remove(os.path.join(self.dir, ".github/workflows/check.yml"))
+        self.assertEqual(self.run_script("--check", "public", self.dir).stdout, "")
+
     def test_the_instructions_of_a_private_repository_are_seen_in_a_public_one(self):
         self.fill(PRIVATE)
         self.finish()

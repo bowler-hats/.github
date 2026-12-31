@@ -221,15 +221,25 @@ def lacking(kind, folder):
     found = []
     # without-versions.py takes these out of a repository that delivers nothing, and says so there.
     versions = not re.search(rb"(?m)^NOT_DELIVERED='\.'$", read("tools/pret.conf") or b"")
-    if not versions:
-        kit = {p: v for p, v in kit.items() if not re.match(r"\.chang(ie|es)|CHANGELOG\.md$|tools/changie\.sh$|\.github/workflows/release\.yml$", p)}
     folder_of = os.path.join(folder, ".github", "workflows")
     workflows = {".github/workflows/" + n: read(".github/workflows/" + n) or b"" for n in
                  (sorted(os.listdir(folder_of)) if os.path.isdir(folder_of) else [])}
+    workflows = {p: re.sub(rb"(?m)(^|\s)#.*$", b"", text) for p, text in workflows.items()}  # what runs, not what is said of it
+    def called(name):
+        return any(b"/" + name + b".yml@" in text for text in workflows.values())
+    if not versions:
+        gone = re.compile(r"\.changie\.yaml$|\.changes(/|$)|CHANGELOG\.md$|tools/changie\.sh$|\.github/workflows/release\.yml$")
+        kit = {p: v for p, v in kit.items() if not gone.match(p)}
+        found += ["to remove: %s (tools/pret.conf says that nothing here takes a version)" % p for p in
+                  (".changes", ".changie.yaml", ".github/workflows/release.yml", "CHANGELOG.md", "tools/changie.sh")
+                  if os.path.lexists(os.path.join(folder, p))]
+        found += ["to merge: %s.yml is called, but tools/pret.conf says that nothing here takes a version" % n.decode()
+                  for n in (b"version-check", b"image-build", b"image") if called(n)]
     if public:  # its notes are in its companion; code may live under dev/
         kit = {p: v for p, v in kit.items() if not p.startswith("dev/") and p != "passation.conf"}
         notes = sorted(os.path.relpath(os.path.join(b, n), folder) for b, _, names in os.walk(os.path.join(folder, "dev"))
-                       for n in names if n.lower().endswith(".md") and n.lower() != "readme.md")
+                       for n in names if n.lower().endswith((".md", ".markdown")) and n.lower() != "readme.md"
+                       and "node_modules" not in b.split(os.sep))
         found += ["to remove: %s (maintainers' notes: they live in the private companion)" % p
                   for p in notes + ["passation.conf"] if os.path.lexists(os.path.join(folder, p))]
         if not re.search(rb"(?m)^Language case: ", read("CLAUDE.md") or b""):
@@ -240,7 +250,10 @@ def lacking(kind, folder):
         found.append("to add: .github/workflows/scan.yml")
     for path, (data, _) in sorted(kit.items()):
         there = read(path)
-        if there is None:
+        if path == ".github/workflows/check.yml" and (there or called(b"common-check")):  # an older repository names it otherwise
+            found += ["to merge: %s does not call the %s check" % ("no workflow" if there is None else path, n)
+                      for n in ("common", "version") if (n == "common" or versions) and not called(n.encode() + b"-check")]
+        elif there is None:
             found.append("to add: " + path)
         elif path in PROGRAMS and there != data:
             found.append("to merge: %s (not the kit's)" % path)
@@ -248,10 +261,6 @@ def lacking(kind, folder):
             rules = {x.strip() for x in there.splitlines()}
             found += ["to merge: %s lacks %s" % (path, x.decode()) for x in data.splitlines()
                       if x.strip() and not x.startswith(b"#") and x.strip() not in rules]
-        elif path == ".github/workflows/check.yml" and b"/common-check.yml@" not in there:
-            found.append("to merge: %s does not call the common check" % path)
-        elif path == ".github/workflows/check.yml" and versions and b"/version-check.yml@" not in there:
-            found.append("to merge: %s does not call the version check" % path)
         elif path.endswith(".json") and not holds(settings(there), settings(data)):
             found.append("to merge: %s lacks a setting of the kit" % path)
         elif path == "CLAUDE.md" and not companion and data[data.index(b"<!-- garde -->"):].strip() not in there:

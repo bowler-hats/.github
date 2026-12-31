@@ -1,6 +1,6 @@
 # Changelog
 
-Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences. X moves when something breaks, Y when something is added, Z when something is fixed.
+Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
 ## v1.13.0 (2026-12-31)
 A stack delivered by `deliver.yml` can carry its own seccomp profile: the file its compose names (`seccomp=./name.json`) is delivered next to it under a name holding its digest, and anything else in the artifact stays out. The guard now asks for the owner's signature when such a profile is added or its content changes, when `security_opt` comes from a variable, and reads the stacks kept under `.github/`.

@@ -59,6 +59,10 @@ class WithoutVersions(unittest.TestCase):
         conf = subprocess.run(["bash", "-c", '. "$1"; echo "$NOT_DELIVERED|$PRET_REQUIRED"', "_",
                                os.path.join(self.root, "tools/pret.conf")], capture_output=True, text=True, timeout=30)
         self.assertEqual(conf.stdout.strip(), ".|check garde juge")
+        self.assertNotIn("fragment", read(self.root, "tools/pret.conf"))
+        if os.path.exists(os.path.join(self.root, "dev")):
+            self.assertNotRegex(read(self.root, "dev/AVANCEMENT.md"), "changie|CHANGELOG")
+            self.assertIn("`tools/pret.sh`", read(self.root, "dev/AVANCEMENT.md"))
         before = tree(self.root)
         again = self.go()
         self.assertEqual((again.returncode, tree(self.root)), (0, before), again.stderr)
@@ -97,6 +101,24 @@ class WithoutVersions(unittest.TestCase):
         with open(os.path.join(self.root, ".changes", "v1.0.0.md"), "w", encoding="utf-8") as f:
             f.write("## v1.0.0 (2026-01-01)\n")
         self.refused("already published")
+
+    def test_refused_when_the_changelog_holds_a_version(self):
+        self.copy()
+        for title in ("## v2.0.0 (2026-01-01)", "## [1.2.3] - 2025-01-01", "## 0.1"):
+            with open(os.path.join(self.root, "CHANGELOG.md"), "w", encoding="utf-8") as f:
+                f.write("# Changelog\n\n%s\n\nText.\n" % title)
+            self.refused("already published")
+
+    def test_refused_when_the_readme_still_leads_to_the_releases(self):
+        self.copy()
+        with open(os.path.join(self.root, "README.md"), "a", encoding="utf-8") as f:
+            f.write("Ce qui change : [versions](../../releases).\n")
+        self.refused("README.md")
+
+    def test_a_public_repository_has_no_backlog(self):
+        self.copy()
+        shutil.rmtree(os.path.join(self.root, "dev"))
+        self.assertEqual(self.go().returncode, 0)
 
     def test_refused_when_a_file_is_not_the_kit_s(self):
         self.copy()

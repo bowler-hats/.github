@@ -47,4 +47,4 @@ Do it in a pull request that delivers nothing. `.changes/vX.Y.Z.md`, named after
 
 No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
 
-`tests/` holds the tests of `pret.sh`, of `repo-settings.sh`, of `without-versions.py` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.
+`tests/` holds the tests of `pret.sh`, of `repo-settings.sh`, of `new-repo.py`, of `without-versions.py` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.

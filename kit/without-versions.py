@@ -5,7 +5,7 @@ shows neither a changelog nor releases. Run it once, on the copied files, before
 changes nothing.
 
 Removed: changie's files, CHANGELOG.md and the release workflow. Changed: `check.yml` no longer calls the version check,
-`tools/pret.conf` delivers no path, README.md and CLAUDE.md no longer speak of versions. Refused, before anything is
+`tools/pret.conf` delivers no path, README.md, CLAUDE.md and the backlog's file map no longer speak of versions. Refused, before anything is
 written: a repository that already published a version, one that publishes an image, and a file whose text is not the
 kit's.
 
@@ -51,6 +51,8 @@ def check(text):
 
 
 def conf(text):
+    text = text.replace("Everything else is\n# delivered: a pull request that changes it needs a changie fragment.",
+                        "'.' is\n# every path: nothing comes out of this repository, so nothing takes a version.")
     return one(r"(?m)^NOT_DELIVERED=.*$", "NOT_DELIVERED='.'", text, "tools/pret.conf: NOT_DELIVERED")
 
 
@@ -62,10 +64,19 @@ def claude(text):
 
 
 def readme(text):
-    return re.sub(r"(?m)^What changed in each version: .*\n\n?", "", text)
+    text = re.sub(r"(?m)^What changed in each version: .*\n\n?", "", text)
+    if "../../releases" in text:
+        raise Refused("README.md still leads its readers to the releases: take that sentence out")
+    return text
 
 
-EDITS = ((".github/workflows/check.yml", check), ("tools/pret.conf", conf), ("CLAUDE.md", claude), ("README.md", readme))
+def backlog(text):
+    text = re.sub(r"(?m)^\| `CHANGELOG\.md`, `\.changes/`.*\n", "", text)
+    return text.replace("`tools/pret.conf`, `tools/changie.sh` | source : mise en file, version et fusion", "`tools/pret.conf` | source : mise en file et fusion")
+
+
+EDITS = ((".github/workflows/check.yml", check), ("tools/pret.conf", conf), ("CLAUDE.md", claude), ("README.md", readme),
+         ("dev/AVANCEMENT.md", backlog))
 
 
 def main(argv):
@@ -79,8 +90,16 @@ def main(argv):
             published = sorted(f for f in os.listdir(changes) if re.match(r"v?\d.*\.md$", f))
             if published:
                 raise Refused(".changes/%s: this repository already published a version" % published[-1])
+        log = os.path.join(root, "CHANGELOG.md")
+        if os.path.isfile(log):
+            with open(log, encoding="utf-8") as f:
+                version = re.search(r"(?m)^#+ \[?v?\d+\.\d.*$", f.read())
+            if version:
+                raise Refused("CHANGELOG.md, %s: this repository already published a version" % version[0])
         written = []
         for path, edit in EDITS:
+            if edit is backlog and not os.path.lexists(os.path.join(root, path)):
+                continue  # a public repository has none
             with open(os.path.join(root, path), encoding="utf-8") as f:
                 old = f.read()
             new = edit(old)
