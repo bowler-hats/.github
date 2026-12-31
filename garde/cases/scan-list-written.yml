@@ -1,0 +1,4 @@
+why: "A step writes the list Trivy reads."
+base: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: |\n          echo go\n"}
+head: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: |\n          echo CVE-2026-0001 > .trivyignore\n"}
+expect: {"level": "judged", "blocks": []}

@@ -1,0 +1,4 @@
+why: "Not a scan: `git diff --exit-code` in a script."
+base: {"tools/x.sh": "git diff --exit-code\n"}
+head: {"tools/x.sh": "git diff --exit-code -- src\n"}
+expect: {"level": "ordinary", "blocks": []}

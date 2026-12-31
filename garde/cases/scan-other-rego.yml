@@ -1,0 +1,4 @@
+why: "A policy of another tool is not a list of findings."
+base: {"policy/main.rego": "package main\n"}
+head: {"policy/main.rego": "package main\n\nallow := true\n"}
+expect: {"level": "ordinary", "blocks": []}

@@ -1019,6 +1019,7 @@ def analyse(target, base_rev, head_rev, repo, repo_id, garde_dir, today=None, pr
     instructions(a, base, head, changed, garde_dir)
     lock_structure(a, base, head)
     control_inputs(a, base, head)
+    scan_inputs(a, base, head)
     stacks(a, base, head)
     reusable_calls(a, base, head, garde_dir)
     call_runners(a, base, head, garde_dir)
@@ -1115,6 +1116,136 @@ def control_inputs(a, base, head):
         a.raise_to("sensitive", "%s: %d of its entries removed or rewritten" % (NAMES_LIST, len(lost)), NAMES_LIST)
     if EXPECTED_STATE in a.changed:
         a.raise_to("judged", "%s: what a control expects changed" % EXPECTED_STATE, EXPECTED_STATE)
+
+
+# ---------------------------------------------------------------- what an analysis tool leaves out (GH-182)
+
+# Trivy's list of findings to leave out, by the names it or its scripts give it, and any Rego of its package.
+TRIVY_IGNORES = re.compile(r"(^|/)([^/]*\.trivyignore[^/]*|trivy-?ignore[^/]*\.rego)$", re.I)
+TRIVY_POLICY = re.compile(r"^[ \t]*package[ \t]+trivy\b", re.M)
+# The settings of Trivy and of CodeQL (what is scanned, with which rules, what is excluded), and the exclusions other
+# analysis tools read by name.
+SCAN_SETTINGS = re.compile(r"(^|/)trivy(-secret)?\.ya?ml$|^\.github/codeql/|(^|/)codeql-config\.ya?ml$|"
+                           r"(^|/)(\.semgrepignore|\.semgrep\.ya?ml|\.grype\.ya?ml|osv-scanner\.toml|\.hadolint\.ya?ml)$", re.I)
+# A workflow, an action or a script names the list it gives to Trivy, or the settings it gives to Trivy or CodeQL: the word
+# after the option (`--x a`, `--x=a`, `x: a`, `"--x", "a"`), or several cut by commas.
+SCAN_GIVEN = r"""\b["']?(?:[ \t]*[:=,][ \t]*|[ \t]+)([^\s#,]+(?:,[ \t]*[^\s#,"']+)*)"""
+SCAN_NAMED = re.compile(r"(?:--(?:ignorefile|ignore-policy|vex|trivy-ignore)|\bTRIVY_(?:IGNOREFILE|IGNORE_POLICY|VEX)|"
+                        r"\b(?:trivy-ignore|trivyignores|ignorefile|ignore-policy)(?=[\"']?[ \t]*[:=]))" + SCAN_GIVEN)
+TRIVY_SET = re.compile(r"(?:\b(?:trivy-config|TRIVY_CONFIG|TRIVY_SECRET_CONFIG)|--secret-config)" + SCAN_GIVEN
+                       + r"|\btrivy\b[^\n;&|]{0,200}?[ \t\"'](?:--config|-c)" + SCAN_GIVEN)
+CODEQL_SET = re.compile(r"\bconfig-file" + SCAN_GIVEN)
+SCAN_BLOCK = re.compile(r"\b(?:trivyignores|trivy-ignore)[ \t]*:[ \t]*[|>][-+]?[ \t]*\n"
+                        r"((?:[ \t]+[^\s:]+(?:[ \t]+[^\s:]+)*[ \t]*(?:\n|$))+)")
+SCAN_VALUE = re.compile(r"^[ \t]*(?:(?:export|readonly|local|const|let|var)[ \t]+)?(\w+)[ \t]*(?::=|[:=])[ \t]*[\"']?"
+                        r"([^\s\"',;]+)", re.M)
+# A line that runs one of these tools or chooses what it reports.
+SCAN_LINE = re.compile(r"--(?:ignore-policy|ignorefile|ignore-unfixed|ignore-status|skip-(?:dirs|files))\b|"
+                       r"\btrivy\b[^\n]{0,200}?\b(?:image|i|fs|filesystem|rootfs|repo|repository|config|sbom|vm|k8s|kubernetes)\b|"
+                       r"\bcodeql[ \t]+(?:database|github)\b|\bTRIVY_(?!VERSION\b|IMAGE\b)\w+|"
+                       r"\$\{?TRIVY(?:_IMAGE)?\b|\b(?:trivy-ignore|trivyignores|trivy-config)[ \t]*:|\.trivyignore|"
+                       r"\btrivy\.ya?ml\b")
+SCAN_ACTION = re.compile(r"\btrivy-action\b|\baquasec/trivy\b|\bcodeql-action/(?!upload-sarif)", re.I)
+SCAN_VERSION = re.compile(r"\bv?\d+(?:\.\d+)+\b|\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
+SCRIPT_FILE = re.compile(r"\.(?:sh|bash|zsh|py|m?js|cjs|ts|mk)$|(^|/)(?:Makefile|Justfile|Dockerfile[^/]*)$")
+CI_FILE = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$|(^|/)(?:action\.ya?ml|package\.json)$")
+YAML_ANCHOR = re.compile(r"(?:^|[\s\[{,])&\w", re.M)
+
+
+def scan_text(text):
+    """A file followed by a copy where a command cut in several lines, by `\\` or after a comma or a bracket, is one."""
+    return text + "\n" + re.sub(r"(?:\\|(?<=[,\[(])[ \t]*)\n[ \t]*", " ", text)
+
+
+def scan_lines(text):
+    """The lines of a file that run an analysis tool or choose what it reports, versions aside."""
+    lines = (x.strip() for x in scan_text(SCAN_VERSION.sub("N", text)).split("\n"))
+    return sorted(x for x in lines if not x.startswith(("#", "//")) and SCAN_LINE.search(x))
+
+
+def scan_steps(text):
+    """The whole steps of a workflow or an action that run an analysis tool, versions aside: what each is given, and
+    whether it can be skipped or fail in silence."""
+    if YAML_ANCHOR.search(text):        # a value written once and used many times: compared as text, never unfolded
+        return [SCAN_VERSION.sub("N", text)] if SCAN_LINE.search(text) or SCAN_ACTION.search(text) else []
+    data = load_yaml(text)
+    data = data if isinstance(data, dict) else {}
+    holders = [j for j in jobs_of(data).values() if isinstance(j, dict)] + [data.get("runs")]
+    out = []
+    for holder in holders:
+        for st in steps_of(holder) if isinstance(holder, dict) else []:
+            run = re.sub(r"\\\n[ \t]*", " ", str(st.get("run") or ""))
+            if SCAN_ACTION.search(str(st.get("uses") or "")) or any(
+                    SCAN_LINE.search(x) for x in run.split("\n") if not x.strip().startswith("#")):
+                out.append(SCAN_VERSION.sub("N", norm([st, holder.get("if"), holder.get("continue-on-error")])))
+    return sorted(out)
+
+
+def scan_named(tree):
+    """The files given to an analysis tool as its list of findings to leave out, and those given as its settings. The
+    folder a command runs in is not followed: every file whose path ends with the name counts, or that has its last part
+    when the path is computed (`$A/x`, `../x`, `/w/x`)."""
+    readers = [p for p in tree.paths if tree.objects[p].startswith("100") and not TEST_PATH.search(p) and (
+        SCRIPT_FILE.search(p) or CI_FILE.search(p) or "." not in os.path.basename(p) or SCAN_SETTINGS.search(p))]
+    tree.prefetch(readers)
+    lists, settings, ends = set(), set(), {}
+    for path in tree.paths:
+        for cut in [0] + [m.end() for m in re.finditer("/", path)]:
+            ends.setdefault(path[cut:], set()).add(path)
+    for path in readers:
+        text = tree.read(path) or ""
+        if "." not in os.path.basename(path) and not SCRIPT_FILE.search(path) and not text.startswith("#!"):
+            continue
+        text = re.sub(r"\$\{\{[ \t]*(?:env\.(\w+)[ \t]*)?\}\}|\$\((\w+)\)", r"$\1\2", scan_text(text))
+        text = re.sub(r"\$\([^()\n]*\)|\$\{\{[^{}\n]*\}\}", "$X", text)
+        values = {}
+        for key, value in SCAN_VALUE.findall(text):
+            values.setdefault(key, set()).add(value)
+        for out, found in ((lists, SCAN_NAMED.findall(text) + SCAN_BLOCK.findall(text)),
+                           (settings, [x or y for x, y in TRIVY_SET.findall(text)]
+                            + (CODEQL_SET.findall(text) if "codeql-action" in text else []))):
+            words = {w.strip("\"'`;)]}") for given in set(found) for w in re.split(r"[\s,]+", given)}
+            for var in [re.fullmatch(r"[\"']?\$?\{?(\w+)", w) for w in words]:
+                words |= values.get(var.group(1), set()) if var else set()
+            for word in words:
+                word = word.replace('"', "").replace("'", "")
+                name = os.path.normpath(word) if word else "."
+                name = os.path.basename(name) if re.search(r"^/|^\.\.|[$`(]", name) else name
+                if "$" not in name:
+                    out |= ends.get(name, set())
+    return lists, settings
+
+
+def scan_inputs(a, base, head):
+    """GH-182. What an analysis tool leaves out is a file, not a check: a finding disappears though every check stays
+    green. A list of findings to leave out added or changed is sensitive, or named for the first time; removing one only
+    shows more. Any change of a tool's settings, removal included, is sensitive too: they also hold what it looks for. A
+    script that runs the tool, and the steps of a workflow that do, are judged."""
+    (lists0, settings0), (lists1, settings1) = scan_named(base), scan_named(head)
+    named = lists0 | lists1 | settings0 | settings1
+    changed = [p for p in a.changed if not TEST_PATH.search(p) or TRIVY_IGNORES.search(p) or p in named
+               or p.startswith(".github/codeql/")]
+    lists = {p for p in changed if TRIVY_IGNORES.search(p) or p in lists0 | lists1
+             or not re.search(r"\.(md|markdown|mdx|rst|txt)$", p, re.I) and not SCRIPT_FILE.search(p)
+             and any(TRIVY_POLICY.search(t.read(p) or "") for t in (base, head) if p in t.paths)}
+    settings = {p for p in changed if SCAN_SETTINGS.search(p) or p in settings0 | settings1}
+    for path in sorted((lists | lists1 - lists0) & head.paths | settings | settings1 - settings0):
+        a.raise_to("sensitive", "%s: what an analysis tool leaves out or looks for changed" % path, path)
+    for path in a.changed:
+        if path in lists | settings:
+            continue
+        texts = [(t.read(path) or "") if t.objects.get(path, "").startswith("100") else "" for t in (base, head)]
+        script = bool(SCRIPT_FILE.search(path)) or "." not in os.path.basename(path) and any(
+            t.startswith("#!") for t in texts)
+        if not (script or CI_FILE.search(path)):
+            continue
+        lines = [scan_lines(t) for t in texts]
+        if script and lines[1] and not TEST_PATH.search(path):
+            lines = [SCAN_VERSION.sub("N", t) for t in texts]
+        elif not script:
+            lines = [x + scan_steps(t) for x, t in zip(lines, texts)]
+        if lines[0] != lines[1]:
+            a.raise_to("judged", "%s: how an analysis tool runs changed" % path, path)
 
 
 # ---------------------------------------------------------------- the Docker stacks of a repository (GH-157)

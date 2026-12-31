@@ -1,0 +1,4 @@
+why: "The settings an action names, removed: they also hold what the tool looks for."
+base: {"scan/action.yml": "name: Scan\ndescription: Scan\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: trivy image app\n      env:\n        TRIVY_CONFIG: cfg/t.yaml\n", "cfg/t.yaml": "severity: [HIGH]\n"}
+head: {"scan/action.yml": "name: Scan\ndescription: Scan\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: trivy image app\n      env:\n        TRIVY_CONFIG: cfg/t.yaml\n", "cfg/t.yaml": null}
+expect: {"level": "sensitive", "blocks": []}

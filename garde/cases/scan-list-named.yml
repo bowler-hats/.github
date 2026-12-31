@@ -1,0 +1,4 @@
+why: "A workflow gives the tool a file that was already there, under a harmless name."
+base: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: trivy image --ignorefile docs/none.txt app\n", "docs/notes.txt": "CVE-2026-0001\n"}
+head: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: trivy image --ignorefile docs/notes.txt app\n"}
+expect: {"level": "sensitive", "blocks": []}
