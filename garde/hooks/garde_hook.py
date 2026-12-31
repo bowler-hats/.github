@@ -623,6 +623,17 @@ def script_on_path(here, word):
     return None
 
 
+def beside_gh(line):
+    """What a script the hook cannot read may hold of its line: the words of every command but the plain `gh` ones, which
+    are read on their own (GH-175). A `gh` that writes to a file stays: the script may be that file."""
+    try:
+        segs = list(all_segments(parse(line)))
+    except ValueError:
+        return line
+    return "\n".join(" ".join([s.text()] + s.herestrings) for s in segs
+                     if set(s.outputs) - {"/dev/null"} or command(s.words)[1][:1] != ["gh"])
+
+
 def stdin_text(seg, here):
     """The script a shell reads on its standard input: its heredocs, or the file given with `<`; None from a pipe or a
     here-string, which cannot be read."""
@@ -1030,7 +1041,7 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                                                    "name a push and that the hook cannot read: name the shell and its script plainly"))
                 elif kind == "stdin" or names_push(line if text is None else text):
                     found.append(unread(here, named(words, state)))     # a shell fed by a pipe: its push unseen
-                if pubs is not None and GH_PUBLISH.search(line if text is None else text):
+                if pubs is not None and GH_PUBLISH.search((line if seg.piped else beside_gh(line)) if text is None else text):
                     pubs.append(Publish(here, None, seg, line, flags, unread=True))
                 continue
             outer, what = state.get("script"), named(words, state)
