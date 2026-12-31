@@ -1,3 +1,0 @@
-kind: Fix
-body: The plugin's hook reads a script started by a shell that a variable names as it reads any other script, and refuses with an explanation when such a shell is handed a push it cannot read. The check before a push did not see these launches.
-time: 2026-12-30T05:42:05.326429268Z

@@ -2,6 +2,11 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.12.0 (2026-12-31)
+A shared workflow, promote.yml, moves the branch prod of a repository to the commit whose checks have just passed, forward only. It is meant to replace the copies that repositories delivered by a branch have each written.
+The plugin's hook reads a script started by a shell that a variable names as it reads any other script, and refuses with an explanation when such a shell is handed a push it cannot read. The check before a push did not see these launches.
+The guard reads the Docker stacks of a repository: a new secret, a secret given to one more service or a folder of the host is judged, and what gives a service the machine waits for the owner. What a stack gains is then read before it merges; deliver.yml also takes AUTHKEY and CERT_ID for names of secrets, whose example value must stay empty.
+
 ## v1.11.1 (2026-12-30)
 The before/after comparison reads a drawing with an empty attribute instead of giving up on its screen, and now shows two changes that it missed, another text in a list of options and something empty that fills or empties, such as a bar at 0 % or a folded block. Its page also says that the server's font can make text wider or narrower than on a phone.
 A new version of an action published by another than GitHub or this organization now waits 14 days, not 3, before Renovate merges it by itself. Nobody reads an action's code, so the delay is the only guard against a hijacked release.
