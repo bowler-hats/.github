@@ -842,6 +842,200 @@ class Pret(unittest.TestCase):
         self.assertEqual(subjects.count("Release v0.1.0"), 1)
         self.assertFalse([s for s in subjects if s.startswith("Revert")])
 
+    # WRITE_NUMBERS: a repository of two components, a/ and b/, each showing the version where it last changed.
+    NUMBERS = """#!/usr/bin/env bash
+set -euo pipefail
+echo "$# $1 $PRET_BASE" >> "$NUMBERS_LOG"
+for f in .changes/unreleased/*.yaml; do
+  name=$(sed -n 's/^body: \\([a-z]*\\): .*/\\1/p' "$f")
+  [ -d "component/${name:-none}" ] || { echo half > component/b/number; echo "$f names no component" >&2; exit 1; }
+  echo "$1" > "component/$name/number"
+done
+"""
+
+    def components(self, **env):
+        """The two components on main, the branch cut from it."""
+        git(self.work, "checkout", "-q", "main")
+        self.write("write-numbers.sh", self.NUMBERS)
+        self.write("CHANGELOG.md", "# Changelog\n")
+        for name in "ab":
+            self.write("component/%s/number" % name, "0.0.9\n")
+            self.write("component/%s/code" % name, "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+        self.commit("src/app.txt", "zero\n")
+        git(self.work, "push", "-q", "origin", "main")
+        git(self.work, "checkout", "-qB", "feature")
+        self.numbers_log = os.path.join(self.tmp, "numbers.log")
+        open(self.numbers_log, "w").close()
+        self.numbers = dict({"WRITE_NUMBERS": "bash write-numbers.sh", "NUMBERS_LOG": self.numbers_log}, **env)
+
+    def change(self, name, line, fragment):
+        code = read(os.path.join(self.work, "component", name, "code")).replace("%d\n" % line, "%d changed\n" % line)
+        self.write("component/%s/code" % name, code)
+        self.commit(".changes/unreleased/%s.yaml" % fragment, "kind: Feature\nbody: %s: changes. It is better.\n" % name)
+
+    def number(self, name, ref="HEAD"):
+        return git(self.work, "show", "%s:component/%s/number" % (ref, name))
+
+    def subjects(self):
+        return git(self.work, "log", "--first-parent", "--format=%s", "origin/main..HEAD").splitlines()
+
+    def overtake(self, version, line):
+        """Another pull request on component a, released and merged while this one waits."""
+        other = os.path.join(self.tmp, "other-" + version)
+        subprocess.run(["git", "clone", "-q", self.origin, other], check=True)
+        for path, text in ((".changes/v%s.md" % version, "## v%s\n" % version), ("CHANGELOG.md", "# Changelog %s\n" % version),
+                           ("component/a/number", version + "\n")):
+            with open(os.path.join(other, path), "w") as f:
+                f.write(text)
+        code = os.path.join(other, "component/a/code")
+        text = read(code).replace("%d\n" % line, "%d other\n" % line)
+        with open(code, "w") as f:
+            f.write(text)
+        git(other, "add", "-A")
+        git(other, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-qm", "Other (#9)")
+        git(other, "push", "-q", "origin", "main")
+
+    def stopped_on_a_check(self):
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        self.assertEqual(self.run_pret(**self.numbers).returncode, 4)
+        self.state = self.after
+        self.state["check_runs"][0]["conclusion"] = "success"
+
+    def test_numbers_are_written_before_the_release_commit(self):
+        self.components()
+        self.change("a", 2, "Feature-1")
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.subjects()[:2], ["Release v0.1.0", "Numbers v0.1.0"])
+        self.assertEqual((self.number("a"), self.number("b")), ("0.1.0", "0.0.9"))
+        self.assertEqual(git(self.work, "show", "--format=", "--name-only", "HEAD^"), "component/a/number")
+        self.assertFalse([f for f in git(self.work, "show", "--format=", "--name-only", "HEAD").splitlines()
+                          if not f.startswith(".changes/") and f != "CHANGELOG.md"])
+        self.assertEqual(read(self.numbers_log), "1 0.1.0 %s\n" % git(self.origin, "rev-parse", "main"))
+        self.assertEqual(self.after["merged"]["sha"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_an_overtaken_pull_request_gets_its_new_number_alone(self):
+        self.components()
+        self.change("a", 2, "Feature-1")
+        self.stopped_on_a_check()
+        self.overtake("0.1.0", 8)
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.subjects()[:2], ["Release v0.2.0", "Numbers v0.2.0"])
+        self.assertEqual((self.number("a"), self.number("b")), ("0.2.0", "0.0.9"))
+        code = git(self.work, "show", "HEAD:component/a/code")
+        self.assertIn("2 changed", code)
+        self.assertIn("8 other", code)
+        self.assertIn("reverting the earlier release commit", r.stderr)
+        self.assertIn("reverting the earlier numbers commit", r.stderr)
+
+    def test_a_second_run_writes_no_number_again(self):
+        self.components()
+        self.change("a", 2, "Feature-1")
+        self.stopped_on_a_check()
+        first = git(self.work, "rev-parse", "HEAD")
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), first)
+        self.assertEqual(len(read(self.numbers_log).splitlines()), 1)
+
+    def test_a_command_that_writes_nothing_adds_no_commit(self):
+        self.components(WRITE_NUMBERS="true")
+        self.change("a", 2, "Feature-1")
+        self.stopped_on_a_check()
+        first = git(self.work, "rev-parse", "HEAD")
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), first)
+        self.assertFalse([s for s in self.subjects() if s.startswith("Numbers")])
+
+    def test_a_refused_number_pushes_nothing_and_puts_the_files_back(self):
+        for command, what in (("bash write-numbers.sh", "names no component"),
+                              ("echo x >> CHANGELOG.md; true", "which only changie writes"),
+                              ("rm .changes/unreleased/Feature-1.yaml; true", "which only changie writes"),
+                              ("echo x > new.txt; true", "created a file git does not track, which the pull request would lack (commit it first, or ignore it): new.txt"),
+                              ("echo x > component/a/number; git commit -qam own; true", "made a commit of its own")):
+            with self.subTest(command=command):
+                self.setUp()
+                self.components(WRITE_NUMBERS=command)
+                self.change("a", 2, "Feature-1")
+                if "bash" in command:
+                    self.commit(".changes/unreleased/Feature-2.yaml", "kind: Feature\nbody: No name. It is lost.\n")
+                self.state["pulls"]["7"]["draft"] = False
+                git(self.work, "push", "-q", "origin", "feature")
+                before = git(self.work, "rev-parse", "HEAD")
+                r = self.run_pret(**self.numbers)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(what, r.stderr)
+                self.assertEqual(git(self.work, "status", "--porcelain"), "?? new.txt" if "new.txt" in command else "")
+                self.assertEqual(git(self.work, "rev-parse", "HEAD"), before)
+                self.assertEqual(git(self.origin, "rev-parse", "feature"), before)
+                self.assertTrue(os.path.exists(os.path.join(self.work, ".changes/unreleased/Feature-1.yaml")))
+                self.assertTrue(self.after["pulls"]["7"]["draft"])
+                self.assertNotIn("merged", self.after)
+                if "new.txt" in command:
+                    self.state = self.after
+                    r = self.run_pret(**self.numbers)
+                    self.assertEqual(r.returncode, 1, "the file left behind must not pass on the second run")
+                    self.assertIn("needs a clean working tree", r.stderr)
+
+    def test_numbers_whose_commit_git_refuses_are_put_back(self):
+        self.components()
+        self.change("a", 2, "Feature-1")
+        hook = os.path.join(self.work, ".git", "hooks", "pre-commit")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\necho refused by the hook >&2\nexit 1\n")
+        os.chmod(hook, 0o755)
+        self.state["pulls"]["7"]["draft"] = False
+        before = git(self.work, "rev-parse", "HEAD")
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("git refused their commit", r.stderr)
+        self.assertEqual((git(self.work, "rev-parse", "HEAD"), git(self.work, "status", "--porcelain")), (before, ""))
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_work_begun_during_the_wait_is_never_put_back(self):
+        for path, text in (("src/app.txt", "mine\n"), ("draft notes.txt", "new\n")):
+            with self.subTest(path=path):
+                self.setUp()
+                self.components()
+                self.change("a", 2, "Feature-1")
+                # changie runs after the script checked the tree and before the command: the person's edit comes there.
+                with open(os.path.join(self.bin, "busy"), "w") as f:
+                    f.write('#!/bin/sh\nprintf "%s" > "%s"\nexec changie "$@"\n' % (text.replace("\n", "\\n"), path))
+                os.chmod(os.path.join(self.bin, "busy"), 0o755)
+                r = self.run_pret(**dict(self.numbers, CHANGIE="busy", WRITE_NUMBERS="git add -A; git commit -qm own; false"))
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("needs a clean working tree", r.stderr)
+                self.assertIn(path, r.stderr)
+                self.assertEqual(read(os.path.join(self.work, path)), text)
+
+    def test_a_run_cut_between_the_two_commits_starts_again(self):
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                self.setUp()
+                self.components()
+                self.change("a", 2, "Feature-1")
+                self.write("component/a/number", "0.1.0\n")
+                git(self.work, "commit", "-qam", "Numbers v0.1.0")
+                if moved:
+                    self.overtake("0.1.0", 8)
+                r = self.run_pret(**self.numbers)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                v = "0.2.0" if moved else "0.1.0"
+                self.assertEqual(self.subjects()[:2], ["Release v" + v, "Numbers v" + v])
+                self.assertEqual(self.number("a"), v)
+
+    def test_without_the_setting_nothing_is_run_nor_reverted(self):
+        self.components(WRITE_NUMBERS="")
+        self.change("a", 2, "Feature-1")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "Numbers v0.1.0")
+        r = self.run_pret(**self.numbers)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.subjects()[:2], ["Release v0.1.0", "Numbers v0.1.0"])
+        self.assertEqual(self.number("a"), "0.0.9")
+        self.assertNotIn("revert", r.stderr)
+
     def test_merge_title_names_the_pull_request(self):
         self.commit("dev/notes.md", "notes\n")
         r = self.run_pret()

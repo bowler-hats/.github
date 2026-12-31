@@ -1,0 +1,3 @@
+kind: Feature
+body: 'Starter kit: tools/pret.sh can write the coming version in the files of a repository that show one, through an optional command, WRITE_NUMBERS of tools/pret.conf, and writes it again when another pull request merges first. Without that setting, nothing changes.'
+time: 2026-12-31T21:46:30.788566406Z

@@ -10,7 +10,8 @@
 #   2. brings the branch up to date with its base (a merge commit: no force push); a release commit that an earlier run
 #      left on the branch is reverted first, unless the branch is still up to date and nothing came after it;
 #   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
-#      (a fragment in .changes/unreleased is then required);
+#      (a fragment in .changes/unreleased is then required); where `WRITE_NUMBERS` is set, its command first writes that
+#      number in the repository's files, committed apart as "Numbers vX.Y.Z", reverted with the release commit in step 2;
 #   4. pushes (only when the head changed) and marks the pull request ready;
 #   5. reruns, once, the guard's judge that did not ask the model because the pull request was a draft (it says so in
 #      its annotation); a judge that answered on this head is never rerun (ORG-6.8, GH-100);
@@ -48,6 +49,12 @@
 #   PRET_REPO      owner/name, when the remote URL does not tell it
 #   PRET_GARDE     owner/name of the repository that holds the guard and its approvers.json ("bowler-hats/.github")
 #   CHANGIE        changie command (tools/changie.sh, a pinned changie, when present)
+#   WRITE_NUMBERS  command that writes the coming number in the repository's files (none: that step does not exist). Run
+#                  by bash at the root, before the release commit, with the number without its `v` as last argument and
+#                  the commit of the base in PRET_BASE; the fragments are still in .changes/unreleased. It may refuse
+#                  the change (any exit code but 0: its files are put back and the script stops, exit 1, nothing
+#                  pushed). It leaves .changes/, CHANGELOG.md and the commit to this script, and no untracked file: refused the
+#                  same way. The working tree must be clean, untracked files included, when it starts
 # Language: in a public repository, a pull request a person opened must carry the form of its body, checked before
 # step 1 and again before the merge: four English lines that are not empty, `What:`, `Why:`, `Unchanged:` and `Risk:`,
 # then a section `## Détail (français)` that holds the detail and the handover blocks. The line
@@ -69,7 +76,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE PRET_GARDE CHANGIE"
+settings="NOT_DELIVERED PRET_REQUIRED PRET_WAIT PRET_TIMEOUT PRET_REPO PRET_SETTLE PRET_GARDE CHANGIE WRITE_NUMBERS"
 for k in $settings; do if [ -n "${!k+x}" ]; then printf -v "env_$k" '%s' "${!k}"; fi; done
 # shellcheck source=/dev/null
 if [ -f "$here/pret.conf" ]; then . "$here/pret.conf"; fi
@@ -80,6 +87,7 @@ PRET_WAIT=${PRET_WAIT:-30}
 PRET_TIMEOUT=${PRET_TIMEOUT:-3600}
 PRET_SETTLE=${PRET_SETTLE:-5}
 PRET_GARDE=${PRET_GARDE:-bowler-hats/.github}
+WRITE_NUMBERS=${WRITE_NUMBERS:-}
 if [ -z "${CHANGIE:-}" ]; then
   if [ -x "$here/changie.sh" ]; then CHANGIE=$here/changie.sh; else CHANGIE=changie; fi
 fi
@@ -392,12 +400,14 @@ wait_turn() {
   done
 }
 
-# Release commits of this script on the branch that no later commit reverted, newest first.
+# Release commits of this script on the branch that no later commit reverted, newest first; where WRITE_NUMBERS is set,
+# its "Numbers vX.Y.Z" commits too.
 releases() {
-  local reverted
+  local reverted kinds='^Release$'
+  [ -z "$WRITE_NUMBERS" ] || kinds='^(Release|Numbers)$'
   reverted=$(git log --format=%b FETCH_HEAD..HEAD | sed -n 's/^This reverts commit \([0-9a-f]\{40\}\)\..*/\1/p')
   git log --format='%H %s' FETCH_HEAD..HEAD |
-    awk '$2 == "Release" && $3 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && NF == 3 {print $1}' |
+    awk -v kinds="$kinds" '$2 ~ kinds && $3 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && NF == 3 {print $1}' |
     { if [ -n "$reverted" ]; then grep -vxF "$reverted" || true; else cat; fi; }
 }
 
@@ -407,17 +417,57 @@ fragment_text() {
        on {sub(/^[ \t]+/, ""); sub(/[ \t]#.*/, ""); if ($0 !~ /^(#|null[ \t]*$)/) print}' | grep '[[:alnum:]]' || true
 }
 
+# The branch ends on the release commit of this script, alone or right after its numbers commit, and holds no other.
+# $1: what releases() lists.
+ends_on_release() {
+  [ -n "$1" ] || return 1
+  [ "$1" != "$(git rev-parse HEAD)" ] || { git log -1 --format=%s | grep -q '^Release '; return; }
+  [ -n "$WRITE_NUMBERS" ] && [ "$1" = "$(git rev-parse HEAD HEAD^)" ] &&
+    [ "$(git log -2 --format=%s | cut -d' ' -f1 | tr '\n' ' ')" = "Release Numbers " ]
+}
+
+# The coming number ($1, vX.Y.Z), written by the repository's own command in a commit of its own.
+write_numbers() {
+  local root before left wrong=""
+  root=$(git rev-parse --show-toplevel)
+  before=$(git rev-parse HEAD)
+  # Whatever the command leaves is put back when it fails, and a file it creates must not pass for an older one:
+  # nothing else may be there.
+  left=$(git status --porcelain --untracked-files=all | cut -c4- | tr '\n' ' ')
+  [ -z "$left" ] || stop "WRITE_NUMBERS needs a clean working tree: commit, ignore or move these first: $left" 1
+  (cd "$root" && PRET_BASE=$(git rev-parse FETCH_HEAD) bash -c "$WRITE_NUMBERS \"\$1\"" WRITE_NUMBERS "${1#v}") >&2 </dev/null ||
+    wrong="refused or failed (its message is above)"
+  left=$(git ls-files --others --exclude-standard -- "$root" | tr '\n' ' ')
+  if [ -n "$wrong" ]; then :
+  elif [ "$(git rev-parse HEAD)" != "$before" ]; then wrong="made a commit of its own"
+  elif ! git diff --quiet HEAD -- ":(top).changes" ":(top)CHANGELOG.md"; then
+    wrong="changed .changes/ or CHANGELOG.md, which only changie writes"
+  elif [ -n "$left" ]; then
+    wrong="created a file git does not track, which the pull request would lack (commit it first, or ignore it): $left"
+  else
+    git add -u -- ":(top)"
+    git diff --cached --quiet && return 0
+    if git commit --quiet -m "Numbers $1"; then
+      say "number $1 written in the files"
+      return 0
+    fi
+    wrong="wrote the numbers, but git refused their commit (its message is above)"
+  fi
+  git reset --quiet --hard "$before"
+  stop "WRITE_NUMBERS ($WRITE_NUMBERS) $wrong: nothing kept, nothing pushed" 1
+}
+
 # 2 and 3. Up to date with the base, and the version written once for that base.
 update_and_release() {
   local rel c files mine f v
   git fetch --quiet origin "$base"
   rel=$(releases)
-  if git merge-base --is-ancestor FETCH_HEAD HEAD && [ -n "$rel" ] && [ "$rel" = "$(git rev-parse HEAD)" ]; then
+  if git merge-base --is-ancestor FETCH_HEAD HEAD && ends_on_release "$rel"; then
     say "up to date with $base, version $(git log -1 --format=%s | cut -d' ' -f2) already written"
     return 0
   fi
   for c in $rel; do
-    say "reverting the earlier release commit $c"
+    say "reverting the earlier $(git log -1 --format=%s "$c" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]') commit $c"
     git revert --no-edit "$c" >/dev/null || { git revert --abort 2>/dev/null || true; die "cannot revert $c: resolve by hand"; }
   done
   if ! git merge-base --is-ancestor FETCH_HEAD HEAD && ! git merge --quiet --no-edit FETCH_HEAD >/dev/null 2>&1; then
@@ -438,7 +488,8 @@ update_and_release() {
   while IFS= read -r f; do
     [ -n "$(fragment_text < "$(git rev-parse --show-toplevel)/$f")" ] || die "$f has no text"
   done <<<"$mine"
-  "$CHANGIE" next auto >/dev/null || die "changie cannot read the fragments of .changes/unreleased (its error is above)"
+  v=$("$CHANGIE" next auto) || die "changie cannot read the fragments of .changes/unreleased (its error is above)"
+  [ -z "$WRITE_NUMBERS" ] || write_numbers "$v"
   "$CHANGIE" batch auto >/dev/null
   "$CHANGIE" merge >/dev/null
   v=$("$CHANGIE" latest)
