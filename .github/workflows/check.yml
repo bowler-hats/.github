@@ -4,7 +4,9 @@
 # this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and
 # public attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request
 # is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and
-# those of the release scripts; `before-after`, the tests of the before/after of displayed changes; `renovate`,
+# those of the release scripts; `before-after`, the tests of the before/after of displayed changes; `screens`, that
+# before/after run on this repository's own two pages (tools/before-after.mjs), which informs and holds nothing, so `check`
+# does not wait for it; `renovate`,
 # Renovate's validator on the shared preset, which every repository follows without a pinned version (GH-132); `check`
 # always runs and fails unless every job it needs passed (a skipped required check would count as passed). Read-only
 # token; no secret.
@@ -68,6 +70,13 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r before-after/requirements.txt
           export CHROME=/usr/bin/google-chrome PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m unittest discover -s before-after/tests -v
+  screens:
+    if: github.event_name == 'pull_request'
+    uses: $/.github/workflows/before-after.yml
+    permissions:
+      contents: read
+    with:
+      settings: tools/before-after.mjs
   renovate:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
