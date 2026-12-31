@@ -68,17 +68,19 @@ class WithoutVersions(unittest.TestCase):
         self.assertEqual((again.returncode, tree(self.root)), (0, before), again.stderr)
 
     def test_public_names_no_notes(self):
-        """No companion without versions: CLAUDE.md, in the form new-repo.py gives it, sends no session to private notes."""
-        self.copy()
-        path = os.path.join(self.root, "CLAUDE.md")
-        text = read(self.root, "CLAUDE.md").replace("- Handover (public repository):", "- Handover:")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-        self.nothing_left()
-        text = read(self.root, "CLAUDE.md")
-        self.assertIn("\n- Handover: this repository has no notes of its own.", text)
-        self.assertNotIn("outside this repository", text)
-        self.assertIn("This repository is public: no personal data", text)
+        """No companion without versions: CLAUDE.md, once its public form is chosen, sends no session to private notes."""
+        for title in ("- Handover:", "- Handover (public repository):"):
+            with self.subTest(title=title):
+                self.copy()
+                path = os.path.join(self.root, "CLAUDE.md")
+                text = read(self.root, "CLAUDE.md").replace("- Handover (public repository):", title)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.nothing_left()
+                text = read(self.root, "CLAUDE.md")
+                self.assertIn("\n- Handover: this repository has no notes of its own.", text)
+                self.assertNotIn("outside this repository", text)
+                self.assertIn("This repository is public: no personal data", text)
 
     def test_public(self):
         self.copy()

@@ -64,7 +64,7 @@ def claude(text):
         return text
     text = text.replace("(versions, CHANGELOG, repository settings)", "(repository settings)")
     text = text.replace(" The maintainers' notes (context and backlog) are kept outside this repository.", "")
-    text = re.sub(r"(?m)^- Handover: the maintainers' context and backlog live in .*\n", HANDOVER, text)
+    text = re.sub(r"(?m)^- Handover(?: \(public repository\))?: the maintainers' context and backlog live in .*\n", HANDOVER, text)
     return one(r"(?m)^- Versions: .*\n", CLAUDE, text, "CLAUDE.md: the line `- Versions:`")
 
 
