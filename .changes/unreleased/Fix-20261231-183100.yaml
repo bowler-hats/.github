@@ -1,3 +1,0 @@
-kind: Fix
-body: 'Session hook: a script it cannot read yet, beside a command of the GitHub CLI that only reads, is no longer refused as a publication. A script that the same line writes or feeds with such a command still is.'
-time: 2026-12-31T18:31:00.000000000Z

@@ -1,3 +1,0 @@
-kind: Fix
-body: 'Guard: a job that already held a secret and hands it to another action, workflow, image or address is now sensitive, where the judge alone read it; the starter kit''s exact call of the shared runner choice, in a private repository, is judged. The first pull request of a private repository without an image no longer waits for a signature.'
-time: 2026-12-31T18:30:00.000000000Z
