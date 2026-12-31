@@ -46,6 +46,11 @@ SITE = {
     "labels.html": f"{STYLE}<h1>Titre</h1><select style='width:200px'><option label='Prix croissant'>a</select><select multiple><optgroup label=Tri><option>Nom<option>Date</select>",
     "far-bar.html": f"{STYLE}<h1>Titre</h1><div style='height:200px;width:300px;overflow:auto'>{LINES}<div style='width:0;height:12px;background:red'></div></div>",
     "folded.html": f"{STYLE}<h1>Titre</h1><div style='height:0;overflow:hidden'>{LINES}</div><p>Suite</p>",
+    # A block its script closes once laid out: Chrome keeps the places its content had, and reads none when it was never open.
+    "closes.html": f"{STYLE}<h1>Titre</h1><details open><summary>Critères</summary><p>Contenu replié<ul><li>Point</ul></details><p>Suite</p>"
+                   "<script>document.body.offsetHeight;document.querySelector('details').open=false</script>",
+    "shown.html": f"{STYLE}<style>details::details-content{{content-visibility:visible}}</style><h1>Titre</h1><details><summary>Critères</summary><p>Contenu montré</p></details>",
+    "contents.html": f"{STYLE}<style>details::details-content{{display:contents}}</style><h1>Titre</h1><details><summary>Critères</summary><p>Contenu montré</p></details>",
     "no-alt.html": f"{STYLE}<h1>Titre</h1><p>Avant <img src='' alt=''> après</p>",
     "fills.html": f"{STYLE}<h1>Titre</h1><div style='width:200px'><div style='width:0;height:12px;background:red'></div></div>",
     "full.html": f"{STYLE}<h1>Titre</h1><div style='width:200px'><div style='width:50%;height:12px;background:red'></div></div>",
@@ -107,6 +112,11 @@ HOUR = ("exec python3 -u -c \"import http.server as h, time\nclass H(h.BaseHTTPR
         "print('http://127.0.0.1:%d' % s.server_port); s.serve_forever()\"")
 # name: (page, {file: (old, new)}, expected exit code, expected text, more settings)
 CASES = {
+    "a block closed after or before it was laid out": ("closes.html", {"closes.html": ("<details open>", "<details>")}, 1, r" 0 vue\(s\) changée[^$]*aucun écran comparé ne change", ""),
+    "a closed block whose style shows what it holds": ("shown.html", {"shown.html": ("Contenu", "Texte")}, 0, "ordinateur : 1 changement", ""),
+    "a closed block whose display shows what it holds": ("contents.html", {"contents.html": ("Contenu", "Texte")}, 0, "ordinateur : 1 changement", ""),
+    "a block that opens": ("closes.html", {"closes.html": (".open=false", ".open=true")}, 0, "ordinateur : 1 changement", ""),
+    "the title of a closed block": ("closes.html", {"closes.html": ("Critères", "Règles")}, 0, "ordinateur : 1 changement", ""),
     "same": ("", {}, 0, r" 0 vue\(s\) changée", ""),
     "background": ("", {"index.html": ("background:#fff", "background:#ebebeb")}, 0, "ordinateur : 1 changement", ""),
     "grey text": ("", {"index.html": ("#5f5f5f", "#767676")}, 0, "ordinateur : 1 changement", ""),
