@@ -2,18 +2,14 @@
 # Applies the organization's repository settings that GitHub keeps per repository (no organization-level default
 # exists for them), then reads them back. The settings are the file repo-settings.json beside this script and nowhere
 # else: it is the body of the call that sets them, and the organization's control compares every repository to it. Run it
-# once for every new repository, right after creating it, and again whenever the control reports a gap. Idempotent.
+# whenever the control reports a gap; ticking the same boxes in the repository's settings does as well. Idempotent.
 #
-# Usage: kit/repo-settings.sh [--create public|private] <repo> [<repo>...]
-#        kit/repo-settings.sh --create public|private --description <text> <repo>
-#   --create  creates the repository in the organization first (skipped when it already exists with that visibility), with
-#             a first commit (README) so that its default branch exists and its first content arrives by pull request, as the
-#             rulesets require. A name that a renamed repository left behind is free: it is created, and the redirect ends
-#   --description  the line GitHub shows under the name: the first sentence of the README
-# Without --create, an old name is refused: the settings would go to the repository that left it.
-# Environment: ORG (default bowler-hats), GH (default gh). Needs an organization owner's gh: GitHub sets
-# the deletion of merged branches only for an owner (the read-back catches a call accepted without effect). A cloud
-# session is refused both the creation (tried on 2026-12-31) and the settings: run it on the owner's own machine.
+# Usage: kit/repo-settings.sh <repo> [<repo>...]
+# The owner creates a repository in the browser, with the prefilled form kit/README.md gives: a cloud session is refused
+# the creation as well as these settings (tried on 2026-12-31). Nothing waits for them.
+# An old name, which GitHub still answers for, is refused: the settings would go to the repository that left it.
+# Environment: ORG (default bowler-hats), GH (default gh). Needs an organization owner's gh, on the owner's machine: GitHub
+# sets the deletion of merged branches only for an owner (the read-back catches a call accepted without effect).
 # Exit codes: 0 every repository applied and read back; 1 at least one failed (named on stderr); 2 usage.
 set -uo pipefail
 
@@ -25,21 +21,7 @@ if ! wanted=$(cat "$SETTINGS") || [ -z "$wanted" ]; then echo "$SETTINGS: not re
 READ="$wanted as \$wanted | . as \$got | [\$wanted | to_entries[] | select(\$got[.key] != .value) | \"\\(.key)=\\(\$got[.key])\"]
   | if (\$wanted | length) == 0 then \"no setting\" elif length == 0 then \"ok\" else join(\", \") end"
 
-visibility=""
-if [ "${1:-}" = "--create" ]; then
-  visibility="${2:-}"
-  case "$visibility" in public|private) ;; *) echo "usage: $0 [--create public|private] <repo>..." >&2; exit 2 ;; esac
-  shift 2
-fi
-about=""
-if [ "${1:-}" = "--description" ]; then
-  if [ -z "$visibility" ] || [ $# -ne 3 ] || [ -z "$2" ] || [[ "$2" == *[[:cntrl:]]* ]]; then
-    echo "usage: $0 --create public|private --description <one line> <repo>" >&2; exit 2
-  fi
-  about=$2
-  shift 2
-fi
-[ $# -ge 1 ] || { echo "usage: $0 [--create public|private] <repo>..." >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: $0 <repo>..." >&2; exit 2; }
 for repo in "$@"; do
   # GitHub's repository names; a leading dash or any other character (/, ?, #...) would address something else
   if [[ ! "$repo" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || [ "$repo" = . ] || [ "$repo" = .. ]; then
@@ -52,29 +34,11 @@ lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }  # macOS ships bash 3.2
 status=0
 for repo in "$@"; do
   # GitHub answers for a renamed or transferred repository under its old name too: the name it gives back tells them apart.
-  if found=$("$GH" api "repos/$ORG/$repo" --jq '"\(.full_name) \(.visibility)"' 2>&1); then
-    full_name="${found% *}"
-    if [ "$(lower "$full_name")" != "$(lower "$ORG/$repo")" ]; then
-      if [ -z "$visibility" ]; then
-        echo "$repo: old name of $full_name, nothing changed" >&2; status=1; continue
-      fi
-      create=1
-    elif [ -n "$visibility" ] && [ "${found##* }" != "$visibility" ]; then
-      echo "$repo: already exists as ${found##* }, not $visibility; nothing changed" >&2; status=1; continue
-    else
-      create=""  # already there: only the settings are applied
-    fi
-  elif [[ "$found" == *"HTTP 404"* ]]; then
-    if [ -z "$visibility" ]; then echo "$repo: settings not applied, no such repository" >&2; status=1; continue; fi
-    create=1
-  else
-    echo "$repo: cannot tell whether it exists: $found" >&2; status=1; continue
+  if ! full_name=$("$GH" api "repos/$ORG/$repo" --jq .full_name 2>&1); then
+    echo "$repo: settings not applied, repository not read: $full_name" >&2; status=1; continue
   fi
-  if [ -n "$create" ]; then
-    if ! "$GH" api -X POST "orgs/$ORG/repos" -f name="$repo" -f visibility="$visibility" -F auto_init=true \
-      ${about:+-f description="$about"} --jq .id >/dev/null; then
-      echo "$repo: creation failed" >&2; status=1; continue
-    fi
+  if [ "$(lower "$full_name")" != "$(lower "$ORG/$repo")" ]; then
+    echo "$repo: old name of $full_name, nothing changed" >&2; status=1; continue
   fi
   if ! "$GH" api -X PATCH "repos/$ORG/$repo" --input "$SETTINGS" --jq .id >/dev/null; then
     echo "$repo: settings not applied" >&2; status=1; continue

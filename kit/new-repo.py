@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Puts the starter kit in a repository: the files of the last published version of the kit, the right folder over
 them, the right form of CLAUDE.md, and what a machine knows filled in. It then names what is left to write. It reads
-this clone only: no network, nothing created on GitHub (repo-settings.sh does that), nothing committed.
+this clone only: no network, nothing created on GitHub (the owner does that, README.md), nothing committed.
 
 Usage: kit/new-repo.py private|public <folder> --name <repository> --summary <text> [--image] [public only: --speaks
                        english|french --license MIT|none|other]
