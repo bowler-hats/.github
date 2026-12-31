@@ -226,8 +226,14 @@ const settleFrame = async (only) => {
   const full = height();
   // Everything is read before anything is written: the page is laid out once, not at each element.
   const changes = [];
+  const folded = [];
   for (const e of all) {
     const { position } = getComputedStyle(e);
+    if (e.localName === 'details') {
+      const inner = getComputedStyle(e, '::details-content');
+      // Chrome still says `hidden` for a box that cannot skip what it holds, and shows it.
+      if (inner.contentVisibility === 'hidden' && !/^(contents|inline|ruby.*|(inline-)?table|table-(row|column|header|footer).*)$/.test(inner.display)) folded.push(e);
+    }
     const marks = [];
     // A bar stuck to an edge takes back its own place, one fixed at the bottom goes to the end of the page: neither hides
     // what is under it in the picture of the whole page.
@@ -252,6 +258,7 @@ const settleFrame = async (only) => {
     }
     if (marks.length) changes.push([e, {}, marks.join(' ')]);
   }
+  for (const e of folded) e.setAttribute('data-before-after-folded', '');
   for (const [e, style, marks] of changes) {
     for (const [name, value] of Object.entries(style)) e.style.setProperty(name, value, 'important');
     if (marks) e.setAttribute('data-before-after', marks);

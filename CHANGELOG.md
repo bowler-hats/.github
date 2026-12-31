@@ -2,6 +2,12 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.14.0 (2026-12-31)
+The settings asked of each repository shrink to two, merged branches deleted and auto-merge off: the ruleset holds the squash, `tools/pret.sh` the text of the commit. The owner creates a repository with a prefilled GitHub form, so `kit/repo-settings.sh` loses `--create`, and it no longer sets a renamed repository when given its old name.
+The before/after comparison no longer reads what a closed `details` block holds. Chrome gave that hidden content the places of its last layout, so an unchanged page could be reported as moved.
+The delivery to a deploy branch marks its commit with the check `delivered` before the branch moves to it, so that a ruleset can require it and refuse a direct push; an old run started again no longer puts an older version back. The job that calls deliver.yml now also grants `checks: write`: a repository that lacks it adds it before it takes this version, or its release run is refused.
+The starter kit has a form for a repository that delivers nothing: one command takes out its changelog, its releases and its version check. The README of the others leads to their releases, so that a reader finds what changed.
+
 ## v1.13.0 (2026-12-31)
 A stack delivered by `deliver.yml` can carry its own seccomp profile: the file its compose names (`seccomp=./name.json`) is delivered next to it under a name holding its digest, and anything else in the artifact stays out. The guard now asks for the owner's signature when such a profile is added or its content changes, when `security_opt` comes from a variable, and reads the stacks kept under `.github/`.
 The plugin's hook lets a syntax check pass when it is alone on its line (bash -n on a script, with a cd or an echo), and a denial names the program and the script it could not follow. The hook read the checked script as if it ran, and its message called a push what may only be a text that names one.

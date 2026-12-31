@@ -6,6 +6,8 @@
 
 <How to install, run or reach it.>
 
+What changed in each version: [versions](../../releases).
+
 ## Status
 
 <active, paused or archived; what it delivers and where.>

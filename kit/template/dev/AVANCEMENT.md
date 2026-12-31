@@ -17,7 +17,8 @@ Légende. P0 sécurité ou perte, P1 fausse un résultat ou une décision, P2 fi
 | `dev/CONTEXTE.md` | source : objet, savoir, décisions |
 | `CLAUDE.md`, `README.md` | source : consignes de session, présentation |
 | `CHANGELOG.md`, `.changes/`, `.changie.yaml` | source : versions (changie) |
-| `tools/pret.sh`, `tools/pret.conf` | source : mise en file et fusion d'une PR (kit de l'org) |
+| `.github/workflows/` | source : contrôle et publication (appels aux workflows communs) |
+| `tools/pret.sh`, `tools/pret.conf`, `tools/changie.sh` | source : mise en file, version et fusion d'une PR (kit de l'org) |
 | `passation.conf`, `.gitignore`, `.npmrc`, `.claude/settings.json`, `renovate.json` | source : outillage |
 
 ## Lignes

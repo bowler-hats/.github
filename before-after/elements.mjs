@@ -68,6 +68,18 @@ export async function read(cdp, props, bodies) {
       defines[i] = svg[i]?.root && (DEFINES.test(name) || defines[up]);
       if (defines[i]) svg[i].root.defs += `${name} ${drawn(i)} ${S[n.nodeValue[i]]}\n`;
     });
+    // What a closed block holds, except its title: Chrome gives it the places of its last layout, though it shows none of it.
+    // `data-before-after-folded` is written by the settling: a style can show the content of a closed block.
+    const folded = [];
+    const titled = new Set();
+    names.forEach((name, i) => {
+      const up = n.parentIndex[i];
+      if (up < 0) return;
+      const block = names[up] === 'DETAILS' ? attributes(up).map(([a]) => a) : [];
+      const title = block.length && name === 'SUMMARY' && !titled.has(up);
+      if (title) titled.add(up);
+      folded[i] = folded[up] || (block.includes('data-before-after-folded') && !block.includes('open') && !title && !/^::(before|after|marker)$/.test(name));
+    });
     const known = new Map();
     const look = (k, mark = '', only = /./) => digest(layout.styles[k].map((s, p) => (!only.test(props[p]) || (props[p] === 'translate' && mark.startsWith('bottom')) ? '' : S[s])).join(';')
       .replace(/url\("([^"]+)"\)/g, (m, u) => file(u)));
@@ -75,7 +87,7 @@ export async function read(cdp, props, bodies) {
     layout.nodeIndex.forEach((i, k) => {
       const name = names[i];
       if (name === 'HTML') canvas = look(k, '', /^background/);
-      if (/^(#document|HTML)$/.test(name) || defines[i]) return;
+      if (/^(#document|HTML)$/.test(name) || defines[i] || folded[i]) return;
       let up = n.parentIndex[i];
       while (up >= 0 && !known.has(up)) up = n.parentIndex[up];
       const parent = known.get(up) ?? holder;

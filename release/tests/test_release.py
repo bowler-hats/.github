@@ -652,10 +652,10 @@ class Deliver(FakeGh):
         write(self.files, {"docker-compose.yml": "services:\n  app:\n    image: ghcr.io/bowler-hats/app:1.2.0@%s\n" % DIGEST,
                            "env.example": "# app stack: values\n# PORT=8080\n# IMAGE_APP=\n# TOKEN_1=\n"})
 
-    def deliver(self, **extra):
+    def deliver(self, version="v1.2.0", **extra):
         env = self.env(GITLEAKS=self.gitleaks, GITLEAKS_NO_IGNORE=self.noignore, KEEP_COMMENTED="IMAGE_APP",
                        PYTHON=os.environ.get("PYTHON", sys.executable), **extra)
-        return sh(self.tmp, "bash", os.path.join(RELEASE, "deliver.sh"), self.files, "v1.2.0", env=env, check=False)
+        return sh(self.tmp, "bash", os.path.join(RELEASE, "deliver.sh"), self.files, version, env=env, check=False)
 
     def branch_files(self):
         st = self.get_state()
@@ -685,6 +685,64 @@ class Deliver(FakeGh):
         self.assertEqual(self.deliver().returncode, 0)
         st = self.get_state()
         self.assertEqual(st["commits"][st["refs"]["heads/deploy"]]["parents"], [first])
+
+    def test_commit_marked_before_the_branch_moves(self):
+        """The rule on a deploy branch wants the check `delivered` on the commit at the moment the branch moves to it."""
+        for version in ("v1.2.0", "v1.3.0"):                                            # the branch created, then moved
+            write(self.files, {"env.example": "# app stack: %s\n" % version})
+            r = self.deliver(version, GITHUB_RUN_ID="42")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            st = self.get_state()
+            self.assertEqual(st["checks"][st["refs"]["heads/deploy"]], [["delivered", "completed", "success", "42"]])
+        with open(self.log) as f:
+            routes = [next(a for a in json.loads(line)["args"] if a.startswith("repos/")).split("/", 3)[-1] for line in f]
+        moves = [i for i, route in enumerate(routes) if route.startswith("git/refs")]
+        self.assertEqual([routes[i - 1] for i in moves], ["check-runs"] * 2)
+
+    def test_commit_not_marked_moves_nothing(self):
+        self.deliver()
+        st = self.get_state()
+        st["checks_refused"] = True
+        self.set_state(st)
+        write(self.files, {"env.example": "# app stack: next\n"})
+        r = self.deliver("v1.3.0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("'delivered' was not written", r.stderr)
+        self.assertEqual(self.get_state()["refs"], st["refs"])
+
+    def test_mark_read_late_is_tried_again(self):
+        """GitHub may refuse the move for a moment after the mark is written; a lasting refusal still fails."""
+        slow = os.path.join(self.tmp, "slept")
+        sleep = os.path.join(self.tmp, "bin", "sleep")
+        write(os.path.join(self.tmp, "bin"), {"sleep": '#!/bin/sh\necho "$1" >> "%s"\n' % slow})
+        os.chmod(sleep, 0o755)
+        for version, refused, code in (("v1.2.0", 1, 0), ("v1.3.0", 2, 0), ("v1.4.0", 5, 1)):   # created, moved, never
+            st = self.get_state()
+            before = dict(st.get("refs", {}))
+            st["moves_refused"] = refused
+            self.set_state(st)
+            write(self.files, {"env.example": "# app stack: %s\n" % version})
+            r = self.deliver(version)
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertEqual(self.get_state().get("refs", {}) != before, code == 0)
+        self.assertIn("could not be moved", r.stderr)
+        with open(slow) as f:
+            self.assertEqual(f.read().split(), ["0", "1"] + ["0", "1", "2"] + ["0", "1", "2", "4", "8"])
+
+    def test_older_version_refused(self):
+        self.deliver("v1.10.0")
+        held = self.get_state()["refs"]
+        write(self.files, {"env.example": "# app stack: other\n"})
+        r = self.deliver("v1.9.9")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("deploy holds v1.10.0, newer than v1.9.9", r.stderr)
+        self.assertEqual(self.get_state()["refs"], held)
+        self.assertEqual(self.deliver("v1.10.0").returncode, 0)                          # the same version, repaired
+        self.assertNotEqual(self.get_state()["refs"], held)
+        st = self.get_state()
+        st["commits"][st["refs"]["heads/deploy"]]["message"] = "By hand"                 # no version to compare
+        self.set_state(st)
+        self.assertEqual(self.deliver("v1.9.9").returncode, 0)
 
     def test_image_not_pinned(self):
         write(self.files, {"docker-compose.yml": "services:\n  app:\n    image: ghcr.io/bowler-hats/app:1.2.0\n"})
@@ -1311,7 +1369,7 @@ class Workflows(unittest.TestCase):
                           "publish": {"contents": "read", "packages": "write"},
                           "attest": {"packages": "write", "id-token": "write", "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
-            "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}},
+            "deliver.yml": {"deliver": {"contents": "write", "checks": "write"}}, "runner-choice.yml": {"choose": {}},
             "promote.yml": {"promote": {"contents": "write"}},
             "before-after.yml": {"before-after": {"contents": "read"}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
