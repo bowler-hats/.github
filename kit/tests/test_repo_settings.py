@@ -20,23 +20,19 @@ open(os.environ["FAKE_LOG"], "a").write(json.dumps(args) + "\n")
 state = json.load(open(os.environ["FAKE_STATE"]))
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 path = args[1] if args[1] != "-X" else args[3]
-given = args[args.index("--input") + 1] if "--input" in args else None
-fields = json.load(sys.stdin if given == "-" else open(given)) if given else {}
-if fields and method == "POST":
-    open(os.environ["FAKE_LOG"], "a").write(json.dumps({"POST": fields}) + "\n")
+fields = json.load(open(args[args.index("--input") + 1])) if "--input" in args else {}
 for i, a in enumerate(args):
     if a in ("-f", "-F"):
         k, v = args[i + 1].split("=", 1)
         fields[k] = {"true": True, "false": False}.get(v, v) if a == "-F" else v
 if method == "POST":
+    open(os.environ["FAKE_LOG"], "a").write(json.dumps({"POST": fields}) + "\n")
     if os.environ.get("FAKE_POST_FAILS") == "1":
         sys.exit(1)
     state[fields["name"]] = {"delete_branch_on_merge": False, "allow_squash_merge": True, "allow_merge_commit": True, "allow_auto_merge": False,
                              "allow_rebase_merge": True, "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
                              "squash_merge_commit_message": "COMMIT_MESSAGES"}
-    if os.environ.get("FAKE_BARE_POST") != "1":
-        state[fields["name"]].update({k: v for k, v in fields.items() if k not in ("name", "private")})
-    state[fields["name"]]["visibility"] = "private" if fields.get("private") else fields["visibility"]
+    state[fields["name"]].update({k: v for k, v in fields.items() if k != "name"})
     json.dump(state, open(os.environ["FAKE_STATE"], "w")); print("1"); sys.exit(0)
 repo = path.split("/")[2]
 if repo not in state:  # GitHub ignores the case of a name, and follows an old name to the repository that left it
@@ -124,15 +120,15 @@ class RepoSettings(unittest.TestCase):
     def posted(self):
         return [c["POST"] for c in self.calls() if isinstance(c, dict)]
 
-    def test_create_with_its_settings(self):
-        with open(SETTINGS) as f:
-            wanted = json.load(f)
-        for visibility, asked in (("private", {"private": True}), ("public", {"visibility": "public"})):
-            # refused, the change of a setting does not matter: the creation carried them all (a cloud session)
-            p = self.run_script("--create", visibility, "fresh-" + visibility, FAKE_PATCH_REFUSED="1")
+    def test_create_then_set(self):
+        for visibility in ("private", "public"):
+            p = self.run_script("--create", visibility, "fresh-" + visibility)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("settings applied and read back", p.stdout)
-            self.assertEqual(self.posted()[-1], dict(wanted, name="fresh-" + visibility, auto_init=True, **asked))
+            self.assertEqual(self.posted()[-1], {"name": "fresh-" + visibility, "visibility": visibility, "auto_init": True})
+        p = self.run_script("--create", "private", "other", FAKE_PATCH_REFUSED="1")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("other: settings not applied", p.stderr)
 
     def test_create_with_a_description(self):
         text = 'Un outil "simple", l\'essai \\ é.'
@@ -142,14 +138,6 @@ class RepoSettings(unittest.TestCase):
         for bad in (("--description", text, "old"), ("--create", "private", "--description", text, "a", "b"),
                     ("--create", "private", "--description", "", "a"), ("--create", "private", "--description", "a\nb", "a")):
             self.assertEqual(self.run_script(*bad).returncode, 2, bad)
-
-    def test_a_creation_that_drops_the_settings(self):
-        p = self.run_script("--create", "private", "fresh", FAKE_BARE_POST="1")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue(any("PATCH" in c for c in self.calls()))
-        p = self.run_script("--create", "private", "other", FAKE_BARE_POST="1", FAKE_PATCH_REFUSED="1")
-        self.assertEqual(p.returncode, 1)
-        self.assertIn("other: settings not applied", p.stderr)
 
     def test_create_skips_an_existing_repository(self):
         p = self.run_script("--create", "public", "old")

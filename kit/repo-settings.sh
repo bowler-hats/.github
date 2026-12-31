@@ -13,7 +13,7 @@
 # Without --create, an old name is refused: the settings would go to the repository that left it.
 # Environment: ORG (default bowler-hats), GH (default gh). Needs an organization owner's gh: GitHub sets
 # the deletion of merged branches only for an owner (the read-back catches a call accepted without effect). A cloud
-# session can only create a private repository; a public one, or a setting to change, takes the owner's own machine.
+# session is refused both the creation (tried on 2026-12-31) and the settings: run it on the owner's own machine.
 # Exit codes: 0 every repository applied and read back; 1 at least one failed (named on stderr); 2 usage.
 set -uo pipefail
 
@@ -36,7 +36,7 @@ if [ "${1:-}" = "--description" ]; then
   if [ -z "$visibility" ] || [ $# -ne 3 ] || [ -z "$2" ] || [[ "$2" == *[[:cntrl:]]* ]]; then
     echo "usage: $0 --create public|private --description <one line> <repo>" >&2; exit 2
   fi
-  about=${2//\\/\\\\}; about="\"description\": \"${about//\"/\\\"}\", "
+  about=$2
   shift 2
 fi
 [ $# -ge 1 ] || { echo "usage: $0 [--create public|private] <repo>..." >&2; exit 2; }
@@ -71,15 +71,9 @@ for repo in "$@"; do
     echo "$repo: cannot tell whether it exists: $found" >&2; status=1; continue
   fi
   if [ -n "$create" ]; then
-    # The settings go with the creation: a cloud session may create a private repository, not change one afterwards. A
-    # private one is asked for with `private` alone, the only form such a session is allowed.
-    if [ "$visibility" = private ]; then ask='"private": true'; else ask='"visibility": "public"'; fi
-    if ! printf '{"name": "%s", %s, "auto_init": true, %s%s' "$repo" "$ask" "$about" "${wanted#*\{}" |
-      "$GH" api -X POST "orgs/$ORG/repos" --input - --jq .id >/dev/null; then
+    if ! "$GH" api -X POST "orgs/$ORG/repos" -f name="$repo" -f visibility="$visibility" -F auto_init=true \
+      ${about:+-f description="$about"} --jq .id >/dev/null; then
       echo "$repo: creation failed" >&2; status=1; continue
-    fi
-    if [ "$("$GH" api "repos/$ORG/$repo" --jq "$READ" 2>/dev/null)" = ok ]; then
-      echo "$repo: settings applied and read back"; continue
     fi
   fi
   if ! "$GH" api -X PATCH "repos/$ORG/$repo" --input "$SETTINGS" --jq .id >/dev/null; then
