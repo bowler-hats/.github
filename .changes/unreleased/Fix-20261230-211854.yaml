@@ -1,0 +1,3 @@
+kind: Fix
+body: '`kit/repo-settings.sh` tells a repository from an old name that GitHub redirects: with `--create` it creates the repository, without it nothing is changed, and it stops when the repository already exists with the other visibility. Before, it announced a success while creating nothing, and set the renamed repository instead.'
+time: 2026-12-30T21:18:54.780633181Z

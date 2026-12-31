@@ -1,0 +1,3 @@
+kind: Feature
+body: 'One command, `kit/new-repo.py`, puts the starter kit in a new repository or an existing project, private, public or companion, fills what a machine knows and names what is left to write; `kit/repo-settings.sh --create` sends the settings and the description with the creation. Before, a session copied and filled the files by hand, and creating a repository always took a second call that a cloud session is refused.'
+time: 2026-12-31T15:00:00Z
