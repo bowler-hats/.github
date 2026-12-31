@@ -2,6 +2,10 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.13.0 (2026-12-31)
+A stack delivered by `deliver.yml` can carry its own seccomp profile: the file its compose names (`seccomp=./name.json`) is delivered next to it under a name holding its digest, and anything else in the artifact stays out. The guard now asks for the owner's signature when such a profile is added or its content changes, when `security_opt` comes from a variable, and reads the stacks kept under `.github/`.
+The plugin's hook lets a syntax check pass when it is alone on its line (bash -n on a script, with a cd or an echo), and a denial names the program and the script it could not follow. The hook read the checked script as if it ran, and its message called a push what may only be a text that names one.
+
 ## v1.12.0 (2026-12-31)
 A shared workflow, promote.yml, moves the branch prod of a repository to the commit whose checks have just passed, forward only. It is meant to replace the copies that repositories delivered by a branch have each written.
 The plugin's hook reads a script started by a shell that a variable names as it reads any other script, and refuses with an explanation when such a shell is handed a push it cannot read. The check before a push did not see these launches.
