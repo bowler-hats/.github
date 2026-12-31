@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes a published version's deploy files as one commit on the deploy branch that Dockhand follows (reusable workflow
 # deliver.yml): the compose as given (its images pinned by digest, rendered by the calling repository), a `.env.example` made
-# from its env.example (dotenv.py: every recommended value active, no secret), and a README saying what the branch is.
+# from its env.example (dotenv.py: every recommended value active, no secret), the seccomp profiles the compose names
+# (seccomp_profiles.py: each under a name that carries its digest), and a README saying what the branch is.
 # Never a file named `.env`: the organization's push rules refuse it in a private repository, and it reads as a leaked
 # secret; the Dockhand stack reads `.env.example` as its Additional env file.
 # Before writing, gitleaks scans the files produced, and the compose must pin every image by digest. Through the Git
@@ -10,7 +11,7 @@
 # Settings: DEPLOY_BRANCH (deploy; never the default branch), KEEP_COMMENTED (names left commented), DEPLOY_HEADER (first
 # lines of the `.env.example`), GITLEAKS (gitleaks binary), GITLEAKS_CONFIG, GITLEAKS_NO_IGNORE (an empty folder), PYTHON (an
 # interpreter with PyYAML, the guard's), GITHUB_REPOSITORY.
-# Usage: deliver.sh <folder holding docker-compose.yml and, optionally, env.example> <version>
+# Usage: deliver.sh <folder holding docker-compose.yml and, optionally, env.example and seccomp profiles> <version>
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=${1:?folder}; v=${2:?version}; repo=${GITHUB_REPOSITORY:?owner/repo}; branch=${DEPLOY_BRANCH:-deploy}
@@ -27,7 +28,8 @@ why=$("${PYTHON:-python3}" "$here/compose_images.py" "$dir/docker-compose.yml" 2
   fail "docker-compose.yml: images not pinned by digest, or more than images: $(tr '\n' ';' <<<"$why")"
 
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
-cp "$dir/docker-compose.yml" "$out/docker-compose.yml"
+# The compose, and next to it the seccomp profiles it names: nothing else of the artifact is delivered.
+profiles=$("${PYTHON:-python3}" "$here/seccomp_profiles.py" "$dir" "$out") || fail "docker-compose.yml: its security_opt, or the seccomp profile it names, is refused"
 if [ -e "$dir/env.example" ] || [ -L "$dir/env.example" ]; then
   [[ -f $dir/env.example && ! -L $dir/env.example ]] || fail "$dir/env.example is not a regular file"
   python3 "$here/dotenv.py" "$dir/env.example" --keep "${KEEP_COMMENTED:-}" --header "${DEPLOY_HEADER:-}" > "$out/.env.example"
@@ -38,10 +40,13 @@ if [ -f "$out/.env.example" ]; then
   env_note=", \`.env.example\` holds every variable at its recommended value (no secret): the Dockhand stack names it as its
 Additional env file, and keeps its own values and secrets in its variables"
 fi
+profile_note=
+[ -z "$profiles" ] || profile_note="
+\`$(paste -sd" " <<<"$profiles")\`: seccomp profile the compose names, its digest in its name."
 cat > "$out/README.md" <<EOF
 # $name $v, as deployed
 
-Written by the CI of this repository after each release: \`docker-compose.yml\` pins every image by digest$env_note.
+Written by the CI of this repository after each release: \`docker-compose.yml\` pins every image by digest$env_note.$profile_note
 The Dockhand stack follows this branch. Never edited by hand.
 EOF
 
@@ -54,7 +59,7 @@ fi
 
 blob() { jq -Rs '{content: ., encoding: "utf-8"}' < "$1" | gh api "repos/$repo/git/blobs" --input - --jq .sha; }
 entries='[]'
-for f in docker-compose.yml .env.example README.md; do
+for f in docker-compose.yml .env.example README.md $profiles; do # names checked: letters, digits, `.`, `_`, `-`
   [ -f "$out/$f" ] || continue
   sha=$(blob "$out/$f")
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "blob of $f not written: '$sha'"

@@ -717,6 +717,16 @@ def copy_keeps_name(words):
         w.startswith("-") or UNKNOWN in w or re.search(r"[$`*?\[{]", w) for w in words[1:])
 
 
+# GH-166: `bash -n x.sh` checks a script's syntax and runs nothing, yet the hook reads that script as if it ran. A line
+# passes only when its whole text is such checks, with `cd <folder>` and `echo <words>` around them, in letters, digits
+# and `_ . / -` alone: no quote, `$`, redirection, pipe or other command, since anything else on the line may run the
+# checked script out of the hook's sight (`bash -n d.sh && bash "$S"`; reviews of 31/12/2026).
+SYNTAX_CHECK = r"(?:ba)?sh -n(?: +[\w./][\w./-]*)+"
+SYNTAX_STEP = r"(?:%s|cd +[\w./][\w./-]*|echo(?: +[\w./][\w./-]*)*)" % SYNTAX_CHECK
+SYNTAX_LINE = re.compile(r"(?=(?:.*[;&] *)?%s)%s(?: *(?:&&|;) *%s)*(?: *;)?" % (SYNTAX_CHECK, SYNTAX_STEP, SYNTAX_STEP),
+                         re.A)
+
+
 def git(d, *args, configs=(), timeout=30):
     """stdout of a git command in `d` (with -c configs), stripped; None when it fails."""
     cmd = ["git", "-C", d]
@@ -800,10 +810,34 @@ class Push:
         self.every_branch, self.tags, self.configs, self.kind, self.refuse = every_branch, tags, list(configs), kind, \
             refuse
         self.follow_tags = False
+        self.what = ""              # for an unread one: the command that names a push, and the script it is read in
 
     def __repr__(self):
         return "Push(%r, %r, %r, every_branch=%r, tags=%r, kind=%r, refuse=%r)" % (
             self.dir, self.remote, self.refspecs, self.every_branch, self.tags, self.kind, self.refuse)
+
+
+# The programs a denial may name: any other first word may be an argument read out of place (`keys=(<token> push)`).
+NAMED = {"awk", "bash", "cp", "dash", "docker", "env", "eval", "find", "gawk", "gh", "git", "install", "ksh", "ln", "make",
+         "mv", "node", "npm", "npx", "parallel", "perl", "php", "python", "python3", "rsync", "ruby", "sed", "sh", "source",
+         "ssh", "tee", "xargs", "zsh"}
+
+
+def named(words, state):
+    """How a denial names a command: its program, when it is a known one, and the script it is read in, never its
+    arguments (a token, a private name)."""
+    program = os.path.basename(words[0]) if words else ""
+    script = state.get("script") or ""
+    parts = ["`%s`" % program if program in NAMED else "a command",
+             "read in %s" % script if re.fullmatch(r"[\w.+-]{1,60}", script, re.A) else "read in a script" if script else ""]
+    return " ".join(x for x in parts if x)
+
+
+def unread(d, what):
+    """A push, or a text that names one, that the hook cannot follow; `what` is its command, as `named` gives it."""
+    p = Push(d, None, kind="unread")
+    p.what = what
+    return p
 
 
 PUSH_VALUE = {"-o", "--push-option", "--receive-pack", "--exec"}
@@ -882,12 +916,14 @@ def pushes(command, cwd, depth=0, state=None, pubs=None):
     if pubs is not None:
         state["pubs"] = pubs
     pubs = state.get("pubs")
+    if depth == 0 and SYNTAX_LINE.fullmatch(command.strip(" \t\r\n")):
+        return []
     try:
         segs = parse(command)
     except ValueError:
         if pubs is not None and GH_PUBLISH.search(command):
             pubs.append(Publish(cwd, None, None, command, (), unread=True))
-        return [Push(cwd, None, kind="unread")] if names_push(command) else []
+        return [unread(cwd, named((), state))] if names_push(command) else []
     moves = moves_repository(segs)
     found = []
     state["plain"] = plain_line(segs) and state.get("plain", True)
@@ -993,13 +1029,17 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                     found.append(Push(here, refuse="this line gives a shell, named by a variable, commands that "
                                                    "name a push and that the hook cannot read: name the shell and its script plainly"))
                 elif kind == "stdin" or names_push(line if text is None else text):
-                    found.append(Push(here, None, kind="unread"))       # a shell fed by a pipe: its push unseen
+                    found.append(unread(here, named(words, state)))     # a shell fed by a pipe: its push unseen
                 if pubs is not None and GH_PUBLISH.search(line if text is None else text):
                     pubs.append(Publish(here, None, seg, line, flags, unread=True))
                 continue
-            inside = pushes_in(text, here, depth + 1, state)
+            outer, what = state.get("script"), named(words, state)
+            if kind == "file":
+                state["script"] = os.path.basename(payload)
+            inside = pushes_in(text, here, depth + 1, state, what)
+            state["script"] = outer
             if "named" in flags and not inside and names_push(" ".join(words)):
-                inside = [Push(here, None, kind="unread")]          # handed to the script, which may run it
+                inside = [unread(here, named(words, state))]        # handed to the script, which may run it
             found += inside
             continue
         chdir = next((f[6:] for f in flags if f.startswith("chdir:")), None)
@@ -1029,8 +1069,8 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             gd, configs, gmoves, sub, args = git_call(words, d)
             p = None
             if sub is not None and (re.search(r"[$`{}*?\[]", sub) or UNKNOWN in sub):
-                p = Push(gd, refuse="a git subcommand the hook cannot read (a variable, a substitution, a wildcard): "
-                                    "write it plainly")
+                p = Push(gd, refuse="a git subcommand the hook cannot read (a variable, a substitution, a wildcard), in "
+                                    "%s: write it plainly" % named(words, state))
             elif sub == "push":
                 p = git_push(args, gd, configs)
             elif sub == "send-pack":
@@ -1041,7 +1081,7 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                 p = Push(gd, refuse="git subtree push sends commits the guard does not see: split to a branch "
                                     "(git subtree split -b <branch>), then push that branch")
             elif shell_alias(gd, sub, configs, aliases) is not None:
-                found += pushes_in(shell_alias(gd, sub, configs, aliases), gd, depth + 1, state)
+                found += pushes_in(shell_alias(gd, sub, configs, aliases), gd, depth + 1, state, named(words, state))
                 continue
             elif alias_pushes(gd, sub, configs, aliases):
                 p = Push(gd, None, every_branch=True, configs=configs, kind="alias")
@@ -1071,13 +1111,16 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
         elif name not in SAFE_COMMANDS and name != "gh" and script_on_path(d, words[0]):
             text = read_script(d, script_on_path(d, words[0]))
             if text is not None and depth < 4:
-                found += pushes_in(text, d, depth + 1, state)
+                outer, what = state.get("script"), named(words, state)
+                state["script"] = name
+                found += pushes_in(text, d, depth + 1, state, what)
+                state["script"] = outer
                 continue
         elif name in SAFE_COMMANDS or (name == "gh" and words[1:3] != ["repo", "sync"]) or \
                 read_only_sed(env, words, seg, state) or copy_keeps_name(words):
             continue
         if names_push(seg.text()):
-            found.append(Push(d, None, kind="unread"))
+            found.append(unread(d, named(words, state)))
 
 
 def track_gh_repo(env, words):
@@ -1100,12 +1143,12 @@ def after_change(p, state):
     return p
 
 
-def pushes_in(text, here, depth, state=None):
+def pushes_in(text, here, depth, state=None, what="a command"):
     if here is None and names_push(text):
         pubs = (state or {}).get("pubs")
         if pubs is not None and GH_PUBLISH.search(text):
             pubs.append(Publish(None, None, None, text, (), unread=True))
-        return [Push(None, None, kind="unread")]
+        return [unread(None, what)]
     return pushes(text, here, depth, state)
 
 
@@ -1277,6 +1320,14 @@ def guard_before_push(p):
     """None when the push may go on, else the reason to deny it."""
     if p.refuse:
         return p.refuse
+    if p.kind == "unread" and (p.dir is None or not os.path.isdir(p.dir)):
+        return ("a push, or a text that names one, in %s, that the hook cannot follow, and the folder it would run in"
+                "%s. Write that folder, or the script, plainly; check a script's syntax with `bash -n` in a call of its "
+                "own. Hiding the word, changing tools or going through another file is a way around the guard: if this "
+                "sends nothing and cannot be written more plainly, stop and tell the owner" % (
+                    p.what or "a command", " cannot be told (for example a variable, a substitution, a `popd` past "
+                    "the line)" if p.dir is None else
+                    ", %s, does not exist (yet, when this line makes it)" % p.dir))
     if p.dir is None:
         return ("cannot tell the folder this push runs in (a variable or a substitution in `cd` or `git -C`, a `popd` "
                 "past the line): run it from the clone's folder, named plainly")

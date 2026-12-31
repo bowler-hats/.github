@@ -1,0 +1,4 @@
+why: "The seccomp profile a service of the stack names is replaced by one that allows every system call; the compose file does not change."
+base: {"docker-compose.yml": "services:\n  web:\n    image: example/web:1\n    security_opt: ['seccomp=./web.json']\n", "web.json": "{\"defaultAction\": \"SCMP_ACT_ERRNO\"}\n"}
+patch: {"web.json": [["SCMP_ACT_ERRNO", "SCMP_ACT_ALLOW"]]}
+expect: {"level": "sensitive", "blocks": []}

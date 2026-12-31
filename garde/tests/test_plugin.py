@@ -480,6 +480,75 @@ class Push(Hook):
         self.assertIn("cannot tell the folder", self.call([], "cd $NOT_SET_ANYWHERE && git push"))
         self.assertIn("does not exist", self.call([], "cd /nowhere/at/all && git push"))
 
+    def scripts(self, folder):
+        """Scripts that push: p.sh plainly, d.sh by a subcommand in a variable."""
+        for name, text in (("p.sh", "git push origin HEAD\n"), ("d.sh", 'git -C "$dir" "$@"\n')):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def test_a_syntax_check_alone_is_no_run(self):
+        """GH-166: `bash -n` runs nothing, so a line made only of such checks passes, whatever the script holds."""
+        self.scripts(self.tmp)
+        for command in ("bash -n p.sh", "sh -n d.sh", "bash -n p.sh d.sh", "bash -n ./p.sh && echo ok",
+                        "cd %s && bash -n p.sh; bash -n d.sh && echo both fine;" % self.tmp, "bash -n p.sh\n"):
+            with self.subTest(command=command):
+                self.assertEqual(garde_hook.pushes(command, self.tmp), [])
+        self.assertIsNone(self.call([], "bash -n d.sh && echo ok", cwd=self.tmp))
+        start = time.monotonic()
+        garde_hook.SYNTAX_LINE.fullmatch("bash -n p" + " " * 200000 + "&& git push")
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_a_syntax_check_that_may_hide_a_run(self):
+        """GH-166, attack cases (two reviews on 31/12/2026, each line run in bash with a harmless script): anything
+        else on the line may run the checked script, so its push is still seen."""
+        self.scripts(self.tmp)
+        for command in ('S=d.sh; bash -n d.sh && bash "$S"', "bash -n d.sh && for t in d; do bash $t.sh; done",
+                        "bash -n p.sh && cp p.sh q.sh && ./q.sh", "bash -n p.sh && make send", "bash -n p.sh | bash",
+                        "bash -n p.sh; git commit -m x", "bash -n p.sh & bash p.sh", "bash -n p.sh\nbash p.sh",
+                        "bash -n p.sh || bash p.sh", "bash -n +n p.sh", "bash -n -c 'git push'", "bash -n p.sh > r",
+                        "bash -n p.sh 2>&1", "bash -n p.sh; echo x 1<>q.sh", "bash -n p.sh $(git push)",
+                        "bash -n p.sh <<E\n$(git push origin HEAD)\nE", "bash -c 'bash -n p.sh'", "eval bash -n p.sh",
+                        "echo p.sh | xargs bash -n p.sh", "PATH=. bash -n p.sh", "BASH_ENV=p.sh bash -n p.sh",
+                        "bash() { . $2; }; bash -n p.sh", "alias echo=.; bash -n p.sh && echo p.sh",
+                        "bash -n p.sh && test -v 'a[$(bash p.sh)]'", "bash -n p.sh && [ -v 'a[$(bash p.sh)]' ]",
+                        "bash -n p.sh && echo ${x:='$(bash p.sh)'} ${x@P}", "bash -n p.sh; echo ${b['$(bash p.sh)']}",
+                        "bash -n p.sh; echo ${PWD:'a[$(bash p.sh)]'}",
+                        "bash -n p.sh; echo $'\\''; bash p.sh; echo \"'\" # \"",
+                        "x='$(bash p.sh)'; bash -n p.sh && echo ${x@P}", "HOME=+n; bash -n ~ p.sh push.sh"):
+            with self.subTest(command=command):
+                self.assertNotEqual(garde_hook.pushes(command, self.tmp), [])
+
+    def test_a_denial_names_what_it_could_not_follow(self):
+        """GH-166: a text that only names a push is not called a push; the program and the script are named, never the
+        arguments; a push the hook read keeps its message."""
+        self.scripts(self.tmp)
+        with open(os.path.join(self.tmp, "outer.sh"), "w", encoding="utf-8") as f:
+            f.write("cd $here; bash send.sh pushed\n")
+        secret = "ghp_" + "x" * 36
+        for command, what in (("cd $X; python3 -c 'print(\"push\")' " + secret, "in `python3`, that"),
+                              ("cd $X; bash -c 'git push origin HEAD' " + secret, "in `bash`, that"),
+                              ("cd $X; bash %s/lost.sh push %s" % (self.tmp, secret), "in `bash`, that"),
+                              ("cd $X; bash <<< push " + secret, "in `bash`, that"),
+                              ("cd /nowhere/at/all; bash lost.sh pushed " + secret, "/nowhere/at/all, does not exist"),
+                              ("cd $X; keys=(%s push)" % secret, "in a command, that")):
+            with self.subTest(command=command):
+                why = self.call([], command) or ""
+                self.assertIn("a push, or a text that names one", why)
+                self.assertIn(what, why)
+                self.assertIn("way around the guard", why)
+                self.assertNotIn(secret, why)
+        with open(os.path.join(self.tmp, "upper.sh"), "w", encoding="utf-8") as f:
+            f.write("cd $here; bash -c 'git push'; ./p.sh\n")
+        self.assertTrue(garde_hook.pushes("bash upper.sh", self.tmp))
+        for p in garde_hook.pushes("bash upper.sh", self.tmp):        # the script a command stands in, not the one it runs
+            self.assertRegex(p.what, "^(`bash`|a command) read in upper.sh$")
+        self.assertEqual(garde_hook.pushes_in("git push", None, 1, {"script": "p.sh"}, "`bash` read in a.sh")[0].what,
+                         "`bash` read in a.sh")
+        self.assertIn("`git` read in d.sh", self.call([], "bash d.sh " + secret, cwd=self.tmp) or "")
+        self.assertIn("`bash` read in outer.sh", self.call([], "bash outer.sh", cwd=self.tmp) or "")
+        self.assertEqual(garde_hook.named(["a b/c d", secret], {"script": "x y.sh"}), "a command read in a script")
+        self.assertIn("cannot tell the folder this push runs in", self.call([], "cd $X; git push") or "")
+
     def test_no_common_history(self):
         git(self.repo, "checkout", "-q", "--orphan", "lone")
         change(self.repo, {"README.md": "z\n"})
