@@ -2,6 +2,10 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.15.0 (2026-12-31)
+One command, `kit/new-repo.py`, puts the starter kit in a new repository or an existing project, private, public or companion, fills what a machine knows and names what is left to write. Before, a session copied and filled the files by hand from the README.
+The starter kit gives a README that presents (what, why, ways to install, what would surprise), in English or in French, and the pages of a user guide. A repository one uses explains itself from the start, on short pages, to who comes back three months later.
+
 ## v1.14.0 (2026-12-31)
 The settings asked of each repository shrink to two, merged branches deleted and auto-merge off: the ruleset holds the squash, `tools/pret.sh` the text of the commit. The owner creates a repository with a prefilled GitHub form, so `kit/repo-settings.sh` loses `--create`, and it no longer sets a renamed repository when given its old name.
 The before/after comparison no longer reads what a closed `details` block holds. Chrome gave that hidden content the places of its last layout, so an unchanged page could be reported as moved.
