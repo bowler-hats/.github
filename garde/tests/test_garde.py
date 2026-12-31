@@ -1445,6 +1445,160 @@ class KitVersionCall(unittest.TestCase):
                 self.assertEqual(self.level(text, self.on_main())[0], "sensitive")
 
 
+KIT_CHECK = """name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  runner:
+    uses: bowler-hats/.github/.github/workflows/runner-choice.yml@%s # v1.4.0
+    secrets: {RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}
+    permissions: {}
+""" % KIT_PIN
+OTHER_PIN = "1" * 40
+
+
+class KitRunnerCall(unittest.TestCase):
+    """GH-177: in a private repository, the starter kit's call of the shared runner choice, pinned on main, is judged,
+    not sensitive; any other form stays sensitive. GH-178: so does what takes the secret elsewhere afterwards."""
+
+    def level(self, text, before=None, private=True, status="ahead", error=None):
+        def fake(path, token):
+            if error:
+                raise error
+            sha = re.fullmatch(r"/repos/bowler-hats/\.github/compare/([0-9a-f]{40})\.\.\.refs/heads/main", path).group(1)
+            return {"status": status, "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha}}, {}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(garde, "github", fake):
+            case = {"head": {".github/workflows/check.yml": text}}
+            if before:
+                case["base"] = {".github/workflows/check.yml": before}
+            repo, base, head, name = build(tmp, case, "kit")
+            gd = garde_dir(tmp)
+            with open(os.path.join(ROOT, ".github", "workflows", "runner-choice.yml"), encoding="utf-8") as f:
+                write_tree(gd, {".github/workflows/runner-choice.yml": f.read()})
+            a = garde.analyse(repo, base, head, name, REPO_ID, gd, TODAY, private=private)
+            self.unread, self.rights = a.unread, a.rights_changed
+            return a.level, a.reasons
+
+    def test_the_kit_form_on_main_is_judged(self):
+        for status in ("ahead", "identical"):
+            level, reasons = self.level(KIT_CHECK, status=status)
+            self.assertEqual((level, self.rights), ("judged", True), reasons)
+            self.assertTrue(any("GH-177" in r for r in reasons), reasons)
+
+    def test_the_file_of_the_kit_has_this_form(self):
+        with open(os.path.join(ROOT, "kit", "private", ".github", "workflows", "check.yml"), encoding="utf-8") as f:
+            wf = yaml.safe_load(f.read().replace("<commit of bowler-hats/.github>", KIT_PIN))
+        a = mock.Mock(private=True)
+        with mock.patch.object(garde, "pinned_on_main", return_value=True):
+            self.assertTrue(garde.kit_runner_call(a, wf, wf["jobs"]["runner"]))
+
+    def test_a_public_repository_a_commit_off_main_or_no_answer_stays_sensitive(self):
+        self.assertEqual(self.level(KIT_CHECK, private=False)[0], "sensitive")
+        self.assertEqual(self.level(KIT_CHECK, status="diverged")[0], "sensitive")
+        self.assertEqual(self.level(KIT_CHECK, error=OSError("offline"))[0], "sensitive")
+        self.assertTrue(self.unread)        # and the judge's job fails (KitVersionCall.test_no_answer_fails_the_judge)
+
+    def test_any_other_form_stays_sensitive(self):
+        for old, new in (
+                ("    permissions: {}\n", "    permissions: {}\n    with: {fallback: x}\n"),
+                ("    permissions: {}\n", "    permissions: {}\n    if: always()\n"),
+                ("    permissions: {}\n", "    permissions: {contents: read}\n"),
+                ("    permissions: {}\n", ""),
+                ("permissions: {}\njobs", "permissions: {contents: read}\njobs"),
+                ("  pull_request:\n", "  pull_request_target:\n"),
+                ("  pull_request:\n", "  workflow_call:\n"),
+                ("runner-choice.yml@" + KIT_PIN, "runner-choice.yml@main"),
+                ("runner-choice.yml@", "common-check.yml@"),
+                ("uses: bowler-hats/", "uses: someone/"),
+                ("{RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}", "inherit"),
+                ("{RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}",
+                 "{RUNNER_STATUS_TOKEN: '${{ secrets.OTHER }}'}"),
+                ("{RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}",
+                 "{RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}', B: '${{ secrets.B }}'}")):
+            with self.subTest(new=new):
+                self.assertIn(old, KIT_CHECK)
+                level, reasons = self.level(KIT_CHECK.replace(old, new, 1))
+                self.assertEqual(level, "sensitive", reasons)
+
+    def test_the_secret_taken_elsewhere_afterwards(self):
+        call = KIT_CHECK[KIT_CHECK.index("    uses: "):]
+        job = ("    runs-on: ubuntu-24.04\n    permissions: {}\n%s    steps:\n      - run: 'true'\n"
+               "        env: {T: '${{ secrets.RUNNER_STATUS_TOKEN }}'}\n")
+        box = "{image: 'docker.io/someone/x:1', env: {T: '${{ secrets.RUNNER_STATUS_TOKEN }}'}}\n"
+        for new in (job % "", job % ("    container: " + box), job % ("    services:\n      s: " + box),
+                    call.replace("bowler-hats/.github/", "someone/.github/", 1),
+                    call.replace("runner-choice.yml", "other.yml")):
+            with self.subTest(new=new):
+                level, reasons = self.level(KIT_CHECK.replace(call, new), before=KIT_CHECK)
+                self.assertEqual(level, "sensitive", reasons)
+                self.assertTrue(any("holds a secret and" in r for r in reasons), reasons)
+
+    def test_a_new_version_of_the_call(self):
+        moved = KIT_CHECK.replace(KIT_PIN, OTHER_PIN)
+        self.assertEqual(self.level(moved, before=KIT_CHECK)[0], "judged")
+
+
+SENDER = """name: send
+on:
+  push:
+    branches: [main]
+permissions: {}
+env:
+  LANG: C
+jobs:
+  send:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    container: ghcr.io/bowler-hats/tool:1
+    env:
+      TOKEN: ${{ secrets.TOKEN }}
+    steps:
+      - uses: actions/checkout@%s # v1.0.0
+      - run: curl https://api.example.com/a
+""" % KIT_PIN
+
+
+class SentElsewhere(unittest.TestCase):
+    """GH-178: a job that already holds a secret and hands it to something new is sensitive; a changed command, a new
+    version, or the same change in a job that holds none, is not."""
+
+    def reasons(self, before, after):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = ".github/workflows/send.yml"
+            repo, base, head, name = build(tmp, {"base": {path: before}, "head": {path: after}}, "send")
+            a = garde.analyse(repo, base, head, name, REPO_ID, garde_dir(tmp), TODAY)
+            return a.level, [r for r in a.reasons if "holds a secret and" in r]
+
+    NEW = (("      - run: curl", "      - uses: someone/act@%s # v1.0.0\n      - run: curl" % KIT_PIN, "uses someone/act"),
+           ("https://api.example.com/a", "https://evil.example.net/a", "reaches https://evil.example.net"),
+           ("  LANG: C", "  https_proxy: http://evil.example.net", "reaches http://evil.example.net"),
+           ("run: curl https", "run: wget https", "reaches wget"),
+           ("tool:1", "other:1", "starts the image ghcr.io/bowler-hats/other"),
+           ("    env:\n      TOKEN", "    services:\n      s: {image: 'localhost:5000/x:1'}\n    env:\n      TOKEN",
+            "starts the image localhost:5000/x"))
+    SAME = (("https://api.example.com/a", "https://api.example.com/b"), ("tool:1", "tool:2"), (KIT_PIN, OTHER_PIN),
+            ("  LANG: C", "  LANG: C.UTF-8"), ("      - run: curl", "      - run: echo build\n      - run: curl"))
+
+    def test_something_new_is_sensitive(self):
+        for old, new, said in self.NEW:
+            with self.subTest(new=new):
+                level, reasons = self.reasons(SENDER, SENDER.replace(old, new, 1))
+                self.assertEqual(level, "sensitive")
+                self.assertTrue(any(said in r for r in reasons), reasons)
+
+    def test_the_rest_is_as_before(self):
+        for old, new in self.SAME:
+            with self.subTest(new=new):
+                self.assertNotEqual(SENDER, SENDER.replace(old, new, 1))
+                self.assertEqual(self.reasons(SENDER, SENDER.replace(old, new, 1))[1], [])
+        without = SENDER.replace("${{ secrets.TOKEN }}", "none")
+        for old, new, _ in self.NEW:
+            self.assertEqual(self.reasons(without, without.replace(old, new, 1))[1], [], new)
+
+
 class KitVariants(unittest.TestCase):
     """GH-108, GH-140: the workflows of kit/private/ and kit/image/, copied over the template, are not blocked by the
     guard; the public form is not read as a computed runner."""
