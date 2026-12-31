@@ -8,6 +8,6 @@ A repository starts from `kit/template/` (`kit/README.md`) and calls the reusabl
 
 ## Status
 
-Active. Versions `vX.Y.Z` with immutable GitHub releases (`CHANGELOG.md`).
+Active. Versions `vX.Y.Z`; what changed in each one: [releases](https://github.com/bowler-hats/.github/releases).
 
 Security problems: see the [security policy](SECURITY.md). Contributions: see the [contribution note](CONTRIBUTING.md).
