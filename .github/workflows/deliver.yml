@@ -5,7 +5,8 @@
 # `env.example` and the seccomp profiles the compose names (`seccomp=./name.json`); release/deliver.sh refuses an image not pinned by digest, a value given to a name that looks like a
 # secret, and anything gitleaks finds, before writing through the Git data API. Call it after the release, in the same
 # run: running the failed job again repairs a failed write (nothing is written when the branch already holds the
-# files). Scripts and pinned tools are read from this repository at the commit of this file.
+# files). The job that calls it grants `contents: write` and `checks: write`: GitHub refuses the whole run otherwise.
+# Scripts and pinned tools are read from this repository at the commit of this file.
 name: deliver
 on:
   workflow_call:
@@ -40,6 +41,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write # the deploy branch, through the Git data API
+      checks: write # the mark `delivered` on that commit, which the branch requires
     steps:
       - name: Source of this workflow, inputs
         id: src

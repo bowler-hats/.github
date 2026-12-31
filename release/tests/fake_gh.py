@@ -35,6 +35,8 @@ def out(obj):
         print(obj["object"]["sha"])
     elif jq == ".default_branch":
         print(obj["default_branch"])
+    elif jq == ".message":
+        print(obj["message"])
     elif jq == ".tree.sha":
         print(obj["tree"]["sha"])
     elif jq and jq.startswith("map(select(.ref =="):
@@ -82,13 +84,26 @@ if route == "git/commits":
     out(c)
 if route.startswith("git/commits/"):
     c = state["commits"][route.rsplit("/", 1)[1]]
-    out({"tree": {"sha": c["tree"]}})
+    out({"tree": {"sha": c["tree"]}, "message": c["message"]})
+if route == "check-runs":
+    if state.get("checks_refused"):
+        sys.stderr.write("HTTP 403: Resource not accessible by integration\n")
+        sys.exit(1)
+    state.setdefault("checks", {}).setdefault(fields["head_sha"], []).append(
+        [fields["name"], fields["status"], fields["conclusion"], fields["external_id"]])
+    save()
+    out({})
 if route.startswith("git/ref/heads/"):
     ref = route[len("git/ref/"):]
     if ref not in state.get("refs", {}):
         sys.stderr.write("HTTP 404: Not Found\n")
         sys.exit(1)
     out({"object": {"sha": state["refs"][ref]}})
+if route.startswith("git/refs") and state.get("moves_refused"):
+    state["moves_refused"] -= 1
+    save()
+    sys.stderr.write("HTTP 422: Repository rule violations found\n")
+    sys.exit(1)
 if route.startswith("git/refs/heads/") and method == "PATCH":
     assert fields.get("force") == "false", fields
     state["refs"][route[len("git/refs/"):]] = fields["sha"]

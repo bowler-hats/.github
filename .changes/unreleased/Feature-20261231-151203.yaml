@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The delivery to a deploy branch marks its commit with the check `delivered` before the branch moves to it, so that a ruleset can require it and refuse any commit the CI did not write; an old run started again no longer puts an older version back. The job that calls deliver.yml now also grants `checks: write`: a repository that lacks it adds it before it takes this version, or its release run is refused.'
+time: 2026-12-31T15:12:03.326102796Z

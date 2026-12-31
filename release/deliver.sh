@@ -6,8 +6,10 @@
 # Never a file named `.env`: the organization's push rules refuse it in a private repository, and it reads as a leaked
 # secret; the Dockhand stack reads `.env.example` as its Additional env file.
 # Before writing, gitleaks scans the files produced, and the compose must pin every image by digest. Through the Git
-# data API (GH_TOKEN, contents: write): no credential in a checkout. The branch keeps its history (fast-forward only);
-# nothing is written when it already holds these files.
+# data API (GH_TOKEN, contents: write, checks: write): no credential in a checkout. The branch keeps its history (fast-forward only);
+# nothing is written when it already holds these files, and an older version never replaces a newer one (an old run
+# started again). The commit gets the check `delivered` before the branch moves to it: the organization can then require
+# that check, from GitHub Actions alone, on a deploy branch, so that no one pushes to it directly.
 # Settings: DEPLOY_BRANCH (deploy; never the default branch), KEEP_COMMENTED (names left commented), DEPLOY_HEADER (first
 # lines of the `.env.example`), GITLEAKS (gitleaks binary), GITLEAKS_CONFIG, GITLEAKS_NO_IGNORE (an empty folder), PYTHON (an
 # interpreter with PyYAML, the guard's), GITHUB_REPOSITORY.
@@ -72,6 +74,11 @@ if parent=$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha 2>/dev/n
   if [ "$(gh api "repos/$repo/git/commits/$parent" --jq .tree.sha)" = "$tree" ]; then
     echo "$branch already holds $v: nothing to write"; exit 0
   fi
+  # The version is the last word of the first line of the message this script gives its commits.
+  message=$(gh api "repos/$repo/git/commits/$parent" --jq .message) || fail "cannot read the commit $branch holds"
+  held=$(sed -nE '1s/^(.* )?(v[0-9]+\.[0-9]+\.[0-9]+)$/\2/p' <<<"$message")
+  [[ -z $held || $(printf '%s\n' "$held" "$v" | sort -V | tail -n 1) == "$v" ]] ||
+    fail "$branch holds $held, newer than $v: nothing is written (an old run started again?)"
   parents=$(jq -n --arg p "$parent" '[$p]')
 else
   parent=; parents='[]'
@@ -79,9 +86,20 @@ fi
 commit=$(jq -n --arg m "$name $v" --arg t "$tree" --argjson p "$parents" '{message: $m, tree: $t, parents: $p}' |
   gh api "repos/$repo/git/commits" --input - --jq .sha)
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "commit not written: '$commit'"
-if [ -n "$parent" ]; then
-  gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$commit" -F force=false >/dev/null
-else
-  gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
-fi
+gh api "repos/$repo/check-runs" -f name=delivered -f head_sha="$commit" -f status=completed -f conclusion=success \
+  -f external_id="${GITHUB_RUN_ID:-}" >/dev/null || fail "the check 'delivered' was not written on $commit (checks: write)"
+move() {
+  if [ -n "$parent" ]; then
+    gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$commit" -F force=false >/dev/null
+  else
+    gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
+  fi
+}
+# A rule that requires the check may not see it at once (measured: up to 3 s, a few times in a hundred): try again.
+moved=
+for wait in 0 1 2 4 8; do
+  sleep "$wait"
+  if move; then moved=1; break; fi
+done
+[ -n "$moved" ] || fail "$branch could not be moved to $commit (see above)"
 echo "$branch -> $commit ($v)"

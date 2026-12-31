@@ -90,3 +90,4 @@ jobs:
       files: ${{ needs.render.outputs.files }}
     permissions:
       contents: write # the deploy branch
+      checks: write # the mark `delivered` on that commit, which the branch requires
