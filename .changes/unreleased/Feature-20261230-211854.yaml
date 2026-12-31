@@ -1,3 +1,3 @@
 kind: Feature
-body: 'The settings asked of each repository shrink to two, merged branches deleted and auto-merge off: the ruleset and `tools/pret.sh` already hold the others. The owner creates a repository with a prefilled GitHub form, so `kit/repo-settings.sh` loses `--create`, and it no longer sets a renamed repository when given its old name.'
+body: 'The settings asked of each repository shrink to two, merged branches deleted and auto-merge off: the ruleset holds the squash, `tools/pret.sh` the text of the commit. The owner creates a repository with a prefilled GitHub form, so `kit/repo-settings.sh` loses `--create`, and it no longer sets a renamed repository when given its old name.'
 time: 2026-12-30T21:18:54.780633181Z

@@ -19,6 +19,9 @@ import sys
 GONE = (".changie.yaml", ".changes", "CHANGELOG.md", "tools/changie.sh", ".github/workflows/release.yml")
 CLAUDE = ("- Versions: none. Nothing comes out of this repository, so a pull request carries no changie fragment and "
           "`NOT_DELIVERED` in `tools/pret.conf` matches every path.\n")
+# A public repository without versions gets no private companion: its notes would have nowhere to be.
+HANDOVER = ("- Handover: this repository has no notes of its own. A pull request carries `Registre: none`; what is left to do goes "
+            "to the backlog of the maintainers' control repository.\n")
 
 
 class Refused(Exception):
@@ -60,6 +63,8 @@ def claude(text):
     if "\n" + CLAUDE in text:
         return text
     text = text.replace("(versions, CHANGELOG, repository settings)", "(repository settings)")
+    text = text.replace(" The maintainers' notes (context and backlog) are kept outside this repository.", "")
+    text = re.sub(r"(?m)^- Handover: the maintainers' context and backlog live in .*\n", HANDOVER, text)
     return one(r"(?m)^- Versions: .*\n", CLAUDE, text, "CLAUDE.md: the line `- Versions:`")
 
 
