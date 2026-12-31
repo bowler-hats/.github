@@ -1575,7 +1575,9 @@ class SentElsewhere(unittest.TestCase):
     NEW = (("      - run: curl", "      - uses: someone/act@%s # v1.0.0\n      - run: curl" % KIT_PIN, "uses someone/act"),
            ("https://api.example.com/a", "https://evil.example.net/a", "reaches https://evil.example.net"),
            ("  LANG: C", "  https_proxy: http://evil.example.net", "reaches http://evil.example.net"),
+           ("https://api.example.com/a", "HTTPS://evil.example.net/a", "reaches HTTPS://evil.example.net"),
            ("run: curl https", "run: wget https", "reaches wget"),
+           ("run: curl https", "run: /usr/bin/wget https", "reaches wget"),
            ("tool:1", "other:1", "starts the image ghcr.io/bowler-hats/other"),
            ("    env:\n      TOKEN", "    services:\n      s: {image: 'localhost:5000/x:1'}\n    env:\n      TOKEN",
             "starts the image localhost:5000/x"))
@@ -1588,6 +1590,13 @@ class SentElsewhere(unittest.TestCase):
                 level, reasons = self.reasons(SENDER, SENDER.replace(old, new, 1))
                 self.assertEqual(level, "sensitive")
                 self.assertTrue(any(said in r for r in reasons), reasons)
+
+    def test_images_by_name(self):
+        lint = SENDER.replace("      - run: curl", "      - uses: docker://ghcr.io/a/lint:1\n      - run: curl")
+        self.assertEqual(self.reasons(lint, lint.replace("lint:1", "lint:2"))[1], [])
+        self.assertTrue(self.reasons(lint, lint.replace("a/lint", "b/lint"))[1])
+        matrix = SENDER.replace("ghcr.io/bowler-hats/tool:1", "${{ matrix.image }}\n    strategy: {matrix: {image: [a/one]}}")
+        self.assertTrue(self.reasons(matrix, matrix.replace("a/one", "b/two"))[1])
 
     def test_the_rest_is_as_before(self):
         for old, new in self.SAME:

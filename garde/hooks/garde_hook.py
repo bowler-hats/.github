@@ -624,14 +624,23 @@ def script_on_path(here, word):
 
 
 def beside_gh(line):
-    """What a script the hook cannot read may hold of its line: the words of every command but the plain `gh` ones, which
-    are read on their own (GH-175). A `gh` that writes to a file stays: the script may be that file."""
+    """What a script the hook cannot read may hold of its line: the words of every command but the `gh` ones, which are
+    read on their own (GH-175). Only in a plain sequence of commands: with a pipeline, a group, a substitution, a file
+    written, `exec` or a shell keyword, what a `gh` prints may become the script; `gh alias` changes what a later `gh`
+    does. The whole line counts then."""
     try:
-        segs = list(all_segments(parse(line)))
+        segs = parse(line)
     except ValueError:
         return line
-    return "\n".join(" ".join([s.text()] + s.herestrings) for s in segs
-                     if set(s.outputs) - {"/dev/null"} or command(s.words)[1][:1] != ["gh"])
+    rest = []
+    for s in segs:
+        words = command(s.words)[1]
+        if (s.piped or s.group or s.subs or s.defines or set(s.outputs) - {"/dev/null"} or words != s.words
+                or words[:1] in (["exec"], ["{"], ["}"], ["eval"]) or words[:2] == ["gh", "alias"]):
+            return line
+        if words[:1] != ["gh"]:
+            rest.append(" ".join([s.text()] + s.herestrings))
+    return "\n".join(rest)
 
 
 def stdin_text(seg, here):

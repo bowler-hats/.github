@@ -1734,7 +1734,7 @@ def kit_runner_call(a, wf, job):
 
 
 # GH-178: an address, or a command that reaches one.
-NETWORK = re.compile(r"""https?://[^/\s"'\\]+|/dev/(?:tcp|udp)|(?<![\w./-])(?:curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|"""
+NETWORK = re.compile(r"""(?i:https?)://[^/\s"'\\]+|/dev/(?:tcp|udp)|(?<![\w.-])(?:curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|"""
                      r"""rsync|openssl\s+s_client)(?![\w./-])""")
 
 
@@ -1744,20 +1744,26 @@ def recipients(wf, job):
     and the addresses and network commands it names, the workflow's env and defaults included."""
     if not isinstance(job, dict):
         return set()
+
+    def untagged(image):
+        return re.sub(r":[^:/]*$", "", image.split("@")[0])
     out = set()
     if isinstance(job.get("uses"), str):
         out.add("calls " + job["uses"].split("@")[0])
     for step in steps_of(job):
         if isinstance(step, dict):
             if isinstance(step.get("uses"), str):
-                out.add("uses " + step["uses"].split("@")[0])
+                docker = step["uses"].startswith("docker://")
+                out.add("uses " + (untagged(step["uses"]) if docker else step["uses"].split("@")[0]))
             if "run" in step:
                 out.add("runs commands of its own")
     services = job.get("services")
     for box in [job.get("container")] + (list(services.values()) if isinstance(services, dict) else [services]):
         if box:
             image = str(box.get("image", "?") if isinstance(box, dict) else box)
-            out.add("starts the image " + re.sub(r":[^:/]*$", "", image.split("@")[0]))
+            out.add("starts the image " + (image if "${{" in image else untagged(image)))
+            if "${{" in image:              # its name may come from the matrix
+                out |= {"starts an image named by its matrix, " + v for v in strings(job.get("strategy"))}
     for text in strings([job, wf.get("env"), wf.get("defaults")]):
         out |= {"reaches " + " ".join(m.group(0).split()) for m in NETWORK.finditer(text)}
     return out
