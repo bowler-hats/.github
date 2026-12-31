@@ -1122,6 +1122,7 @@ COMPOSE_NAME = re.compile(r"(^|/)[\w.-]*compose[\w.-]*\.ya?ml$", re.I)
 COMPOSE_BODY = re.compile(r"^services:", re.M)
 STACK_NODES = 100000    # a compose file that holds more, once its aliases are followed, is not read
 ENV_EXAMPLE = re.compile(r"(^|/)(\.env[\w.-]*|[\w.-]*env\.example)$", re.I)
+ENV_FILE = re.compile(r"(^|/)\.env[^/]*$|(^|[/._-])env(\.[^/]*)?$", re.I)
 ENV_NAME = re.compile(r"^[ \t]*(?:#[ \t]*)?(?:export[ \t]+)?([A-Za-z_]\w*)=", re.M)
 # The name of a secret: the pattern of release/dotenv.py, which the guard's plugin does not carry (a test compares them).
 SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(^|_)(PASS|PAT|KEY)(E?S)?[0-9]*(_|$)|APIKEY|"
@@ -1160,6 +1161,10 @@ APP_RIGHT = re.compile(r"""['"]?\b(actions|administration|checks|contents|deploy
                        r"""statuses|variables|vulnerability_alerts|workflows|organization_[a-z_]+)['"]?\s*:\s*"""
                        r"""['"](read|write|admin)['"]""")
 APP_CODE = re.compile(r"\.(c?js|mjs|ts|py|json|go|rb|sh|html)$")
+
+
+SECCOMP_OPTION = re.compile(r"\s*seccomp\s*[=:](?!(builtin|unconfined)$)")            # a profile of the repository's own
+SECCOMP_NAMED = re.compile(r"""seccomp\s*[=:]\s*(?:\$\{\w+:?[-+])*([^\s'"\],}]+)""")
 
 
 def with_defaults(x):
@@ -1265,6 +1270,68 @@ def read_stack(text):
         return None
 
 
+def is_seccomp(text):
+    """A seccomp profile, by its content, whatever the file's name: Docker reads its keys in any case, and a key given
+    twice counts each time. What is not JSON is no profile: Docker refuses it."""
+    try:
+        data = json.loads(text or "", object_pairs_hook=tuple, parse_int=str)
+    except ValueError:
+        return False
+    except RecursionError:
+        return True
+    return isinstance(data, tuple) and any(k.casefold() == "defaultaction" and isinstance(v, str) for k, v in data)
+
+
+def own_seccomp(text):
+    """What a compose file says of a seccomp profile of the repository's own: "named", "variable" when a `security_opt`
+    reads one, or may (a file the guard cannot parse), or "". The names are looked for in the text, comments included."""
+    if "security_opt" in text or "\\" in text:
+        found = read_stack(text)
+        options = [what[13:] for _, _, what in found[0] if what.startswith("security_opt ")] if found else []
+        if any("$" in o for o in options) or not found and "$" in text:
+            return "variable"
+        if any(map(SECCOMP_OPTION.match, options)):
+            return "named"
+    return "named" if set(SECCOMP_NAMED.findall(text)) - {"builtin", "unconfined"} else ""
+
+
+def seccomp_options(text):
+    """Where a compose file takes the options of its services, as written and in order; None when it cannot be read."""
+    if read_stack(text) is None:
+        return None
+    data = load_yaml(text) or {}
+    said = {name: [s.get("security_opt"), s.get("extends")] for name, s in (data.get("services") or {}).items() if s}
+    return data.get("include"), {name: x for name, x in said.items() if x != [None, None]}
+
+
+def seccomp(a, base, head, stacks_):
+    """A seccomp profile of the repository's own replaces Docker's and can allow every system call. Whatever touches one
+    is sensitive, with no exception (a move, a removal, a tighter content): it is rare, and each exception tried let a
+    wider profile through (reviews of 31/12/2026). Once a stack names one, so is whatever may lead it to another file."""
+    said = {}
+    for p in a.changed:
+        if any(t.objects.get(p, "").startswith("100") and is_seccomp(t.read(p)) for t in (base, head)):
+            said[p] = "a seccomp profile added, changed or removed in a repository that holds a stack"
+    composes = [t.read(p) for t, files in zip((base, head), stacks_) for p in files]
+    own = set(map(own_seccomp, composes)) - {""}
+    named = {os.path.basename(name) for text in composes for name in SECCOMP_NAMED.findall(text)} if own else ()
+    for p in a.changed if own else ():
+        ends = [t.objects.get(p, "") for t in (base, head)]
+        texts = [t.read(p) if e.startswith("100") else None for t, e in zip((base, head), ends)]
+        if any(p in files for files in stacks_):
+            options = [None if text is None else seccomp_options(text) for text in texts]
+            if options[0] != options[1] or None in options:
+                said[p] = "a compose file added, moved or removed, or its security options, while a stack names a seccomp profile"
+        elif os.path.basename(p) in named or any(e.startswith("120000") for e in ends) or \
+                p.lower().endswith(".json") and any((text or "").startswith("version https://git-lfs") for text in texts):
+            said.setdefault(p, "a link, or a file that has the name of the seccomp profile a stack names")
+        elif ENV_FILE.search(p) and ("variable" in own or any("COMPOSE_" in (text or "") for text in texts)):
+            said[p] = "an environment file changes, which may give a stack another seccomp profile"
+    for p in sorted(said):
+        a.raise_to("sensitive", "%s: %s" % (p, said[p]), p)
+        a.stack = True
+
+
 def stack_gives(data):
     queue, nodes = [data], 0
     while queue:
@@ -1285,6 +1352,11 @@ def stack_gives(data):
                 users[volume_source(v)].add(str(name))
         secrets.update((str(name), n) for n in secret_names(s or {}))
         access.update((str(name),) + fact for fact in service_access(with_defaults(s or {})))
+        # Read as written: a variable's default says nothing of the value the stack gets. A seccomp profile of the
+        # repository's own replaces Docker's, and can allow every system call.
+        for option in map(str, items_of((s or {}).get("security_opt"))):
+            if SECCOMP_OPTION.match(option) or "$" in option and not option.startswith("no-new-privileges"):
+                access[(str(name), "sensitive", "security_opt %s" % option)] += 1
     access.update((name, "judged", "the volume %s, which it shares" % volume)
                   for volume, names in users.items() if len(names) > 1 for name in names)
     for key, x in with_defaults(data).items():
@@ -1308,11 +1380,11 @@ def stack_gives(data):
 def stacks(a, base, head):
     """GH-157. What the Docker stacks of a repository gain, read over all its compose files at once: a file moved or
     renamed, an image or an ordinary variable changes nothing. What gives a service the machine is sensitive (the
-    Docker socket, privileged, a device, a namespace or a system folder of the host); a new secret, a secret given to
-    one more service, another folder of the host, a volume two services now share, a key the guard does not know, a new right of a GitHub
-    App: judged."""
+    Docker socket, privileged, a device, a namespace or a system folder of the host, a seccomp profile of its own, added
+    or changed); a new secret, a secret given to one more service, another folder of the host, a volume two services now
+    share, a key the guard does not know, a new right of a GitHub App: judged."""
     def of(tree):
-        yamls = [p for p in tree.paths if re.search(r"\.ya?ml$", p, re.I) and not p.startswith(".github/")
+        yamls = [p for p in tree.paths if re.search(r"\.ya?ml$", p, re.I) and not p.startswith(".github/workflows/")
                  and not TEST_PATH.search(p)]
         envs = [p for p in tree.paths if ENV_EXAMPLE.search(p) and not TEST_PATH.search(p)]
         tree.prefetch(yamls + envs)
@@ -1321,6 +1393,7 @@ def stacks(a, base, head):
     (bc, be), (hc, he) = of(base), of(head)
     if not bc and not hc:
         return
+    seccomp(a, base, head, (bc, hc))
     if (bc | hc | be | he) & set(a.changed):
         stacks_gain(a, base, head, bc, be, hc, he)
     code = [p for p in a.changed if p in head.paths and APP_CODE.search(p) and not TEST_PATH.search(p)
@@ -3952,17 +4025,17 @@ def retry_wait(e):
     return min(max(JUDGE_RETRY_WAIT, after), JUDGE_RETRY_MAX)
 
 
-# The judge's model and number of answers by level (GH-97): its credit is 30 $ a month for every repository of the
-# organization. One answer each: the strongest model on a sensitive change, an opinion for the owner who signs it
-# anyway (GARDE_JUDGE_MODEL replaces it there), a cheaper one on a judged change, whose PASS lets it through. Three
-# answers caught none of twelve faults planted among real pull requests that one missed, either model (GH-97); a
-# number above one is still served (the first answer, then the others together, with a shared prompt cache). Estimated
-# from 15 days of the organization's pull requests, projected to about 20 repositories (about 220 judged and 30
-# sensitive runs a month, 13,000 tokens each, at the prices of December 2026: 4 and 20 $ per million tokens in and out
-# for claude-opus-5-6, 2 and 10 $ for claude-sonnet-5-6): 9 to 17 $ a month, against 48 to 92 $ for three answers of
-# claude-opus-5-6 on every run; sensitive changes include the largest ones (over JUDGE_LIMIT), so the upper end is
-# likelier. The "cost:" line of each run tells whether it holds; once the credit is spent, judged changes pass on a
-# warning (credit_spent).
+# The judge's model and number of answers by level (GH-97): its credit, a monthly limit the owner sets in the Claude
+# Console, serves every repository of the organization. One answer each: the strongest model on a sensitive change, an
+# opinion for the owner who signs it anyway (GARDE_JUDGE_MODEL replaces it there), a cheaper one on a judged change,
+# whose PASS lets it through. Three answers caught none of twelve faults planted among real pull requests that one
+# missed, either model (GH-97); a number above one is still served (the first answer, then the others together, with a
+# shared prompt cache). Estimated from 15 days of the organization's pull requests, projected to about 20 repositories
+# (about 220 judged and 30 sensitive runs a month, 13,000 tokens each, at the prices of December 2026: 4 and 20 $ per
+# million tokens in and out for claude-opus-5-6, 2 and 10 $ for claude-sonnet-5-6): 9 to 17 $ a month, against 48 to
+# 92 $ for three answers of claude-opus-5-6 on every run; sensitive changes include the largest ones (over
+# JUDGE_LIMIT), so the upper end is likelier. The "cost:" line of each run tells whether it holds; once the credit is
+# spent, judged changes pass on a warning (credit_spent).
 JUDGE_BY_LEVEL = {"sensitive": ("claude-opus-5-6", 1), "judged": ("claude-sonnet-5-6", 1)}
 
 

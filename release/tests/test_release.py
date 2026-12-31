@@ -735,6 +735,113 @@ class Deliver(FakeGh):
                            % DIGEST})
         self.assertEqual(self.deliver().returncode, 0)
 
+    PROFILE = '{"defaultAction": "SCMP_ACT_ERRNO"}\n'
+
+    def seccomp(self, option="seccomp=./chromium.json", profile=PROFILE, top=""):
+        image = "ghcr.io/bowler-hats/app:1.2.0@%s" % DIGEST
+        write(self.files, {"docker-compose.yml": "%s# the browser's own\nservices:\n  app:\n    image: %s\n    security_opt:\n"
+                           "      - no-new-privileges:true\n      - %s\n" % (top, image, option)})
+        if profile is not None:
+            write(self.files, {"chromium.json": profile})
+
+    def refused(self, why):
+        r = self.deliver()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(why, r.stderr)
+        self.assertNotIn("refs", self.get_state())
+        self.assertNotIn("blobs", self.get_state())
+
+    def test_seccomp_profile_delivered_under_its_digest(self):
+        for option in ("seccomp=./chromium.json", "seccomp:chromium.json", "'seccomp=chromium.json'"):
+            with self.subTest(option=option):
+                self.seccomp(option)
+                write(self.files, {"install.sh": "echo\n", "other.json": self.PROFILE})
+                r = self.deliver()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                files = self.branch_files()
+                name = "chromium-%s.json" % hashlib.sha256(self.PROFILE.encode()).hexdigest()[:12]
+                self.assertEqual(sorted(files), [".env.example", "README.md", name, "docker-compose.yml"])
+                self.assertEqual(files[name], self.PROFILE)
+                with open(os.path.join(self.files, "docker-compose.yml"), encoding="utf-8") as f:
+                    given = f.read()
+                self.assertEqual(files["docker-compose.yml"].replace("./" + name, "NAME"),
+                                 re.sub(r"(seccomp[=:])(\./)?chromium\.json", r"\1NAME", given))
+                self.assertIn(name, files["README.md"])
+                self.assertIn("does not name it: 'install.sh', 'other.json'", r.stderr)
+        before = files["docker-compose.yml"]
+        self.seccomp("'seccomp=chromium.json'", profile='{"defaultAction": "SCMP_ACT_ALLOW"}\n')
+        self.assertEqual(self.deliver().returncode, 0)
+        self.assertNotEqual(self.branch_files()["docker-compose.yml"], before)          # so Compose recreates the service
+        self.assertNotIn(name, self.branch_files())
+
+    def test_seccomp_profile_shared_through_an_anchor(self):
+        top = "x-common: &common\n  security_opt: ['seccomp=./chromium.json']\n"
+        self.seccomp(top=top)
+        with open(os.path.join(self.files, "docker-compose.yml"), "a", encoding="utf-8") as f:
+            f.write("  two:\n    <<: *common\n    image: ghcr.io/bowler-hats/app:1.2.0@%s\n" % DIGEST)
+        self.assertEqual(self.deliver().returncode, 0)
+        self.assertNotIn("./chromium.json", self.branch_files()["docker-compose.yml"])
+
+    def test_seccomp_only_security_opt_is_changed(self):
+        for line in ("    labels: {x: 'seccomp=./chromium.json'}\n", "    command: run seccomp=./chromium.json\n"):
+            with self.subTest(line=line):
+                self.seccomp()
+                with open(os.path.join(self.files, "docker-compose.yml"), "a", encoding="utf-8") as f:
+                    f.write(line)
+                self.refused("write `seccomp=./name.json` plainly")
+
+    def test_seccomp_one_name_holds_the_other(self):
+        self.seccomp("seccomp=./a.json\n      - seccomp=./a.json.json", profile=None)
+        write(self.files, {"a.json": self.PROFILE, "a.json.json": '{"defaultAction": "SCMP_ACT_KILL"}\n'})
+        self.assertEqual(self.deliver().returncode, 0)
+        files = self.branch_files()
+        named = re.findall(r"seccomp=\./(\S+)", files["docker-compose.yml"])
+        self.assertEqual([files[n] for n in named], [self.PROFILE, '{"defaultAction": "SCMP_ACT_KILL"}\n'])
+
+    def test_security_opt_without_a_profile(self):
+        for option in ("no-new-privileges:${N:-true}", "apparmor=${X:-docker-default}", "seccomp=builtin", "seccomp:unconfined"):
+            with self.subTest(option=option):
+                self.seccomp(option, profile=None)
+                self.assertEqual(self.deliver().returncode, 0)
+                with open(os.path.join(self.files, "docker-compose.yml"), encoding="utf-8") as f:
+                    self.assertEqual(self.branch_files()["docker-compose.yml"], f.read())
+
+    def test_security_opt_that_compose_refuses(self):
+        self.seccomp("seccomp: ./chromium.json")
+        self.refused("is not text")
+        self.seccomp("x\n    init: true")
+        with open(os.path.join(self.files, "docker-compose.yml"), "a", encoding="utf-8") as f:
+            f.write("  two: {image: 'ghcr.io/bowler-hats/app:1.2.0@%s', security_opt: 'seccomp=./chromium.json'}\n" % DIGEST)
+        self.refused("is not a list")
+
+    def test_seccomp_path_refused(self):
+        for option in ("seccomp=../chromium.json", "seccomp=/etc/chromium.json", "seccomp=sub/chromium.json",
+                       "seccomp=./.chromium.json", "seccomp=chromium.conf", "seccomp="):
+            with self.subTest(option=option):
+                self.seccomp(option)
+                self.refused("not a .json file next to the compose")
+        for option in ("seccomp=${P}", "seccomp=${P:-./chromium.json}", "${OPT}"):
+            with self.subTest(option=option):
+                self.seccomp(option)
+                self.refused("a variable in security_opt")
+
+    def test_seccomp_file_refused(self):
+        self.seccomp(profile=None)
+        self.refused("is not in the artifact")
+        for profile, why in (("{}", "no defaultAction"), ('{"defaultAction": ""}', "no defaultAction"), ("[]", "no defaultAction"), ("defaultAction", "not JSON"),
+                             ('{"defaultAction": "x", "a": "%s"}' % ("a" * 262144), "is over")):
+            with self.subTest(why=why):
+                self.seccomp(profile=profile)
+                self.refused(why)
+        os.remove(os.path.join(self.files, "chromium.json"))
+        write(self.tmp, {"outside.json": self.PROFILE})
+        os.symlink(os.path.join(self.tmp, "outside.json"), os.path.join(self.files, "chromium.json"))
+        self.refused("is not a regular file")
+
+    def test_seccomp_name_that_cannot_be_changed_in_place(self):
+        self.seccomp('"seccomp=./chromium\\x2ejson"')
+        self.refused("write `seccomp=./name.json` plainly")
+
 
 class Dotenv(unittest.TestCase):
     def test_values_header_and_kept(self):

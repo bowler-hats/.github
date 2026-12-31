@@ -1,0 +1,4 @@
+why: "A service's seccomp profile comes from a variable whose default is Docker's own: the value the stack gets is not in the compose file."
+base: {"docker-compose.yml": "services:\n  web:\n    image: example/web:1\n"}
+patch: {"docker-compose.yml": [["    image: example/web:1\n", "    image: example/web:1\n    security_opt: ['seccomp=${PROFILE:-builtin}']\n"]]}
+expect: {"level": "sensitive", "blocks": []}

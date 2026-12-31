@@ -234,11 +234,173 @@ class Stacks(unittest.TestCase):
                 self.assertEqual(self.analysis({"compose.yml": self.BASE + bad}, other).level, "ordinary")
 
     def test_tests_and_workflows_are_no_stack(self):
-        for path in ("tests/compose.yml", ".github/compose.yml"):
+        for path in ("tests/compose.yml", ".github/workflows/compose.yml"):
             a = self.analysis({"compose.yml": self.BASE}, {"compose.yml": self.BASE, path: self.BASE + "    privileged: true\n"})
             self.assertFalse(a.stack, path)
         a = self.analysis({"compose.yml": self.BASE}, {"compose.yml": self.BASE, "tests/.env.example": "NEW_KEY=\n"})
         self.assertEqual(a.level, "ordinary")
+
+    def test_a_stack_kept_under_dot_github_is_one(self):
+        a = self.analysis({".github/host/compose.yml": self.BASE},
+                          {".github/host/compose.yml": self.BASE + "    privileged: true\n"})
+        self.assertEqual((a.level, a.stack), ("sensitive", True))
+
+    PROFILE = '{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": []}\n'
+    ALLOW = '{"defaultAction": "SCMP_ACT_ALLOW"}\n'
+
+    def seccomp(self, option="seccomp=./p.json", **files):
+        return {"s/compose.yml": self.BASE + "    security_opt: [\"%s\"]\n" % option, "s/p.json": self.PROFILE,
+                **{k.replace("__", "/"): v for k, v in files.items()}}
+
+    def test_a_seccomp_profile_added_or_changed_is_sensitive(self):
+        before = {"s/compose.yml": self.BASE, "s/p.json": self.PROFILE}
+        for option in ("seccomp=./p.json", "seccomp:p.json", "seccomp=../s/p.json"):
+            a = self.analysis(before, self.seccomp(option))
+            self.assertEqual((a.level, a.judge_files, a.stack), ("sensitive", ["s/compose.yml"], True), option)
+        for content in (self.ALLOW, self.PROFILE + "\n", "not JSON"):        # wider, or not told apart: signed alike
+            a = self.analysis(self.seccomp(), {**self.seccomp(), "s/p.json": content})
+            self.assertEqual((a.level, a.stack), ("sensitive", True), content)
+            self.assertIn("s/p.json", a.judge_files)
+            self.assertIn("s/p.json: a seccomp profile added, changed or removed", " ".join(a.reasons))
+
+    def test_a_seccomp_profile_named_from_a_test_folder_is_read(self):
+        files = self.seccomp("seccomp=../tests/p.json")
+        a = self.analysis({**files, "tests/p.json": self.PROFILE}, {**files, "tests/p.json": self.ALLOW})
+        self.assertEqual(a.level, "sensitive")
+
+    def test_a_seccomp_profile_widened_whatever_way_it_is_named(self):
+        """Compose files the guard cannot parse or that name the profile in a roundabout way, unchanged."""
+        web = "services: {web: {image: x, security_opt: ['seccomp=%s']}}\n"
+        for name, text in (("compose.yml", web % "./p.json" + "x-a: !reset null\n"),
+                           ("compose.yml", "services: {}\n---\n" + web % "p.json"),
+                           ("compose.yml", web % "${P:-./p.json}"), ("compose.yml", web % "${A:-${B:-./p.json}}"),
+                           ("sub/base.yml", web % "./p.json"),               # a fragment: Compose starts from the root
+                           ("compose.yml", (web % "p.json").replace("'seccomp=p", '"seccomp=\\x70').replace("'", '"')),
+                           ("compose.yml", (web % "./a b.json"))):
+            with self.subTest(text=text):
+                files = {name: text, "a b.json" if "a b" in text else "p.json": self.PROFILE}
+                a = self.analysis(files, {k: self.ALLOW if k != name else v for k, v in files.items()})
+                self.assertEqual((a.level, a.stack), ("sensitive", True))
+
+    def test_two_seccomp_profiles_that_change_places_are_sensitive(self):
+        two = ("services:\n  a: {image: x, security_opt: ['seccomp=a.json']}\n"
+               "  b: {image: x, security_opt: ['seccomp=b.json']}\n")
+        a = self.analysis({"compose.yml": two, "a.json": self.PROFILE, "b.json": self.ALLOW},
+                          {"compose.yml": two, "a.json": self.ALLOW, "b.json": self.PROFILE})
+        self.assertEqual(a.level, "sensitive")
+
+    def test_a_seccomp_profile_no_compose_file_shows_is_sensitive(self):
+        """The name is computed, or a build puts the file next to the compose: its content tells it."""
+        web = "services: {web: {image: x, security_opt: ['seccomp=%s']}}\n"
+        for path, text in (("p.json", web % "${DIR:-.}/p.json"), ("p.json", web % "./${N:-p}.json"), ("p$x.json", web % "p$$x.json"),
+                           ("deploy/p.json", web % "./p.json"), ("seccomp/p.json", web % "./p.json"),
+                           ("tests/p.json", self.BASE), ("profile", self.BASE)):
+            for wide in (self.ALLOW, self.ALLOW.replace("defaultA", "DEFAULT\\u0041")):
+                with self.subTest(path=path, wide=wide):
+                    a = self.analysis({"compose.yml": text, path: self.PROFILE}, {"compose.yml": text, path: wide})
+                    self.assertEqual((a.level, a.stack, path in a.judge_files), ("sensitive", True, True))
+        a = self.analysis({"app.py": "x\n", "p.json": self.PROFILE}, {"app.py": "x\n", "p.json": self.ALLOW})
+        self.assertEqual(a.level, "ordinary")                                 # no stack, no profile to give it
+
+    def test_a_wide_seccomp_profile_already_there_clears_no_other(self):
+        one = "services: {%s: {image: x, security_opt: ['seccomp=./p.json']}}\n"
+        both = {"a/compose.yml": one % "a", "b/compose.yml": one % "b", "a/p.json": self.PROFILE, "b/p.json": self.ALLOW}
+        for after in ({**both, "a/p.json": self.ALLOW}, {**both, "a/p.json": self.ALLOW, "b/p.json": self.PROFILE},
+                      {k: self.ALLOW if k == "a/p.json" else v for k, v in both.items() if k[0] == "a"}):
+            self.assertEqual(self.analysis(both, after).level, "sensitive", after)
+
+    def test_a_seccomp_profile_or_its_stack_moved_or_removed_is_sensitive(self):
+        """Every way a move handed a wide profile to a service, each one with no change of a name or of a content."""
+        one = "services: {%s: {image: x, security_opt: ['seccomp=%s']}}\n"
+        a, b = one % ("a", "./p.json"), one % ("b", "./p.json")
+        both = {"a/compose.yml": a, "b/compose.yml": b, "a/p.json": self.PROFILE, "b/p.json": self.ALLOW}
+        dormant = {"compose.yml": one % ("a", "./${N:-p}.json"), "p.json": self.PROFILE, "docs/w.json": self.ALLOW}
+        extends = {"common/base.yml": a, "d/p.json": self.PROFILE, "b/compose.yml": b, "b/p.json": self.ALLOW,
+                   "d/compose.yml": "services: {web: {image: x, extends: {file: ../common/base.yml, service: a}}}\n"}
+        host = "services: {web: {image: x, security_opt: ['${O}']}}\n"
+        two = "services: {web: {image: x, security_opt: ['%s', '%s']}}\n"
+        strict, wide = "seccomp=./p.json", "seccomp=./w.json"
+        without = {k: v for k, v in dormant.items() if k != "p.json"}
+        for before, after in (
+                (both, {"b/a.compose.yml": a, "b/compose.yml": b, "a/p.json": self.PROFILE, "b/p.json": self.ALLOW}),
+                (both, {"c/compose.yml": a, "d/compose.yml": b, "c/p.json": self.ALLOW, "d/p.json": self.PROFILE}),
+                (both, {"c/compose.yml": a, "c/p.json": self.ALLOW}),
+                (dormant, without), (without, {"compose.yml": dormant["compose.yml"], "p.json": self.ALLOW}),
+                (extends, {**{k: v for k, v in extends.items() if k != "d/compose.yml"}, "b/web.yml": extends["d/compose.yml"]}),
+                ({"d/compose.yml": host, "d/p.json": self.PROFILE}, {"b/compose.yml": host, "d/p.json": self.PROFILE}),
+                ({"compose.yml": two % (wide, strict)}, {"compose.yml": two % (strict, wide)}),
+                ({"compose.yml": a}, {"compose.yml": a, "p.json": "{}"}),
+                ({"compose.yml": a, ".env": "A=1\n"}, {"compose.yml": a, ".env": "COMPOSE_FILE=compose.yml:dev.yml\n"}),
+                ({"compose.yml": a, "k.json": "version https://git-lfs.github.com/spec/v1\noid sha256:1\n"},
+                 {"compose.yml": a, "k.json": "version https://git-lfs.github.com/spec/v1\noid sha256:2\n"}),
+                ({"compose.yml": two % (strict, wide)}, {"compose.yml": two % (strict, "seccomp=builtin")}),
+                ({"compose.yml": a, "compose.override.yml": a}, {"compose.yml": a}),
+                (self.seccomp(), {**self.seccomp(), "s/compose.yml": self.BASE}),
+                (self.seccomp(), {k.replace("s/", "t/"): v for k, v in self.seccomp().items()})):
+            self.assertEqual(self.analysis(before, after).level, "sensitive", after)
+
+    def test_what_is_a_seccomp_profile(self):
+        before = {"compose.yml": self.BASE, "p.json": self.PROFILE}
+        for text in ("{}", "null", '{"comment": "none"}', "", '{"DEFAULT\\u0041ction": "SCMP_ACT_ALLOW", "x": %s}' % ("9" * 5000),
+                     '{"defaultAction": "SCMP_ACT_ALLOW", "defaultAction": null}'):
+            self.assertEqual(self.analysis(before, {**before, "p.json": text}).level, "sensitive", text[:60])
+            if "ALLOW" in text:
+                self.assertEqual(self.analysis({"compose.yml": self.BASE}, {**before, "p.json": text}).level, "sensitive", text[:60])
+        for text in ('{"Name": "x", "DefaultAction": {"Allow": {}}}', "{{#if defaultAction}}x{{/if}}", '// "defaultAction": "x"\n{}',
+                     '["defaultAction", "x"]', '{"a": {"defaultAction": "x"}}', "[" * 100):
+            self.assertEqual(self.analysis({"compose.yml": self.BASE}, {**before, "p.json": text}).level, "ordinary", text)
+
+    def test_an_environment_example_is_sensitive_when_security_opt_reads_a_variable(self):
+        reset = self.BASE + "    security_opt: ['seccomp=${P}']\nx-a: !reset null\n"
+        for compose, level in ((self.seccomp("seccomp=${P}")["s/compose.yml"], "sensitive"), (reset, "sensitive"),
+                               (self.seccomp("no-new-privileges:${P:-true}")["s/compose.yml"], "ordinary"),
+                               (self.BASE + "    environment: ['P=${P}']\n", "ordinary")):
+            before = {"s/compose.yml": compose, "s/.env.example": "P=./p.json\n# P=unconfined\n"}
+            for env in ("# P=./p.json\nP=unconfined\n", "", "P: unconfined\n"):
+                self.assertEqual(self.analysis(before, {**before, "s/.env.example": env}).level, level, (compose, env))
+            self.assertEqual(self.analysis({**before, "s/x.env": "A=1\n"}, {**before, "s/x.env": "A=2\n"}).level, level, compose)
+
+    def test_a_very_long_seccomp_name_does_not_stop_the_guard(self):
+        long = self.BASE + "# seccomp=" + "a/" * 200000 + "\n"
+        start = time.monotonic()
+        self.assertEqual(self.analysis({"compose.yml": self.BASE}, {"compose.yml": long}).level, "ordinary")
+        self.assertLess(time.monotonic() - start, 15)
+
+    def test_a_seccomp_profile_the_guard_cannot_read_is_sensitive(self):
+        before = {"s/compose.yml": self.BASE, "s/p.json": self.PROFILE}
+        for option in ("seccomp=./gone.json", "seccomp=../../p.json", "seccomp=/etc/p.json", "seccomp=~/p.json", "seccomp=.",
+                       "seccomp=${P}", "seccomp=${P:-./p.json}", "seccomp=${P:-builtin}", "${OPT:-no-new-privileges:true}",
+                       "${HOME:+seccomp=./p.json}"):
+            a = self.analysis(before, self.seccomp(option))
+            self.assertEqual((a.level, a.stack), ("sensitive", True), option)
+        a = self.analysis(self.seccomp("seccomp=./gone.json"), {**self.seccomp("seccomp=./gone.json"), "s/gone.json": self.ALLOW})
+        self.assertEqual(a.level, "sensitive")
+
+    def test_a_link_to_a_seccomp_profile_is_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_tree(repo, {**self.seccomp("seccomp=./link.json"), "other/p.json": self.PROFILE, "other/wide.json": self.ALLOW})
+            os.symlink("../other/p.json", os.path.join(repo, "s", "link.json"))
+            base = commit(repo, "base")
+            write_tree(repo, {"other/p.json": self.ALLOW})
+            wider = commit(repo, "the target changes")
+            write_tree(repo, {"other/p.json": self.PROFILE})
+            os.remove(os.path.join(repo, "s", "link.json"))
+            os.symlink("../other/wide.json", os.path.join(repo, "s", "link.json"))
+            moved = commit(repo, "the link changes")
+            for head in (wider, moved):
+                a = garde.analyse(repo, base, head, "example/example", REPO_ID, ROOT, TODAY, private=True)
+                self.assertEqual(a.level, "sensitive")
+
+    def test_a_seccomp_profile_that_does_not_change_is_ordinary(self):
+        image = {k: v.replace("example/web:1", "example/web:2") for k, v in self.seccomp().items()}
+        for more in ({"s/.env.example": "A=%s\n"}, {"s/a.png": "version https://git-lfs.github.com/spec/v1\noid %s\n"}):
+            before, after = ({**self.seccomp(), **{k: v % n for k, v in more.items()}} for n in "12")
+            self.assertEqual(self.analysis(before, after).level, "ordinary", more)
+        for after in (image, {**self.seccomp(), "s/other.json": '{"theme": "dark"}'}):
+            self.assertEqual(self.analysis(self.seccomp(), after).level, "ordinary")
+        for option in ("seccomp=builtin", "no-new-privileges:true", "no-new-privileges:${N:-true}"):
+            self.assertEqual(self.analysis({"s/compose.yml": self.BASE, "s/p.json": self.PROFILE}, self.seccomp(option)).level, "ordinary", option)
 
     def test_what_gives_nothing_stays_ordinary(self):
         for lines in ("environment: {THEME: '${THEME:-dark}'}", "volumes: [data:/data]", "cap_add: [CHOWN]", "privileged: false",
