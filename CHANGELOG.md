@@ -2,6 +2,9 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.16.0 (2026-12-31)
+Starter kit: tools/pret.sh can write the coming version in the files of a repository that show one, through an optional command, WRITE_NUMBERS of tools/pret.conf, and writes it again when another pull request merges first. Without that setting, nothing changes.
+
 ## v1.15.1 (2026-12-31)
 The garde:mecanique subagent starts without the user's and the project's CLAUDE.md files. Its brief is closed and must name the commands and the bans, so those files only added weight to every launch.
 Guard: a job that already held a secret and hands it to another action, workflow, image or address is now sensitive, where the judge alone read it; the starter kit's exact call of the shared runner choice, in a private repository, is judged. The first pull request of a private repository without an image no longer waits for a signature.
