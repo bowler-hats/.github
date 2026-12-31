@@ -108,7 +108,7 @@ def published():
     with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
         opened = re.search(r"(?m)^## (v\d+\.\d+\.\d+) ", f.read())
     if not tags or not opened or tags[0] != opened.group(1):
-        die("this clone lacks the tag of the version its CHANGELOG.md opens on: git fetch --unshallow --tags origin")
+        die("this clone lacks the tag of the version its CHANGELOG.md opens on: git fetch --tags origin (with --unshallow in a shallow clone)")
     return tags[0], git("rev-list", "-n1", tags[0]).decode().strip()
 
 
@@ -312,8 +312,9 @@ def left(folder):
         dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules"))
         for n in sorted(names):
             path = os.path.relpath(os.path.join(base, n), folder)
-            if path in PROGRAMS or not (path in ("CLAUDE.md", "AGENTS.md", "README.md", "passation.conf") or
-                                        path.startswith(("dev/CONTEXTE", "dev/AVANCEMENT", ".github/workflows/", "guide/"))):
+            if path in PROGRAMS or not (path in ("CLAUDE.md", "AGENTS.md", "README.md", "LICENSE", "passation.conf") or
+                                        path.startswith(("dev/CONTEXTE", "dev/AVANCEMENT", ".github/workflows/")) or
+                                        "guide" in path.split("/")[:-1] and path.endswith(".md")):
                 continue
             if not os.path.isfile(os.path.join(folder, path)):  # a link that leads nowhere
                 continue
@@ -321,7 +322,8 @@ def left(folder):
                 text = f.read().partition("<!-- garde -->")[0]
             for i, line in enumerate(text.splitlines(), 1):
                 for m in HOLE.findall(line.replace("<owner>/<repo>", "")):
-                    if m in LEFT or m in FILLED:
+                    # the AGPL holds a `<year>` of its own, meant for who applies it: only the holder tells the kit's
+                    if m in LEFT or m in FILLED and (path != "LICENSE" or m == "<holder>"):
                         found.append((path, i, m))
     return found
 

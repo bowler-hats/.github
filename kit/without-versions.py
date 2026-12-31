@@ -69,7 +69,7 @@ def claude(text):
 
 
 def readme(text):
-    text = re.sub(r"(?m)^(?:What changed in each version|Ce qui a changé à chaque version ?): .*\n\n?|^\*\*(?:Updates|Mises à jour ?)\*\*.*\n\n?", "", text)
+    text = re.sub(r"(?m)^(?:What changed in each version|Ce qui a changé à chaque version ?): .*\n\n?|^\*\*(?:Updates|Mises à jour ?)\*\* ?: <[^>\n]*>\.\n\n?", "", text)
     if "../../releases" in text:
         raise Refused("README.md still leads its readers to the releases: take that sentence out")
     return text

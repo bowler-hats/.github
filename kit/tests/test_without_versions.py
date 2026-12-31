@@ -64,6 +64,8 @@ class WithoutVersions(unittest.TestCase):
         if os.path.exists(os.path.join(self.root, "dev")):
             self.assertNotRegex(read(self.root, "dev/AVANCEMENT.md"), "changie|CHANGELOG|publication")
             self.assertIn("`tools/pret.sh`", read(self.root, "dev/AVANCEMENT.md"))
+        with open(os.path.join(self.root, "README.md"), "a", encoding="utf-8") as f:
+            f.write("\n**Updates**: the page reads itself again every hour.\n")  # written by hand: it stays
         before = tree(self.root)
         again = self.go()
         self.assertEqual((again.returncode, tree(self.root)), (0, before), again.stderr)

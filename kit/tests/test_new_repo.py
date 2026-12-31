@@ -166,7 +166,11 @@ class NewRepo(unittest.TestCase):
             self.assertTrue(self.read("guide/README.md").startswith(guide + "\n"))
             self.assertIn("to write: guide/README.md:", p.stdout)
             self.write("guide/print.md", "# <A goal>\n")
-            self.assertIn("to write: guide/print.md:1 <A goal>", self.run_script("--check", args[0], self.dir).stdout)
+            self.write("plugin/guide/print.md", "# <A goal>\n")  # a guide that lives in what is installed
+            self.write("LICENSE", "Copyright (c) <year> <holder>\n")  # copied by hand
+            p = self.run_script("--check", args[0], self.dir)
+            for line in ("guide/print.md:1 <A goal>", "plugin/guide/print.md:1 <A goal>", "LICENSE:1 <holder>"):
+                self.assertIn("to write: %s\n" % line, p.stdout)
 
     def test_another_license_is_asked_for(self):
         p = self.fill(PUBLIC[:-1] + ("other",))
