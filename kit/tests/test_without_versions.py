@@ -53,7 +53,8 @@ class WithoutVersions(unittest.TestCase):
         self.assertIn("workflows/common-check.yml@", check)
         self.assertIn("\n  tests:\n", check)
         self.assertNotIn("releases", read(self.root, "README.md"))
-        self.assertIn("\n## Status\n", read(self.root, "README.md"))
+        self.assertRegex(read(self.root, "README.md"), "\n\n## (Before you start|À savoir)\n(.*\n)+## (Go further|Aller plus loin)\n")
+        self.assertNotRegex(read(self.root, "README.md"), "Updates|Mises à jour")
         self.assertIn("\n- Versions: none.", read(self.root, "CLAUDE.md"))
         self.assertNotIn("changie.sh", read(self.root, "CLAUDE.md"))
         conf = subprocess.run(["bash", "-c", '. "$1"; echo "$NOT_DELIVERED|$PRET_REQUIRED"', "_",
@@ -90,7 +91,7 @@ class WithoutVersions(unittest.TestCase):
         self.assertFalse(self.passes(RESULTS=json.dumps(["success", "skipped"])))
 
     def test_private(self):
-        self.copy("private")
+        self.copy("private", "french")
         self.nothing_left()
         check = read(self.root, ".github/workflows/check.yml")
         self.assertIn("\n    needs: [runner, common, tests]\n", check)

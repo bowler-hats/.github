@@ -1,6 +1,6 @@
 # Starter kit
 
-What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), adds over it, the same way, at most one folder (private without an image: `kit/private/.`; private with an image: `kit/image/private/.`; public with an image: `kit/image/public/.`; public without an image: nothing), then keeps the form of `CLAUDE.md` that applies and fills the `<...>` placeholders. A public product leaves out `dev/` and `passation.conf` ("Public product" below), and a repository nothing comes out of then loses its versions ("Without versions" below). The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
+What every new repository of the organization starts with. A session copies `template/` to the root of the new repository (hidden files included: `cp -a kit/template/. <new repository>/`), adds over it, the same way, at most one folder (private without an image: `kit/private/.`; private with an image: `kit/image/private/.`; public with an image: `kit/image/public/.`; public without an image: nothing), then, when its users speak French (every private repository, and a public one whose `CLAUDE.md` says `Language case: francophone`), `kit/french/.`; keeps the form of `CLAUDE.md` that applies and fills the `<...>` placeholders. A repository one uses also gets its user guide ("User guide" below). A public product leaves out `dev/` and `passation.conf` ("Public product" below), and a repository nothing comes out of then loses its versions ("Without versions" below). The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
 
 First, the owner opens the prefilled form `https://github.com/new?owner=bowler-hats&name=<repository>&visibility=public|private&description=<one+line>`, adds a README (so that the default branch exists and the rest arrives by pull request) and creates the repository: a cloud session is refused the creation (tried on 2026-12-31).
 
@@ -8,7 +8,7 @@ Two settings live in each repository, because no organization default was found 
 
 | File | Role |
 |---|---|
-| `README.md` | presentation; one line leads to the releases, without a number; links the organization's security policy and contribution note, which live once, in this repository |
+| `README.md` | one short page for who discovers, installs or develops: what it is, why, what it does, the ways to install it, what would surprise, how it is made; one line leads to the releases, without a number; links the organization's security policy and contribution note, which live once, in this repository |
 | `CLAUDE.md` | session instructions, with the shared `<!-- garde -->` block copied word for word (the guard blocks a block that differs); its line `Language case:` says, in a public repository, which language form `tools/pret.sh` checks |
 | `CHANGELOG.md`, `.changie.yaml`, `.changes/` | versions `X.Y.Z` computed by [changie](https://changie.dev) from one fragment per pull request; `## vX.Y.Z (YYYY-MM-DD)`, two sentences, newest first |
 | `tools/changie.sh` | runs changie at a pinned version (downloaded once, checked against its published SHA-256); sessions call it non-interactively: `tools/changie.sh new --kind Fix --body "..."` |
@@ -22,6 +22,14 @@ Two settings live in each repository, because no organization default was found 
 | `renovate.json` | extends the organization's preset (`renovate-config.json` of this repository); a repository adds only what is its own (merge hours, exceptions) |
 | `passation.conf`, `dev/` | handover notes (in French, one English line on top) and their checks; private repository only (a public product keeps them in its companion, below) |
 | `.gitignore` | `.env` files and the handover tools installed per session |
+
+## User guide
+
+The README presents; the guide tells how to do each thing, to who comes back three months later. A repository one uses has one from the start, in the language of its users: copy `guide/english/` or `guide/french/` as a folder named `guide/`, inside what gets installed when something is (a skill, a package), otherwise at the root, and link it from the README. A small tool needs only its `README.md`; add a copy of `page.md`, renamed after its goal, for each goal that outgrows it, and take `page.md` out. A repository with nothing to use has none.
+
+- One page, one goal: from 200 to 800 words most of the time, never a page made of one paragraph or of links alone. The first page leads to every answer in one click.
+- A picture when it shows where to look or what one gets, never to decorate; what matters in it is also in the text. A picture of a screen is taken by a script, on made-up data.
+- The guide changes in the pull request that changes the product.
 
 ## Without versions
 
