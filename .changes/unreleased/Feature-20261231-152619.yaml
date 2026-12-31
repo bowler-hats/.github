@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The starter kit has a form for a repository that delivers nothing: one command takes out its changelog, its releases and its version check. The README of the others leads to their releases, and the changelog says what each of the three numbers means.'
+time: 2026-12-31T15:26:19.87037428Z

@@ -8,13 +8,13 @@ kit/new-repo.py companion <folder> --name <public product> --product-version vX.
 kit/new-repo.py --check private|public|companion <folder>
 ```
 
-It takes the files of the last published version: `template/`, then over it at most one folder (private without an image: `private/`; private with an image: `image/private/`; public with an image: `image/public/`; public without an image: nothing), without `dev/` nor `passation.conf` for a public product ("Public product" below). It chooses the form of `CLAUDE.md`, pins the shared workflows, fills what a machine knows, replaces no file already there, and names what is left to write or to merge (exit 3, 0 once nothing is). The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
+It takes the files of the last published version: `template/`, then over it at most one folder (private without an image: `private/`; private with an image: `image/private/`; public with an image: `image/public/`; public without an image: nothing), without `dev/` nor `passation.conf` for a public product ("Public product" below). It chooses the form of `CLAUDE.md`, pins the shared workflows, fills what a machine knows, replaces no file already there, and names what is left to write or to merge (exit 3, 0 once nothing is). A repository nothing comes out of then loses its versions ("Without versions" below). The organization's control later reports a kit file that is missing or that differs, and a session puts it back.
 
 Before it, `kit/repo-settings.sh --create public|private --description "<one line>" <repository>` creates the repository with its settings; `kit/repo-settings.sh <repository>` sets them on one that exists. Both need the owner's `gh`, except the creation of a private repository, which a cloud session is allowed: the settings go in the call that creates it, and the read-back tells whether they held (not yet seen on a real creation, 2026-12-31). `--create` also takes a name that a renamed repository left behind, and stops if the repository already exists with the other visibility. It sets what GitHub keeps per repository and the organization cannot default, then reads it back; exit 0 only when every repository matches. The settings are `kit/repo-settings.json` and nowhere else, one list for a new repository and an old one: squash only, titled by the pull request and carrying its body (the handover blocks); head branches deleted after the merge; GitHub's auto-merge off, because a merge armed in advance would skip the last checks of `tools/pret.sh`. The organization's control compares every repository to that file; the same command fixes a gap. A repository is set up once the files below are in place and the control, run after them, reports for it no gap in its settings, access and kit files, and nothing it could not read.
 
 | File | Role |
 |---|---|
-| `README.md` | presentation; links the organization's security policy and contribution note, which live once, in this repository |
+| `README.md` | presentation; one line leads to the releases, without a number; links the organization's security policy and contribution note, which live once, in this repository |
 | `CLAUDE.md` | session instructions, with the shared `<!-- garde -->` block copied word for word (the guard blocks a block that differs); its line `Language case:` says, in a public repository, which language form `tools/pret.sh` checks |
 | `CHANGELOG.md`, `.changie.yaml`, `.changes/` | versions `X.Y.Z` computed by [changie](https://changie.dev) from one fragment per pull request; `## vX.Y.Z (YYYY-MM-DD)`, two sentences, newest first |
 | `tools/changie.sh` | runs changie at a pinned version (downloaded once, checked against its published SHA-256); sessions call it non-interactively: `tools/changie.sh new --kind Fix --body "..."` |
@@ -28,6 +28,10 @@ Before it, `kit/repo-settings.sh --create public|private --description "<one lin
 | `renovate.json` | extends the organization's preset (`renovate-config.json` of this repository); a repository adds only what is its own (merge hours, exceptions) |
 | `passation.conf`, `dev/` | handover notes (in French, one English line on top) and their checks; private repository only (a public product keeps them in its companion, below) |
 | `.gitignore` | `.env` files and the handover tools installed per session |
+
+## Without versions
+
+A repository has versions when what it delivers is installed, opened, or called by another repository at a given version. Otherwise (notes, a control, a list) it has none: no changelog, no release, no number to wait for. Once the files are copied and before the first pull request: `python3 kit/without-versions.py <new repository>`. It takes out changie, `CHANGELOG.md`, `release.yml` and the version check, sets `NOT_DELIVERED='.'` and the texts of `README.md` and `CLAUDE.md`; run again, it changes nothing. It refuses a repository that publishes an image or already published a version. One that starts delivering later copies these files back from the kit.
 
 ## Public product
 
@@ -43,4 +47,4 @@ Do it in a pull request that delivers nothing. `.changes/vX.Y.Z.md`, named after
 
 No license by default: a public repository that targets users or contributors takes one, MIT unless decided otherwise, from `licenses/MIT` (fill the year and the holder).
 
-`tests/` holds the tests of `pret.sh`, of `repo-settings.sh` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.
+`tests/` holds the tests of `pret.sh`, of `repo-settings.sh`, of `without-versions.py` and of the check pattern, run by the check of this repository: `python3 -m unittest discover -s kit/tests`.
