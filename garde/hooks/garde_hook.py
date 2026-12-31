@@ -100,7 +100,7 @@ class Segment:
 
     def __init__(self):
         self.words, self.heredocs, self.inputs, self.outputs, self.subs = [], [], [], [], []
-        self.herestrings = []
+        self.herestrings, self.piped = [], False                    # piped: it reads what the one before it writes
         self.expands, self.open_heredocs, self.group, self.apart, self.defines = set(), [], (), False, None
 
     def text(self):
@@ -248,7 +248,7 @@ def _parse(src, i, closing):
             if op in ("|", "|&", "&"):
                 state["seg"].apart = True                               # a pipeline or a background job
             end_segment()
-            state["seg"].apart = op in ("|", "|&")
+            state["seg"].apart = state["seg"].piped = op in ("|", "|&")
             i += len(op)
             continue
         if c == "(":
@@ -403,6 +403,44 @@ FANOUT_ARG = {"-I", "-L", "-n", "-P", "-d", "-a", "-E", "-s", "-j", "--jobs", "-
 GH_GLOBAL_VALUE = {"-R", "--repo", "--hostname"}
 
 
+VARIABLE = re.compile(r"\$\{?(\w+)(?::?[-=]([^}]*))?")       # its name, its default
+DECLARE = ("export", "declare", "typeset", "readonly", "local")
+READS_SCRIPTS = re.compile(r"check|fmt|lint|edit|page|diff|cmp|cat|grep|py|node", re.I)    # $SHELLCHECK x.sh runs nothing
+
+
+def is_shell(word, shells):
+    """Whether a word names a shell, with nothing after it but options: its name or path, a variable known to hold one,
+    a variable whose default is one. A value that holds a script too (`run="bash x.sh"`) is not followed."""
+    word, *rest = word.split() or [""]
+    if any(not w.startswith("-") for w in rest):
+        return False
+    var = VARIABLE.match(word)
+    if var:
+        return var.group(1) in shells or os.path.basename(var.group(2) or "") in SHELLS
+    return os.path.basename(word) in SHELLS
+
+
+def track_shells(env, words, shells):
+    """Keep the variables that hold a shell's name, as the line sets them."""
+    set_here = dict(env)
+    if words and words[0] in DECLARE:
+        set_here.update(w.split("=", 1) for w in words[1:] if ASSIGN.match(w))
+    for name, value in set_here.items():
+        (shells.add if is_shell(value, shells) else shells.discard)(name)
+
+
+def named_shell(words, here, shells):
+    """Whether the command is a shell named by a variable or a substitution: $BASH, $SHELL, a variable the line gives a
+    shell's name, or anything unknown given a shell script to run (a line that names a push stays unread)."""
+    if not words or not (re.search(r"[$`]", words[0]) or UNKNOWN in words[0]) or re.search(r"/[\w.-]+$", words[0]):
+        return False                                                # a plain name, or one that ends a path: read as it is
+    if is_shell(words[0], shells):
+        return True                                                 # what it is given to run is read, or refused
+    first = next((w for w in words[1:] if not w.startswith("-")), None)
+    return bool(first) and not READS_SCRIPTS.search(words[0]) and not names_push(" ".join(words)) and \
+        is_shell_script(here, first)
+
+
 def gh_order(words):
     """gh's words with the options written before the subcommand moved after it (`gh -R o/r pr comment 12` is
     `gh pr comment 12 -R o/r`)."""
@@ -419,12 +457,16 @@ def gh_order(words):
     return [words[0]] + sub + front + words[i + len(sub):]
 
 
-def unwrap(words):
+def unwrap(words, here=None, shells=("BASH", "SHELL")):
     """What a command runs: ("cmd", words, flags), ("script", text, flags) for a shell's -c, eval, watch, `script -c`,
     `su -c` or `env -S`, ("file", path, flags) for a shell or `source` given a file, ("stdin", None, flags) for a shell
-    reading its input. Flags: "fanout" (xargs, parallel: arguments come from elsewhere), "chdir:<dir>" (env -C)."""
+    reading its input. Flags: "fanout" (xargs, parallel: arguments come from elsewhere), "chdir:<dir>" (env -C),
+    "named" (a shell named by a variable)."""
     flags = []
     while words:
+        if named_shell(words, here, shells):
+            words = ["bash"] + words[1:]
+            flags.append("named")
         name, args = os.path.basename(words[0]), words[1:]
         if name in SHELLS:
             i, has_c, has_s = 0, False, False
@@ -447,6 +489,9 @@ def unwrap(words):
             if has_s:
                 return "stdin", None, flags
             return ("file", args[i], flags) if i < len(args) else ("stdin", None, flags)
+        if name == "command" and args[:1] in (["-v"], ["-V"]) and args[1:] and args[1].startswith("$"):
+            return "cmd", words, flags              # says where a command is, runs nothing; `command -v bash` stays
+            #                                         unread: `s=$(command -v bash)` is a shell under another name
         if name in ("source", "."):
             return ("file", args[0], flags) if args else ("cmd", [], flags)
         if name == "eval":
@@ -913,7 +958,9 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
     pubs = state.get("pubs")    # the gh commands of the line, for the private names check (or None)
     folders = Folders(here)
     sourced = False             # the line sources a script or evals code that may move the folder or the repository
+    fed = ""                    # the words of the pipeline up to this command
     for seg in segs:
+        fed = " ".join([fed if seg.piped else "", seg.text()] + seg.herestrings)
         folders.enter(seg)
         here = folders.here
         for sub in seg.subs:
@@ -921,6 +968,8 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
         env, words = command(seg.words)
         if pubs is not None:
             track_gh_repo(env, words)
+        shells = state.setdefault("shells", {"BASH", "SHELL"})
+        track_shells(env, words, shells)
         if not words or folders.move(seg, words):
             continue
         name = os.path.basename(words[0])
@@ -930,7 +979,7 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             state["changed"] = True     # a git named by a variable may be changing the remotes before a push
         if name not in ("git", "git-push") and writes_git_file(seg, words, here):
             state["changed"] = True     # a tool that may write a git configuration file
-        kind, payload, flags = unwrap(words)
+        kind, payload, flags = unwrap(words, here, shells)
         if kind == "file" and os.path.basename(payload) == "pret.sh":
             found.append(after_change(Push(here, kind="pret.sh"), state))
             continue
@@ -940,12 +989,18 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
             if name in ("source", ".", "eval") and not seg.apart and (text is None or MOVES_AFTER.search(text)):
                 sourced = True
             if text is None or depth >= 4:
-                if kind == "stdin" or names_push(line if text is None else text):
+                if "named" in flags and kind == "stdin" and names_push(fed):
+                    found.append(Push(here, refuse="this line gives a shell, named by a variable, commands that "
+                                                   "name a push and that the hook cannot read: name the shell and its script plainly"))
+                elif kind == "stdin" or names_push(line if text is None else text):
                     found.append(Push(here, None, kind="unread"))       # a shell fed by a pipe: its push unseen
                 if pubs is not None and GH_PUBLISH.search(line if text is None else text):
                     pubs.append(Publish(here, None, seg, line, flags, unread=True))
                 continue
-            found += pushes_in(text, here, depth + 1, state)
+            inside = pushes_in(text, here, depth + 1, state)
+            if "named" in flags and not inside and names_push(" ".join(words)):
+                inside = [Push(here, None, kind="unread")]          # handed to the script, which may run it
+            found += inside
             continue
         chdir = next((f[6:] for f in flags if f.startswith("chdir:")), None)
         d = resolve(here, chdir) if chdir else here

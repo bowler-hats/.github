@@ -1205,6 +1205,7 @@ class Workflows(unittest.TestCase):
                           "attest": {"packages": "write", "id-token": "write", "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
             "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}},
+            "promote.yml": {"promote": {"contents": "write"}},
             "before-after.yml": {"before-after": {"contents": "read"}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
     SECRETS = {"runner-choice.yml": "RUNNER_STATUS_TOKEN"}
@@ -1290,8 +1291,8 @@ class Workflows(unittest.TestCase):
     def test_sources_at_their_own_commit(self):
         for name in self.WANT:
             text = read(name)
-            if name == "runner-choice.yml":
-                self.assertNotIn("actions/checkout@", text, "the runner choice reads nothing, its script is inline")
+            if name in ("runner-choice.yml", "promote.yml"):
+                self.assertNotIn("actions/checkout@", text, "it reads nothing of a repository, its script is inline")
                 continue
             for job, body in jobs(text).items():
                 if job == "attest":
@@ -1308,10 +1309,18 @@ class Workflows(unittest.TestCase):
 
     def test_writing_jobs_check_their_event(self):
         for name, job in (("version-plan.yml", "plan"), ("version.yml", "release"), ("image.yml", "publish"),
-                          ("image.yml", "attest"), ("deliver.yml", "deliver")):
+                          ("image.yml", "attest"), ("deliver.yml", "deliver"), ("promote.yml", "promote")):
             body = jobs(read(name))[job]
             with self.subTest(workflow=name, job=job):
                 self.assertIn('[[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]]', body)
+                script = step_run(body, re.search(r"- name: (Source of this workflow[^\n]*)\n", body).group(1))
+                for event, ref in (("push", "refs/heads/main"), ("push", "refs/heads/other"), ("push", "refs/tags/main"),
+                                   ("pull_request", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main")):
+                    env = {"JOB": json.dumps({"workflow_repository": "bowler-hats/.github", "workflow_sha": "a" * 40}),
+                           "EVENT": event, "REF": ref, "DEFAULT": "main", "IMAGE": "app", "VERSION": "v1.2.0", "ASSETS": "",
+                           "FILES": "deploy-files", "PLATFORMS": "linux/amd64", "GITHUB_OUTPUT": os.devnull}
+                    r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env}, capture_output=True, text=True)
+                    self.assertEqual(r.returncode == 0, (event, ref) == ("push", "refs/heads/main"), (event, ref, r.stdout))
 
     def test_a_job_that_writes_in_the_repository_runs_on_github(self):
         """contents: write is enough to merge: no input ever sends such a job to a machine of the organization."""
@@ -1322,7 +1331,7 @@ class Workflows(unittest.TestCase):
                     found.append(name)
                     with self.subTest(workflow=name, job=job):
                         self.assertRegex(body, r"(?m)^    runs-on: ubuntu-[\w.]+(?: #.*)?$")
-        self.assertEqual(sorted(found), ["deliver.yml", "version.yml"])
+        self.assertEqual(sorted(found), ["deliver.yml", "promote.yml", "version.yml"])
 
     def test_source_step(self):
         """The first step of each job stops unless the workflow comes from this repository, at a full commit."""
@@ -1343,6 +1352,36 @@ class Workflows(unittest.TestCase):
                         r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": out},
                                            capture_output=True, text=True)
                         self.assertEqual(r.returncode != 0, bool(want), r.stdout + r.stderr)
+
+    def test_promote_moves_prod_forward_only(self):
+        """A stand-in for `gh` gives the comparisons in turn, and refuses the moves told to fail; each move is recorded."""
+        text = read("promote.yml")
+        self.assertNotRegex(text, r"inputs|force=true|--force|uses:")
+        self.assertIn("          REPO: ${{ github.repository }}\n          SHA: ${{ github.sha }}\n", text)
+        script = step_run(jobs(text)["promote"], "Branch prod")
+        gh = ('#!/bin/bash\necho "$*" >> "$D/calls"\nif [[ $* == *PATCH* ]]; then [ -s "$D/refused" ] || exit 0\n'
+              'sed -i 1d "$D/refused"; exit 1; fi\n[ -s "$D/states" ] || exit 1\n'
+              'head -n 1 "$D/states"; sed -i 1d "$D/states"\n')
+        sha = "a" * 40
+        read_it = "api repos/o/r/compare/refs/heads/prod...%s --jq .status" % sha
+        move_it = "api -X PATCH repos/o/r/git/refs/heads/prod -f sha=%s -F force=false --jq .object.sha" % sha
+        for states, refused, code, calls in (
+                ("ahead", "", 0, [read_it, move_it]), ("identical", "", 0, [read_it]), ("behind", "", 0, [read_it]),
+                ("diverged", "", 1, [read_it]), ("", "", 1, [read_it]),
+                ("ahead\nbehind", "x\n", 0, [read_it, move_it, read_it]),       # another run moved prod further meanwhile
+                ("ahead\nahead", "x\n", 0, [read_it, move_it] * 2),
+                ("ahead\nahead", "x\nx\n", 1, [read_it, move_it] * 2),          # a rule that protects prod
+                ("ahead\ndiverged", "x\n", 1, [read_it, move_it, read_it])):
+            with self.subTest(states=states, refused=refused), tempfile.TemporaryDirectory() as d:
+                for name, content in (("gh", gh), ("states", states and states + "\n"), ("refused", refused)):
+                    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                        f.write(content)
+                os.chmod(os.path.join(d, "gh"), 0o755)
+                env = {**os.environ, "D": d, "PATH": d + os.pathsep + os.environ["PATH"], "REPO": "o/r", "SHA": sha}
+                r = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                with open(os.path.join(d, "calls"), encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines(), calls)
 
     def test_an_artifact_is_taken_by_identifier_or_by_name(self):
         """A number is the identifier of one upload: whatever takes its name later in the run is not downloaded. Never both

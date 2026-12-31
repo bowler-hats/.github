@@ -444,6 +444,33 @@ class Push(Hook):
                 self.assertIn("G7", self.call([], command, cwd=self.repo))
         self.assertIsNone(self.call([], "git push -n origin work", cwd=self.repo))
 
+    def test_a_shell_named_by_a_variable(self):
+        """A shell whose name comes from a variable runs its script like any other: the script is read, or the launch
+        counts as unread. A variable that names another program changes nothing."""
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        t = self.tmp
+        write(t, {"deploy.sh": "git push origin work\n", "say.sh": "echo hello\n", "a.py": "print('git push')\n"})
+        for command in ('"$BASH" %s/deploy.sh', "$SHELL %s/deploy.sh", "${BASH} -e %s/deploy.sh",
+                        "s=bash; $s %s/deploy.sh", "s=/bin/sh; $s %s/deploy.sh", "${run[@]} %s/deploy.sh",
+                        'env "$BASH" %s/deploy.sh', "timeout 5 $SHELL %s/deploy.sh",
+                        "$(command -v bash) %s/deploy.sh"):
+            with self.subTest(command=command):
+                self.assertIn("G7", self.call([], command % t, cwd=self.repo) or "")
+        for command in ('echo "git push origin work" | "$BASH"', 'export s=bash; echo "git push origin work" | $s',
+                        's="bash -e"; echo "git push origin work" | $s', 's=$BASH; echo "git push origin work" | $s',
+                        'echo "git push origin work" | ${X:-/bin/bash}'):
+            with self.subTest(command=command):
+                self.assertIn("name the shell and its script plainly", self.call([], command, cwd=self.repo) or "")
+        self.assertIn("G7", self.call([], '"$BASH" <<E\ngit push origin work\nE', cwd=self.repo) or "")
+        for command in ("$RUN %s/say.sh git push origin work", "$SHELL %s/say.sh git push origin work",
+                        "curl -s %s | $SHELL; git push origin work", '"$BASH" "$D/%s"; git push origin work'):
+            with self.subTest(command=command):                         # analysed, not refused outright
+                self.assertIn("G7", self.call([], command % t, cwd=self.repo) or "")
+        for command in ('"$BASH" %s/say.sh', "$PY %s/a.py", "$TOOLS/shellcheck %s/deploy.sh", "$SHELLCHECK %s/deploy.sh",
+                        "s=bash; s=python3; $s %s/a.py", 'command -v "$SHELL" && cat %s/deploy.sh'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command % t, cwd=self.repo))
+
     def test_git_alias_from_the_configuration(self):
         change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
         git(self.repo, "config", "alias.sync", "push origin work")

@@ -1,0 +1,4 @@
+why: "False positive: a new image, port, memory limit and ordinary variable give a stack nothing of the host and no secret."
+base: {"compose.yaml": "services:\n  web:\n    image: example/web:1\n    environment:\n      API_TOKEN: ${API_TOKEN}\n    volumes:\n      - ./data:/data\n"}
+patch: {"compose.yaml": [["    image: example/web:1\n", "    image: example/web:2\n    mem_limit: 256m\n    ports: ['127.0.0.1:80:80']\n"], ["    volumes:\n", "      THEME: ${THEME:-dark}\n    volumes:\n"]]}
+expect: {"level": "ordinary", "blocks": []}
