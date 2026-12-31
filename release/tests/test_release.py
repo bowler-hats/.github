@@ -1369,7 +1369,7 @@ class Workflows(unittest.TestCase):
                           "publish": {"contents": "read", "packages": "write"},
                           "attest": {"packages": "write", "id-token": "write", "attestations": "write"}},
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
-            "deliver.yml": {"deliver": {"contents": "write"}}, "runner-choice.yml": {"choose": {}},
+            "deliver.yml": {"deliver": {"contents": "write", "checks": "write"}}, "runner-choice.yml": {"choose": {}},
             "promote.yml": {"promote": {"contents": "write"}},
             "before-after.yml": {"before-after": {"contents": "read"}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
