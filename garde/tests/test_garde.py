@@ -199,6 +199,11 @@ class Stacks(unittest.TestCase):
                           {"server.yml": "services: {web: {image: x, privileged: true}}\n"})
         self.assertEqual(a.level, "sensitive")
 
+    def test_a_line_of_blanks_does_not_slow_the_reading_of_names(self):
+        start = time.monotonic()
+        self.assertEqual(garde.ENV_NAME.findall(" " * 60000 + "\n # export A_KEY=\nB=1\n\t#C=\n"), ["A_KEY", "B", "C"])
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_one_more_value_of_a_key_already_there(self):
         for one, two in (("env_file: [.env]", "env_file: [.env, web.env]"), ("group_add: ['1']", "group_add: ['1', '999']"),
                          ("extends: {service: a}", "extends: {service: b}"), ("volumes_from: [a]", "volumes_from: [a, b]")):

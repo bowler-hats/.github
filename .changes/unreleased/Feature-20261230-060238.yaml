@@ -1,3 +1,3 @@
 kind: Feature
-body: 'The guard reads the Docker stacks of a repository: a new secret, a secret given to one more service or a folder of the host is judged, and what gives a service the machine waits for the owner. What a stack gains is then read before it merges.'
+body: 'The guard reads the Docker stacks of a repository: a new secret, a secret given to one more service or a folder of the host is judged, and what gives a service the machine waits for the owner. What a stack gains is then read before it merges; deliver.yml also takes AUTHKEY and CERT_ID for names of secrets, whose example value must stay empty.'
 time: 2026-12-30T06:02:38.585788733Z

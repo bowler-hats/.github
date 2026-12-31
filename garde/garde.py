@@ -1122,7 +1122,7 @@ COMPOSE_NAME = re.compile(r"(^|/)[\w.-]*compose[\w.-]*\.ya?ml$", re.I)
 COMPOSE_BODY = re.compile(r"^services:", re.M)
 STACK_NODES = 100000    # a compose file that holds more, once its aliases are followed, is not read
 ENV_EXAMPLE = re.compile(r"(^|/)(\.env[\w.-]*|[\w.-]*env\.example)$", re.I)
-ENV_NAME = re.compile(r"^[ \t]*#?[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=", re.M)
+ENV_NAME = re.compile(r"^[ \t]*(?:#[ \t]*)?(?:export[ \t]+)?([A-Za-z_]\w*)=", re.M)
 # The name of a secret: the pattern of release/dotenv.py, which the guard's plugin does not carry (a test compares them).
 SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(^|_)(PASS|PAT|KEY)(E?S)?[0-9]*(_|$)|APIKEY|"
                          r"ACCESSKEY|AUTHKEY|CERT_?ID|(^|_)AUTH(_|$)|PRIVATE|CREDENTIAL|COOKIE|SALT|DSN|JWT|BEARER|"
