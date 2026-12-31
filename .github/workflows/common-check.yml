@@ -1,5 +1,6 @@
 # Common check of the organization (rule 4): secrets in the whole history (gitleaks), workflow syntax (actionlint) and
-# workflow security (zizmor, no ignores), with the guard's pinned tools and configurations read from this repository at
+# workflow security (zizmor, no ignores), and the pages written for people (release/readable.py: a pull request adds no
+# dense paragraph to them), with the guard's pinned tools and configurations read from this repository at
 # the commit of this file, never from the calling repository, whose files are read as data. Each repository calls it
 # from its `check` workflow at a pinned commit that Renovate advances, and its `check` job reads the result (pattern:
 # kit/template/.github/workflows/check.yml). One input, the runner (GitHub's by default), no secret, read-only token.
@@ -49,3 +50,8 @@ jobs:
           REPO: ${{ github.repository }}
           REPO_ID: ${{ github.repository_id }}
         run: '"$RUNNER_TEMP/garde-tools/venv/bin/python" .common/garde/garde.py analyse --target target --garde .common --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo "$REPO" --repo-id "$REPO_ID"'
+      - name: Pages stay readable
+        if: ${{ !cancelled() && steps.src.outcome == 'success' }}
+        env: # the base is the first parent of the commit under test; on a push, a schedule or by hand, the table alone
+          BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'HEAD^1' || '' }}
+        run: python3 -I .common/release/readable.py --target target --base "$BASE" --summary "$GITHUB_STEP_SUMMARY"

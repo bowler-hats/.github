@@ -1,0 +1,3 @@
+kind: Feature
+body: 'The common check refuses a pull request that adds dense blocks to the pages it changes: more than 80 words in a paragraph, 40 in a table cell. A page people cannot read no longer enters a repository, and one already dense stops growing; a change elsewhere always passes.'
+time: 2026-12-31T22:22:24.237572875Z

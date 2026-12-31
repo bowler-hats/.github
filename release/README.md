@@ -18,6 +18,16 @@ One file per job, each with only its rights, but for `image.yml`, whose first jo
 
 Trivy runs from its image pinned by version and digest (`TRIVY_IMAGE`, the same in the three image workflows), each image mounted read-only (`trivy.sh`): it fails on a critical vulnerability that has a fix and lists the high and critical ones; a repository may leave out findings that cannot concern it with a Rego policy (`trivy-ignore`). The Trivy actions are not used: their tags were rewritten in March 2026 ([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)).
 
+## Pages that stay readable
+
+The common check also reads the pages written for people (`readable.py`). A block is dense past 80 words in a paragraph or a list item, or 40 in a table cell.
+
+- **Refused**: a pull request that leaves more dense blocks than before in the pages it changes. The message gives the page, the line and the number of words.
+- **Shown, never refused**: pages already dense, long pages without a picture, text files the check does not follow.
+- **Scope**: every Markdown file git holds, but for agents' instructions, histories, licences, maintainers' notes, tests and the kit's models (`LEFT_OUT`). `guide/`, `docs/` and the root `README.md` are always followed.
+
+To try it before pushing, from a clone of this repository: `python3 release/readable.py --target <repository> --base origin/main`.
+
 ## Calls
 
 Every repository (the starter kit has both files): its `check` calls `version-check.yml` (`contents: read`), and a `release` workflow on a push to the default branch calls `version.yml` (`contents: write`). The paths that never take a version are the single-quoted `NOT_DELIVERED` line of the repository's `tools/pret.conf` on the base of the pull request, read as data (the starter kit's when the base has none): a pull request that changes it takes effect after it merges. A pull request that changes a delivered path needs its release commit, which `tools/pret.sh` writes: Renovate's are no exception, so they do not merge by themselves; a session finishes them with `tools/pret.sh`. Changie's configuration (`.changie.yaml`) changes in a pull request that delivers nothing. `common-check.yml`, `version-check.yml` and `version-plan.yml` take an optional `runner` input, as JSON (`'"ubuntu-26.04"'` by default, or `'["self-hosted", "docker"]'`): a private repository passes the runner its own workflow picked, so that a run spends no GitHub minutes. `version.yml`, `deliver.yml` and `promote.yml` hold `contents: write`, which is enough to merge a pull request, and always run on GitHub's runner; the `runner` input of `version.yml` has no effect any more, a caller can drop it.

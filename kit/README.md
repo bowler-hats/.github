@@ -16,7 +16,7 @@ Two settings live in each repository, because no organization default was found 
 
 | File | Role |
 |---|---|
-| `README.md` | one short page for who discovers, installs or develops: what it is, why, what it does, the ways to install it, what would surprise, how it is made; one line leads to the releases, without a number; links the organization's security policy and contribution note, which live once, in this repository |
+| `README.md` | one short page for who discovers, installs or develops: what it is (the sentence in bold under the title, also the repository's GitHub description, which the owner copies from it), why, what it does, the ways to install it, what would surprise, how it is made; one line leads to the releases, without a number; links the organization's security policy and contribution note, which live once, in this repository |
 | `CLAUDE.md` | session instructions, with the shared `<!-- garde -->` block copied word for word (the guard blocks a block that differs); its line `Language case:` says, in a public repository, which language form `tools/pret.sh` checks |
 | `CHANGELOG.md`, `.changie.yaml`, `.changes/` | versions `X.Y.Z` computed by [changie](https://changie.dev) from one fragment per pull request; `## vX.Y.Z (YYYY-MM-DD)`, two sentences, newest first |
 | `tools/changie.sh` | runs changie at a pinned version (downloaded once, checked against its published SHA-256); sessions call it non-interactively: `tools/changie.sh new --kind Fix --body "..."` |
