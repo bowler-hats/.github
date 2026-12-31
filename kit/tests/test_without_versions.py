@@ -61,7 +61,7 @@ class WithoutVersions(unittest.TestCase):
         self.assertEqual(conf.stdout.strip(), ".|check garde juge")
         self.assertNotIn("fragment", read(self.root, "tools/pret.conf"))
         if os.path.exists(os.path.join(self.root, "dev")):
-            self.assertNotRegex(read(self.root, "dev/AVANCEMENT.md"), "changie|CHANGELOG")
+            self.assertNotRegex(read(self.root, "dev/AVANCEMENT.md"), "changie|CHANGELOG|publication")
             self.assertIn("`tools/pret.sh`", read(self.root, "dev/AVANCEMENT.md"))
         before = tree(self.root)
         again = self.go()

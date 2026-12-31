@@ -77,6 +77,7 @@ def readme(text):
 
 def backlog(text):
     text = re.sub(r"(?m)^\| `CHANGELOG\.md`, `\.changes/`.*\n", "", text)
+    text = text.replace("contrôle et publication (appels", "contrôle (appels")
     return text.replace("`tools/pret.conf`, `tools/changie.sh` | source : mise en file, version et fusion", "`tools/pret.conf` | source : mise en file et fusion")
 
 
