@@ -1,0 +1,8 @@
+why: "GH-177. In a private repository, the starter kit's call of the shared runner choice, in its exact form and pinned on this repository's main, is judged."
+private: true
+history: {bowler-hats/.github: ["1111111111111111111111111111111111111111"]}
+main: ["1111111111111111111111111111111111111111"]
+tags: {"bowler-hats/.github": {"v1.0.0": "1111111111111111111111111111111111111111"}}
+head:
+  .github/workflows/runner.yml: "name: runner\non: pull_request\npermissions: {}\njobs:\n  runner:\n    uses: bowler-hats/.github/.github/workflows/runner-choice.yml@1111111111111111111111111111111111111111 # v1.0.0\n    secrets: {RUNNER_STATUS_TOKEN: '${{ secrets.RUNNER_STATUS_TOKEN }}'}\n    permissions: {}\n"
+expect: {"level": "judged", "blocks": []}

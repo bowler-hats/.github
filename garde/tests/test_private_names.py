@@ -160,6 +160,31 @@ class Names(Hook):
             with self.subTest(command=command):
                 self.assertIn("cannot read the text", self.call([], command))
 
+    def test_script_that_cannot_be_read_beside_gh(self):
+        """GH-175: a `gh` that only reads does not make an unread script a publication; a script the line itself
+        writes, feeds or hands a `gh` still is one."""
+        script = os.path.join(self.tmp, "made.sh")
+        read, post = "gh api repos/bowler-hats/example --jq .id", "gh pr comment 1 --body x"
+        for command in ("bash %s; %s" % (script, read), "%s; bash %s" % (read, script),
+                        "bash %s && %s 2>/dev/null" % (script, read)):
+            with self.subTest(command=command):
+                self.assertIsNone(self.call([], command))
+        for command in ("bash %s %s" % (script, post), "printf '%s' | bash" % post,
+                        "cat > %s <<'EOF'\n%s\nEOF\nbash %s" % (script, post, script),
+                        "echo '%s' > %s; bash %s" % (post, script, script),
+                        "echo '%s' > %s; X=$(bash %s)" % (post, script, script),
+                        "%s > %s; bash %s" % (read, script, script), "%s | bash" % read,
+                        "%s | tee %s; bash %s" % (read, script, script), "{ %s; } > %s; bash %s" % (read, script, script),
+                        "( %s ) > %s; bash %s" % (read, script, script), "exec > %s; %s; bash %s" % (script, read, script),
+                        "%s | cat > %s; bash %s" % (read, script, script), "%s | (bash)" % read, "bash <(%s)" % read,
+                        "gh alias set post 'pr comment 1 --body x'; bash %s" % script,
+                        "gh release download v1 -p '*' -O %s; bash %s" % (script, script),
+                        "%s 1<>%s; bash %s" % (read, script, script),
+                        "bash -c '%s; bash %s' > %s" % (read, script, script)):
+            with self.subTest(command=command):
+                self.assertIn("cannot read the text", self.call([], command) or "")
+        self.denied(self.call([], "bash %s; gh pr comment 3 --body Zorblax" % script), 1)
+
     # ------------------------------------------------------------ GitHub MCP tools
 
     def test_mcp_tool(self):

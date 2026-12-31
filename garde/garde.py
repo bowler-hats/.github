@@ -1636,6 +1636,11 @@ def compare_workflows(a, base, head, exceptions):
             bcaps = job_caps(bw, bjob) if isinstance(bjob, dict) else set()
             hcaps = job_caps(hw, hjob)
             new = hcaps - bcaps
+            sent = sent_elsewhere(bw, bjob, hw, hjob) if any(c.startswith("secret") for c in bcaps & hcaps) else []
+            if sent:
+                a.raise_to("sensitive", "%s job %s holds a secret and %s" % (path, name, one_line(", ".join(sent), 600)),
+                           path)
+                a.rights_changed = True
             if (new and new <= RUNNER_CAPS and a.private and not hcaps & MERGES and not set(triggers(hw)) & RISKY_TRIGGERS
                     and "workflow_call" not in triggers(hw)):
                 # A runner choice grants no right (rule 3): in a private repository, on a workflow without a risky
@@ -1653,6 +1658,12 @@ def compare_workflows(a, base, head, exceptions):
                 # of this repository's main: the right goes to this repository's reviewed code alone.
                 a.raise_to("judged", "%s job %s: the starter kit's call of the shared version workflow (contents: "
                            "write, GH-98)" % (path, name), path)
+                a.rights_changed = True
+            elif new == {"secret: RUNNER_STATUS_TOKEN"} and kit_runner_call(a, hw, hjob):
+                # GH-177: the starter kit's call of the shared runner choice, in its exact form, pinned on a commit of
+                # this repository's main: the secret goes to this repository's reviewed code alone.
+                a.raise_to("judged", "%s job %s: the starter kit's call of the shared runner choice (secret "
+                           "RUNNER_STATUS_TOKEN, GH-177)" % (path, name), path)
                 a.rights_changed = True
             elif new:
                 a.raise_to("sensitive", "%s job %s: new capability %s" % (path, name, ", ".join(sorted(new))), path)
@@ -1701,6 +1712,95 @@ def kit_version_call(a, wf, job):
     if set(wf) - {"name", "on", True, "permissions", "jobs"} or norm(triggers(wf)) != norm({"push": {"branches": ["main"]}}):
         return False
     return pinned_on_main(a, m.group(1))
+
+
+KIT_RUNNER_CALL = re.compile(r"bowler-hats/\.github/\.github/workflows/runner-choice\.yml@([0-9a-f]{40})")
+RUNNER_SECRET = {"RUNNER_STATUS_TOKEN": "${{ secrets.RUNNER_STATUS_TOKEN }}"}
+
+
+def kit_runner_call(a, wf, job):
+    """GH-177: the runner choice of the starter kit, exactly (kit/private/.github/workflows/check.yml): in a private
+    repository, no permissions at the top nor in the job, no risky trigger, and a job that only calls the shared
+    workflow at a full commit of this repository's main, with no input and the one secret that reads the state of the
+    organization's runners. Any failure to read that commit keeps the call sensitive (pinned_on_main)."""
+    if not (a.private and isinstance(wf, dict) and isinstance(job, dict) and set(job) == {"uses", "secrets", "permissions"}):
+        return False
+    m = KIT_RUNNER_CALL.fullmatch(job["uses"]) if isinstance(job["uses"], str) else None
+    if not m or job["secrets"] != RUNNER_SECRET or job["permissions"] != {} or wf.get("permissions") != {}:
+        return False
+    if set(triggers(wf)) & (RISKY_TRIGGERS | {"workflow_call"}):
+        return False
+    return pinned_on_main(a, m.group(1))
+
+
+# GH-178: an address, or a command that reaches one.
+NETWORK = re.compile(r"""(?i:https?)://[^/\s"'\\]+|/dev/(?:tcp|udp)|(?<![\w.-])(?:curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|"""
+                     r"""rsync|openssl\s+s_client)(?![\w./-])""")
+
+
+def untagged(image):
+    """An image without its tag and digest, an expression counting as one word whatever it holds."""
+    words = re.findall(r"\$\{\{.*?\}\}", image, re.S)
+    name = re.sub(r":[^:/]*$", "", re.sub(r"\$\{\{.*?\}\}", "\0", image, flags=re.S).split("@")[0])
+    for word in words[:name.count("\0")]:
+        name = name.replace("\0", word, 1)
+    return name
+
+
+def matrix_values(job, name):
+    """The values of the job's matrix that this name may take: those of the keys it cites, the whole matrix when the
+    key cannot be told."""
+    cited = " ".join(re.findall(r"\$\{\{.*?\}\}", name, re.S))
+    if not re.search(r"\bmatrix\b", cited, re.I):
+        return set()
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else strategy
+    keys = {k.lower() for k in re.findall(r"\bmatrix\.([\w-]+)", cited, re.I)}
+    if not isinstance(matrix, dict) or len(re.findall(r"\bmatrix\b", cited, re.I)) != \
+            len(re.findall(r"\bmatrix\.[\w-]+", cited, re.I)):
+        return set(strings(strategy))
+    include = matrix.get("include")
+    out = set(strings(include)) if not isinstance(include, list) else set()
+    for part in [matrix] + (include if isinstance(include, list) else []):
+        for k, v in part.items() if isinstance(part, dict) else ():
+            if str(k).lower() in keys:
+                out |= set(strings(v))
+        if not isinstance(part, dict):
+            out |= set(strings(part))
+    return out
+
+
+def recipients(wf, job):
+    """What a job hands its secrets to, or runs beside them on the same machine: the workflow it calls, its actions,
+    the images of its container and services (each by its name, the version left to published_pins), its own commands,
+    and the addresses and network commands it names, the workflow's env and defaults included."""
+    if not isinstance(job, dict):
+        return set()
+    out = set()
+    if isinstance(job.get("uses"), str):
+        out.add("calls " + job["uses"].split("@")[0])
+    for step in steps_of(job):
+        if isinstance(step, dict):
+            if isinstance(step.get("uses"), str):
+                docker = step["uses"].startswith("docker://")
+                out.add("uses " + (untagged(step["uses"]) if docker else step["uses"].split("@")[0]))
+            if "run" in step:
+                out.add("runs commands of its own")
+    services = job.get("services")
+    for box in [job.get("container")] + (list(services.values()) if isinstance(services, dict) else [services]):
+        if box:
+            image = str(box.get("image", "?") if isinstance(box, dict) else box)
+            out.add("starts the image " + untagged(image))
+            out |= {"starts an image named by its matrix, " + untagged(v) for v in matrix_values(job, untagged(image))}
+    for text in strings([job, wf.get("env"), wf.get("defaults")]):
+        out |= {"reaches " + " ".join(m.group(0).split()) for m in NETWORK.finditer(text)}
+    return out
+
+
+def sent_elsewhere(bw, bjob, hw, hjob):
+    """GH-178: what a job that already held a secret did not hand it to before. A changed command, input or version
+    alone is not one: it stays judged."""
+    return sorted(recipients(hw, hjob) - recipients(bw, bjob))
 
 
 def pinned_on_main(a, sha):

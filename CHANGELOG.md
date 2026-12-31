@@ -2,6 +2,11 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.15.1 (2026-12-31)
+The garde:mecanique subagent starts without the user's and the project's CLAUDE.md files. Its brief is closed and must name the commands and the bans, so those files only added weight to every launch.
+Guard: a job that already held a secret and hands it to another action, workflow, image or address is now sensitive, where the judge alone read it; the starter kit's exact call of the shared runner choice, in a private repository, is judged. The first pull request of a private repository without an image no longer waits for a signature.
+Session hook: a script it cannot read yet, beside a command of the GitHub CLI that only reads, is no longer refused as a publication. A script that the same line writes or feeds with such a command still is.
+
 ## v1.15.0 (2026-12-31)
 One command, `kit/new-repo.py`, puts the starter kit in a new repository or an existing project, private, public or companion, fills what a machine knows and names what is left to write. Before, a session copied and filled the files by hand from the README.
 The starter kit gives a README that presents (what, why, ways to install, what would surprise), in English or in French, and the pages of a user guide. A repository one uses explains itself from the start, on short pages, to who comes back three months later.
