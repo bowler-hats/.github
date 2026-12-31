@@ -68,6 +68,8 @@ class Manifest(unittest.TestCase):
                 for line in ("name: " + name, "model: " + model, "effort: " + effort):
                     self.assertIn(line + "\n", front)
                 self.assertEqual(front.split("tools:\n")[1], '- "Read"\n- "Grep"\n- "Glob"\n- "Bash"\n- "Write"\n')
+                # a closed brief carries every rule; a reviewer needs the project's own
+                self.assertEqual("omitClaudeMd: true\n" in front, name == "mecanique")
 
     def test_standard_library_only(self):
         for path in (MODEL_HOOK, PackageAge.SCRIPT):

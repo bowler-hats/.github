@@ -1,0 +1,3 @@
+kind: Fix
+body: The garde:mecanique subagent starts without the user's and the project's CLAUDE.md files. Its brief is closed and must name the commands and the bans, so those files only added weight to every launch.
+time: 2026-12-29T23:32:01.524399057Z
