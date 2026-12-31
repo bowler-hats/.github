@@ -623,11 +623,16 @@ def script_on_path(here, word):
     return None
 
 
+# The `gh` commands that write no file of their own.
+GH_PRINTS = re.compile(r"gh (?:api|search|(?:issue|label|pr|release|repo|run|workflow) (?:list|view)|"
+                       r"pr (?:checks|diff|status)|(?:issue|pr) comment)(?: |$)")
+
+
 def beside_gh(line):
-    """What a script the hook cannot read may hold of its line: the words of every command but the `gh` ones, which are
-    read on their own (GH-175). Only in a plain sequence of commands: with a pipeline, a group, a substitution, a file
-    written, `exec` or a shell keyword, what a `gh` prints may become the script; `gh alias` changes what a later `gh`
-    does. The whole line counts then."""
+    """What a script the hook cannot read may hold of its line: the words of every command but the `gh` ones that only
+    print, which are read on their own (GH-175). Only in a plain sequence of commands: with a pipeline, a group, a
+    substitution, a file written, `exec` or a shell keyword, what a `gh` prints may become the script. The whole line
+    counts then."""
     try:
         segs = parse(line)
     except ValueError:
@@ -636,9 +641,12 @@ def beside_gh(line):
     for s in segs:
         words = command(s.words)[1]
         if (s.piped or s.group or s.subs or s.defines or set(s.outputs) - {"/dev/null"} or words != s.words
-                or words[:1] in (["exec"], ["{"], ["}"], ["eval"]) or words[:2] == ["gh", "alias"]):
+                or words[:1] in (["exec"], ["{"], ["}"], ["eval"])):
             return line
-        if words[:1] != ["gh"]:
+        prints = words[:1] == ["gh"] and GH_PRINTS.match(" ".join(words))
+        if words[:1] == ["gh"] and (not prints or s.inputs):      # `1<>file` writes the file it names
+            return line
+        if not prints:
             rest.append(" ".join([s.text()] + s.herestrings))
     return "\n".join(rest)
 
@@ -1050,7 +1058,7 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                                                    "name a push and that the hook cannot read: name the shell and its script plainly"))
                 elif kind == "stdin" or names_push(line if text is None else text):
                     found.append(unread(here, named(words, state)))     # a shell fed by a pipe: its push unseen
-                if pubs is not None and GH_PUBLISH.search((line if seg.piped else beside_gh(line)) if text is None else text):
+                if pubs is not None and GH_PUBLISH.search(text if text is not None else line if seg.piped or depth else beside_gh(line)):
                     pubs.append(Publish(here, None, seg, line, flags, unread=True))
                 continue
             outer, what = state.get("script"), named(words, state)

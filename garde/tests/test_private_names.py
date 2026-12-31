@@ -177,7 +177,10 @@ class Names(Hook):
                         "%s | tee %s; bash %s" % (read, script, script), "{ %s; } > %s; bash %s" % (read, script, script),
                         "( %s ) > %s; bash %s" % (read, script, script), "exec > %s; %s; bash %s" % (script, read, script),
                         "%s | cat > %s; bash %s" % (read, script, script), "%s | (bash)" % read, "bash <(%s)" % read,
-                        "gh alias set post 'pr comment 1 --body x'; bash %s" % script):
+                        "gh alias set post 'pr comment 1 --body x'; bash %s" % script,
+                        "gh release download v1 -p '*' -O %s; bash %s" % (script, script),
+                        "%s 1<>%s; bash %s" % (read, script, script),
+                        "bash -c '%s; bash %s' > %s" % (read, script, script)):
             with self.subTest(command=command):
                 self.assertIn("cannot read the text", self.call([], command) or "")
         self.denied(self.call([], "bash %s; gh pr comment 3 --body Zorblax" % script), 1)

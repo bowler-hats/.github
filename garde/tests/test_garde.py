@@ -1597,6 +1597,13 @@ class SentElsewhere(unittest.TestCase):
         self.assertTrue(self.reasons(lint, lint.replace("a/lint", "b/lint"))[1])
         matrix = SENDER.replace("ghcr.io/bowler-hats/tool:1", "${{ matrix.image }}\n    strategy: {matrix: {image: [a/one]}}")
         self.assertTrue(self.reasons(matrix, matrix.replace("a/one", "b/two"))[1])
+        self.assertEqual(self.reasons(matrix.replace("a/one", "a/one:1"), matrix.replace("a/one", "a/one:2"))[1], [])
+        tag = SENDER.replace("ghcr.io/bowler-hats/tool:1", "python:1-${{ matrix.v }}\n    strategy: {matrix: {v: ['3.12']}}")
+        self.assertEqual(self.reasons(tag, tag.replace("3.12", "3.13"))[1], [])
+        self.assertEqual(self.reasons(tag, tag.replace("python:1-", "python:2-"))[1], [])
+        include = matrix.replace("{image: [a/one]}", "{include: [{image: a/one, os: x}]}")
+        self.assertEqual(self.reasons(include, include.replace("os: x", "os: y"))[1], [])
+        self.assertTrue(self.reasons(include, include.replace("a/one", "b/two"))[1])
 
     def test_the_rest_is_as_before(self):
         for old, new in self.SAME:

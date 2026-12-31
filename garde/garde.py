@@ -1738,15 +1738,44 @@ NETWORK = re.compile(r"""(?i:https?)://[^/\s"'\\]+|/dev/(?:tcp|udp)|(?<![\w.-])(
                      r"""rsync|openssl\s+s_client)(?![\w./-])""")
 
 
+def untagged(image):
+    """An image without its tag and digest, an expression counting as one word whatever it holds."""
+    words = re.findall(r"\$\{\{.*?\}\}", image, re.S)
+    name = re.sub(r":[^:/]*$", "", re.sub(r"\$\{\{.*?\}\}", "\0", image, flags=re.S).split("@")[0])
+    for word in words[:name.count("\0")]:
+        name = name.replace("\0", word, 1)
+    return name
+
+
+def matrix_values(job, name):
+    """The values of the job's matrix that this name may take: those of the keys it cites, the whole matrix when the
+    key cannot be told."""
+    cited = " ".join(re.findall(r"\$\{\{.*?\}\}", name, re.S))
+    if not re.search(r"\bmatrix\b", cited, re.I):
+        return set()
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else strategy
+    keys = {k.lower() for k in re.findall(r"\bmatrix\.([\w-]+)", cited, re.I)}
+    if not isinstance(matrix, dict) or len(re.findall(r"\bmatrix\b", cited, re.I)) != \
+            len(re.findall(r"\bmatrix\.[\w-]+", cited, re.I)):
+        return set(strings(strategy))
+    include = matrix.get("include")
+    out = set(strings(include)) if not isinstance(include, list) else set()
+    for part in [matrix] + (include if isinstance(include, list) else []):
+        for k, v in part.items() if isinstance(part, dict) else ():
+            if str(k).lower() in keys:
+                out |= set(strings(v))
+        if not isinstance(part, dict):
+            out |= set(strings(part))
+    return out
+
+
 def recipients(wf, job):
     """What a job hands its secrets to, or runs beside them on the same machine: the workflow it calls, its actions,
     the images of its container and services (each by its name, the version left to published_pins), its own commands,
     and the addresses and network commands it names, the workflow's env and defaults included."""
     if not isinstance(job, dict):
         return set()
-
-    def untagged(image):
-        return re.sub(r":[^:/]*$", "", image.split("@")[0])
     out = set()
     if isinstance(job.get("uses"), str):
         out.add("calls " + job["uses"].split("@")[0])
@@ -1761,9 +1790,8 @@ def recipients(wf, job):
     for box in [job.get("container")] + (list(services.values()) if isinstance(services, dict) else [services]):
         if box:
             image = str(box.get("image", "?") if isinstance(box, dict) else box)
-            out.add("starts the image " + (image if "${{" in image else untagged(image)))
-            if "${{" in image:              # its name may come from the matrix
-                out |= {"starts an image named by its matrix, " + v for v in strings(job.get("strategy"))}
+            out.add("starts the image " + untagged(image))
+            out |= {"starts an image named by its matrix, " + untagged(v) for v in matrix_values(job, untagged(image))}
     for text in strings([job, wf.get("env"), wf.get("defaults")]):
         out |= {"reaches " + " ".join(m.group(0).split()) for m in NETWORK.finditer(text)}
     return out
