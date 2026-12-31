@@ -226,7 +226,7 @@ class NewRepo(unittest.TestCase):
                 (".gitignore", "secret\n", "to merge: .gitignore lacks "),
                 (".npmrc", "", "to merge: .npmrc lacks "),
                 (".github/workflows/check.yml", "name: Check\n", "does not call the common check"),
-                (".github/workflows/check.yml", self.read(".github/workflows/check.yml").replace("version-check.yml", "x.yml"), "and the version check"),
+                (".github/workflows/check.yml", self.read(".github/workflows/check.yml").replace("version-check.yml", "x.yml"), "does not call the version check"),
                 (".claude/settings.json", "{}\n", "to merge: .claude/settings.json lacks a setting"),
                 ("renovate.json", "not json", "to merge: renovate.json lacks a setting"),
                 ("tools/pret.sh", "exit 0\n", "to merge: tools/pret.sh"),
@@ -259,6 +259,16 @@ class NewRepo(unittest.TestCase):
             self.assertIn(said, p.stdout)
         os.remove(os.path.join(self.dir, ".github/workflows/scan.yml"))
         self.assertIn("to add: .github/workflows/scan.yml", self.run_script("--check", "public", self.dir).stdout)
+
+    def test_a_repository_without_versions_lacks_nothing(self):
+        for args in (PRIVATE, PUBLIC):
+            self.setUp()
+            self.fill(args)
+            self.finish()
+            subprocess.run([sys.executable, os.path.join(self.clone, "kit", "without-versions.py"), self.dir], check=True, capture_output=True)
+            p = self.run_script("--check", args[0], self.dir)
+            self.assertEqual((p.returncode, p.stdout), (0, ""), args)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "CHANGELOG.md")))
 
     def test_the_instructions_of_a_private_repository_are_seen_in_a_public_one(self):
         self.fill(PRIVATE)

@@ -219,6 +219,10 @@ def lacking(kind, folder):
     companion, public = kind == "companion", kind == "public"
     kit = kit_files(tag, "companion" if companion else "template")
     found = []
+    # without-versions.py takes these out of a repository that delivers nothing, and says so there.
+    versions = not re.search(rb"(?m)^NOT_DELIVERED='\.'$", read("tools/pret.conf") or b"")
+    if not versions:
+        kit = {p: v for p, v in kit.items() if not re.match(r"\.chang(ie|es)|CHANGELOG\.md$|tools/changie\.sh$|\.github/workflows/release\.yml$", p)}
     folder_of = os.path.join(folder, ".github", "workflows")
     workflows = {".github/workflows/" + n: read(".github/workflows/" + n) or b"" for n in
                  (sorted(os.listdir(folder_of)) if os.path.isdir(folder_of) else [])}
@@ -244,8 +248,10 @@ def lacking(kind, folder):
             rules = {x.strip() for x in there.splitlines()}
             found += ["to merge: %s lacks %s" % (path, x.decode()) for x in data.splitlines()
                       if x.strip() and not x.startswith(b"#") and x.strip() not in rules]
-        elif path == ".github/workflows/check.yml" and not all(x in there for x in (b"/common-check.yml@", b"/version-check.yml@")):
-            found.append("to merge: %s does not call the common check and the version check" % path)
+        elif path == ".github/workflows/check.yml" and b"/common-check.yml@" not in there:
+            found.append("to merge: %s does not call the common check" % path)
+        elif path == ".github/workflows/check.yml" and versions and b"/version-check.yml@" not in there:
+            found.append("to merge: %s does not call the version check" % path)
         elif path.endswith(".json") and not holds(settings(there), settings(data)):
             found.append("to merge: %s lacks a setting of the kit" % path)
         elif path == "CLAUDE.md" and not companion and data[data.index(b"<!-- garde -->"):].strip() not in there:
