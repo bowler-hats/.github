@@ -4,7 +4,7 @@
 # this repository carries, computed by changie (.github/workflows/version-check.yml); `tests`, the guard's tests and
 # public attack cases, run with the proposed script (a signal before merging: the guard that judges this pull request
 # is the one on `main`), whose tests also hold the proposed garde.yml to its core (G11), the starter kit's tests and
-# those of the release scripts; `before-after`, the tests of the before/after of displayed changes; `screens`, that
+# those of the release scripts; `before-after`, the tests of the before/after of displayed changes; `guide-site`, those of the site of a guide; `screens`, that
 # before/after run on this repository's own two pages (tools/before-after.mjs), which informs and holds nothing, so `check`
 # does not wait for it; `renovate`,
 # Renovate's validator on the shared preset, which every repository follows without a pinned version (GH-132); `check`
@@ -70,6 +70,23 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r before-after/requirements.txt
           export CHROME=/usr/bin/google-chrome PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m unittest discover -s before-after/tests -v
+  guide-site:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Tests of the guide's site (small guides, really built)
+        run: |
+          bash site/install.sh "$RUNNER_TEMP/site-venv"
+          ZENSICAL="$RUNNER_TEMP/site-venv/bin/zensical" python3 -m unittest discover -s site/tests -v
   screens:
     if: github.event_name == 'pull_request'
     uses: $/.github/workflows/before-after.yml
@@ -93,7 +110,7 @@ jobs:
           docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$RENOVATE_IMAGE"
           renovate-config-validator --strict --no-global renovate-config.json renovate.json
   check:
-    needs: [common, version, tests, before-after, renovate]
+    needs: [common, version, tests, before-after, guide-site, renovate]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

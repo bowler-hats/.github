@@ -163,7 +163,18 @@ class NewRepo(unittest.TestCase):
             self.assertFalse([p for p in self.tree() if p.startswith("guide")], "a guide nobody asked for")
             p = self.fill(args, "--guide")
             self.assertEqual([p for p in self.tree() if p.startswith("guide")], ["guide/README.md"])
+            public = args[0] == "public"  # only a public repository publishes the site of its guide, and links it
+            self.assertEqual(".github/workflows/guide.yml" in self.tree(), public)
+            if public:
+                os.remove(os.path.join(self.dir, ".github/workflows/guide.yml"))
+                missing = "to add: .github/workflows/guide.yml "
+                self.assertIn(missing, self.run_script("--check", "public", self.dir).stdout)
+                self.write(".github/workflows/site.yml", "      - uses: actions/deploy-pages@x\n")  # a site of its own
+                self.assertNotIn(missing, self.run_script("--check", "public", self.dir).stdout)
             self.assertTrue(self.read("guide/README.md").startswith(guide + "\n"))
+            self.setUp()  # a README already there is never rewritten: the link comes with a new one
+            self.fill(args, "--guide")
+            self.assertEqual("](https://bowler-hats.github.io/thing/)" in self.read("README.md"), public)
             self.assertIn("to write: guide/README.md:", p.stdout)
             self.write("guide/print.md", "# <A goal>\n")
             self.write("plugin/guide/print.md", "# <A goal>\n")  # a guide that lives in what is installed

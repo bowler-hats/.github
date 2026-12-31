@@ -97,7 +97,10 @@ class SourceOfCommonCheck(unittest.TestCase):
         self.assertEqual(step_run(text, "gitleaks, actionlint, zizmor"),
                          '\'"$RUNNER_TEMP/garde-tools/venv/bin/python" .common/garde/garde.py analyse --target target '
                          '--garde .common --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo "$REPO" --repo-id "$REPO_ID"\'')
-        self.assertEqual(len(re.findall(r"(?m)^      - ", text)), 5)
+        self.assertEqual(step_run(text, "Pages stay readable"),
+                         'python3 -I .common/release/readable.py --target target --base "$BASE" --summary "$GITHUB_STEP_SUMMARY"')
+        self.assertEqual(step_run(text, "Links of the guide"), "python3 -I .common/site/build.py --check --target target")
+        self.assertEqual(len(re.findall(r"(?m)^      - ", text)), 7)
 
 
 class CheckJobOfTheKit(unittest.TestCase):

@@ -97,11 +97,13 @@ SHARED = [".github/workflows/common-check.yml", ".github/workflows/version-check
           ".github/workflows/image-scan.yml", ".github/workflows/image.yml", ".github/workflows/deliver.yml",
           ".github/workflows/runner-choice.yml", ".github/workflows/promote.yml",
           "release/*", ".github/workflows/before-after.yml", "before-after/*",
+          ".github/workflows/guide-site.yml", "site/*",
           "kit/template/tools/changie.sh", "kit/repo-settings.json", "kit/repo-settings.sh"]
 # The rest of the starter kit is what every repository is compared to, and copies: judged (GH-145).
 KIT = "kit/*"
 KIT_EXCEPT = ["kit/tests/*", "kit/README.md"]
-SHARED_EXCEPT = ["release/tests/*", "release/README.md", "before-after/tests/*", "before-after/README.md"]
+SHARED_EXCEPT = ["release/tests/*", "release/README.md", "before-after/tests/*", "before-after/README.md",
+                 "site/tests/*", "site/README.md"]
 GUARD_PINS = ["garde/requirements.in", "garde/requirements.txt", "garde/tools.env"]
 # Repository code started from a shell step: a relative path, an interpreter given a file, a package script or a build.
 REPO_CODE = re.compile(
