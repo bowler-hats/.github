@@ -1,4 +1,6 @@
 """Tests of the site of a guide (site/build.py), against small repositories made here; the builds need ZENSICAL."""
+import base64
+import hashlib
 import importlib.util
 import os
 import re
@@ -118,7 +120,7 @@ class Check(Case):
             with self.subTest(text=text):
                 self.write({"guide/reste.md": "# Le reste\n\n" + text + "\n"})
                 self.refused("is not for a guide")
-        for text in ("`<nom>`", "5 < 6 et 7 > 6", "a<br/>b", "<https://example.com/a>", "<details open><summary>Plus</summary>\n\nTexte\n\n</details>",
+        for text in ("`<nom>`", "5 < 6 et 7 > 6", "a<br/>b", "<https://example.com/a>", "<help@example.com>", '<img src="../docs/images/vue.png" width=300 valign="top">', "<details open><summary>Plus</summary>\n\nTexte\n\n</details>",
                      '<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="../docs/images/vue.png">\n  <img src="../docs/images/vue.png" width="50%" alt="a: b">\n</picture>'):
             with self.subTest(text=text):
                 self.write({"guide/reste.md": "# Le reste\n\n" + text + "\n"})
@@ -204,6 +206,24 @@ class Build(Case):
                 self.assertNotRegex(f.read_text(encoding="utf-8"), r'<(?:script|img|iframe)[^>]*\ssrc="(?:https?:)?//|<link[^>]*rel="(?:stylesheet|preconnect)"[^>]*href="(?:https?:)?//')
             self.assertNotIn("http", (self.out / "site/fonts.css").read_text(encoding="utf-8"))
 
+    def test_what_this_program_and_zensical_read_differently(self):
+        self.write({"guide/reste.md": "# Le reste\n\nLancer `un\noutil`, puis [la page](absente.md) et `x`.\n"})
+        self.refused("absente.md", *self.build())
+        self.write({"guide/reste.md": "# Le reste\n\nLancer `un\noutil`, puis [le fond](../docs/detail.md) et `x`, ou \\`[ouvrir](ouvrir.md)\\`.\n"})
+        p = self.run_script(*self.build())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("https://github.com/Someone/Thing/blob/main/docs/detail.md", self.page("reste.html"))
+
+    def test_a_policy_on_every_page(self):
+        self.assertEqual(self.run_script(*self.build()).returncode, 0)
+        for f in self.out.rglob("*.html"):
+            text = f.read_text(encoding="utf-8")
+            told = re.search(r'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="([^"]*)">', text)
+            self.assertIn("default-src 'self';", told[1])
+            self.assertNotIn("http", told[1])
+            for script in re.findall(r"<script>(.*?)</script>", text, re.S):
+                self.assertIn(base64.b64encode(hashlib.sha256(script.encode()).digest()).decode(), told[1])
+
     def test_an_english_guide(self):
         for p in (self.repo / "guide").rglob("*.md"):
             p.unlink()
@@ -247,7 +267,7 @@ class Build(Case):
 
     def test_only_pages_and_drawings_are_published(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">%s</svg>'
-        self.write({"guide/a.svg": '<?xml version="1.0"?>\n<!-- a -->\n' + svg % '<style>a{fill:url(#b)}</style><use xlink:href="#b"/>', "guide/x.html": "<script>alert(1)</script>",
+        self.write({"guide/a.svg": '<?xml version="1.0"?>\n<!-- a -->\n' + svg % '<style>a{fill:url("#b")}</style><use xlink:href="#b"/>', "guide/x.html": "<script>alert(1)</script>",
                     "guide/y.js": "1", "guide/reste.md": "# Le reste\n\n![a](a.svg) [x](x.html)\n"})
         p = self.run_script(*self.build())
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -255,7 +275,8 @@ class Build(Case):
         self.assertIn('href="https://github.com/Someone/Thing/blob/main/guide/x.html"', self.page("reste.html"))
         self.out.rename(self.out.with_name("first"))
         for inside in ("<script>alert(1)</script>", '<g onload="alert(1)"/>', '<a href="java&#115;cript:alert(1)"/>', '<image xlink:href="https://example.com/a.png"/>',
-                       "<style>@import 'x'</style>", '<g style="fill:url(//example.com/a)"/>', "<foreignObject/>", '<a><animate attributeName="href" to="x"/></a>', "<g>"):
+                       "<style>@import 'x'</style>", '<g style="fill:url(//example.com/a)"/>', "<foreignObject/>", "<g style=\"fill:image-set('https://example.com/a')\"/>", "<style><g/>@import '//example.com'</style>",
+                       '<g mask="url(https://example.com/a#b)"/>', '<h:meta xmlns:h="http://www.w3.org/1999/xhtml" http-equiv="refresh"/>', '<a><animate attributeName="href" to="x"/></a>', "<g>"):
             with self.subTest(inside=inside):
                 self.write({"guide/a.svg": svg % inside})
                 self.refused("a drawing alone", *self.build())

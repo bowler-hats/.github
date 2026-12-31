@@ -24,7 +24,7 @@ The common check of every pull request (`common-check.yml`) already refuses, wit
 - any HTML but the few tags GitHub shows as well (`details`, `br`, `picture`, `img`…);
 - a symbolic link, which would publish a file from elsewhere.
 
-The build reads each page again once laid out, and refuses whatever could act or call another site, an SVG with a script included. It refuses too a repository where another workflow already publishes a site: the two would erase each other in turn. Such a repository keeps its own.
+The build reads each page again once laid out: it refuses a link that leads nowhere, and whatever could act or call another site, an SVG with a script included. Each page also carries a policy (`Content-Security-Policy`) that keeps the browser to the site's own files, diagrams included. It refuses too a repository where another workflow already publishes a site: the two would erase each other in turn. Such a repository keeps its own.
 
 Only pages and pictures are published. Any other file of `guide/` stays on GitHub, where links to it lead.
 

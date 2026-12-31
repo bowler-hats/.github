@@ -7,10 +7,10 @@ The pages come from the files git holds, never from a list to keep: a new one is
 is dense when a paragraph or a list item goes past PARAGRAPH words, or a table cell past CELL; its excess is the words
 past that limit. With --base, exit 1 when the excess of the pages changed since then grows, taken all together, by more
 than MARGIN words, or by more than SMALL with one more dense block; or when that of one page that was there before grows
-by more than MARGIN, blocks moved as they were from another page aside. So a page cannot swell, not even while another
-gets lighter; a correction, a block cut or moved, and a change elsewhere pass. One thing is let through: a dense page
-taken away leaves room for a new one as dense. Without --base, the same table and exit 0. The length of a page and the lack of a picture are shown, never refused: they are for
-the reviewer. The text files the check does not read are listed, so that a page left out is seen. Files are read as git
+by more than MARGIN, blocks moved as they were from another page aside, unless a dense page went away and the whole is no
+denser. So a page cannot swell, not even while another gets lighter; a correction, a block cut or moved, and a change
+elsewhere pass. One thing is let through: a dense page taken away leaves room for another as dense. Without --base, the
+same table and exit 0. The length of a page and the lack of a picture are shown, never refused: they are for the reviewer. The text files the check does not read are listed, so that a page left out is seen. Files are read as git
 blobs, never run.
 """
 import argparse
@@ -41,7 +41,7 @@ HTML_BLOCK = re.compile(r"<(/?(?:p|div|table|thead|tbody|tr|t[dh]|[uod]l|li|d[td
 def words(text):
     for _ in range(2):   # a link counts for its words, not its address; twice for a picture inside a link
         text = re.sub(r"!?\[([^\[\]]*)\](?:\([^()]*(?:\([^()]*\)[^()]*)*\)|\[[^\[\]]*\])", r"\1", text)
-    return len(WORD.findall(re.sub(r"<[^<>]+>|https?://\S+", " ", text)))
+    return len(WORD.findall(re.sub(r"</?[a-zA-Z!][^<>]*>|https?://\S+", " ", text)))
 
 
 def without_comments(line, inside):
@@ -244,7 +244,8 @@ def main():
         all_was, all_now = ([b for p in changed for b in side[p]] for side in (was, now))
         gain, more = excess(all_now) - excess(all_was), len(all_now) - len(all_was)
         whole = gain > MARGIN or (gain > SMALL and more > 0)
-        swollen = [p for p in changed if p in before and p in pages and excess(now[p]) - excess(was[p]) > MARGIN]
+        merged = gain <= 0 and any(was[p] for p in changed if p not in pages)   # a page gone, its text in another, less dense in all
+        swollen = [] if merged else [p for p in changed if p in before and p in pages and excess(now[p]) - excess(was[p]) > MARGIN]
         failed = bool(whole or swollen)
         if failed:
             limits = f"{PARAGRAPH} words in a paragraph or a list item, {CELL} in a table cell"

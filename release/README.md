@@ -24,7 +24,7 @@ Trivy runs from its image pinned by version and digest (`TRIVY_IMAGE`, the same 
 The common check also reads the pages written for people (`readable.py`). A block is dense past 80 words in a paragraph or a list item, or 40 in a table cell.
 
 - **Refused**: a pull request whose pages gain more than 40 words past those limits, taken all together, or more than 10 with one more dense block. A page that was there before may not gain more than 40 either, even when another gets lighter. The message gives the page, the line and the number of words.
-- **Accepted**: cutting a dense block, even in two that are still dense; moving one as it is; a correction of a few words; any change elsewhere.
+- **Accepted**: cutting a dense block, even in two that are still dense; moving one as it is; putting a page into another, or a new one in its place, when the whole is no denser; a correction of a few words; any change elsewhere.
 - **Shown, never refused**: pages already dense, long pages without a picture, text files the check does not follow.
 - **Scope**: every Markdown file git holds, but for agents' instructions, histories, licences, maintainers' notes, tests and the kit's models (`LEFT_OUT`). `guide/`, `docs/` and the root `README.md` are always followed.
 

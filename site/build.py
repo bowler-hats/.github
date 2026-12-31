@@ -15,6 +15,8 @@ Exit codes: 0 done; 1 something to fix in the guide, named; 2 usage.
 """
 
 import argparse
+import base64
+import hashlib
 import html
 import html.parser
 import json
@@ -35,12 +37,12 @@ PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"}
 LINK = re.compile(r"""(?P<before>\]\(\s*<?|^ {0,3}\[[^\]^]+\]:\s+<?|<[a-zA-Z][^<>]*\s(?:href|src|srcset)=["'])(?P<to>(?<=\]\(<)[^<>\n]+(?=>)|[^\s"'<>()]+(?:\([^\s()]*\)[^\s"'<>()]*)*)""", re.M)
 ITEM = re.compile(r"^( *)([-*+]|\d+[.)])( +)")
 FENCE = re.compile(r"^[ >]*(```+|~~~+)")
-CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)|<!--")
+CODE = re.compile(r"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|<!--.*?(?:-->|\Z)", re.S)
 ELSEWHERE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*:|//)")
 # The HTML a page may write, a whole tag on a line; `<https://example.com>` is a link of Markdown.
 WRITTEN = re.compile(r"""</?(?P<tag>a|abbr|b|blockquote|br|code|d[dlt]|del|details|div|em|figcaption|figure|h[1-6]|hr|i|img|ins|kbd|li|ol|p|picture"""
                      r"""|pre|s|small|source|span|strong|sub|summary|sup|table|tbody|t[dhr]|thead|ul|var)(?P<set>(?:\s+(?:align|alt|class|colspan|"""
-                     r"""height|href|id|media|name|open|rowspan|src|srcset|start|title|type|width)(?:="[^"<>]*"|='[^'<>]*')?)*)\s*/?>""")
+                     r"""height|href|id|media|name|open|rowspan|src|srcset|start|title|type|valign|width)(?:="[^"<>]*"|='[^'<>]*'|=[\w.%-]+)?)*)\s*/?>""")
 FRENCH = re.compile(r"\b(?:le|la|les|des|une|est|dans|pour|avec|qui|sur)\b", re.I)
 ENGLISH = re.compile(r"\b(?:the|and|of|to|is|in|for|with|that|on|it)\b", re.I)
 WORDS = {
@@ -86,39 +88,49 @@ def pages(guide):
 
 def parts(text):
     """The text cut in (is it prose, piece): the code and the comments, in a block or in a line, are never touched."""
-    out, fence, comment, listed, block, before = [], None, False, False, False, ""
+    out, fence, listed, before, chunk = [], None, False, "", ""
+
+    def cut():  # a paragraph, a list item, a row: code goes from a line of it to the next, a comment to its end
+        nonlocal chunk
+        at = 0
+        for code in CODE.finditer(chunk):
+            if code.start() >= at:
+                out.extend([(True, chunk[at:code.start()]), (None if code[0].startswith("<!--") else False, code[0])])
+                at = code.end()
+        out.append((True, chunk[at:]))
+        chunk = ""
+
     for line in text.splitlines(keepends=True):
-        mark = None if comment else FENCE.match(line)
-        if fence or mark:
+        if fence:
+            mark = FENCE.match(line)
             out.append((False, line))
-            if not fence:
-                fence = mark[1]
-            elif mark and mark[1].startswith(fence) and line.strip(" >\r\n") == mark[1]:
+            if mark and mark[1].startswith(fence) and line.strip(" >\r\n") == mark[1]:
                 fence = None
             before = line
             continue
-        if line.strip() and not comment:
-            listed = bool(ITEM.match(line)) or listed and (line.startswith(" ") or bool(before.strip()))
-            block = line.startswith("    ") and not listed and (block or not before.strip())  # code, by its indentation
-        before, at = line, 0
-        if block:
-            out.append((False, line))
-            continue
-        while at < len(line):
-            code = None if comment else CODE.search(line, at)
-            if code:
-                out.append((True, line[at:code.start()]))
-            elif not comment:
-                out.append((True, line[at:]))
-                break
-            if code and code[0] != "<!--":
-                out.append((False, code[0]))
-                at = code.end()
+        if "<!--" in chunk:
+            last = [c[0] for c in CODE.finditer(chunk)][-1:]
+            if last and last[0].startswith("<!--") and not last[0].endswith("-->"):  # still open: it takes blank lines too
+                chunk += line
                 continue
-            start = code.start() if code else at
-            end = line.find("-->", code.end() if code else at)
-            comment, at = end < 0, end + 3 if end >= 0 else len(line)
-            out.append((None, line[start:at]))
+        item, before, empty = ITEM.match(line), line, not before.strip()
+        if line.strip():
+            listed = bool(item) or listed and (line.startswith(" ") or not empty)
+        deep = line.startswith("    ") and not listed
+        mark = None if deep else FENCE.match(line)
+        if mark and not (mark[1][0] == "`" and "`" in line[mark.end():]):
+            cut()
+            fence = mark[1]
+            out.append((False, line))
+        elif deep and empty and line.strip():  # code, by its indentation
+            cut()
+            before = ""
+            out.append((False, line))
+        else:
+            if item or not line.strip() or re.match(r" {0,3}(#{1,6} |[|>])", line):
+                cut()
+            chunk += line
+    cut()
     # `[text with `code`](address)` is cut in the middle, but `](address)` stays whole
     return out
 
@@ -203,8 +215,8 @@ def picture(m, text):
 def unwritten(piece):
     """What a piece of prose holds of HTML that is not in WRITTEN: to refuse, or a word in < > that a browser swallows."""
     for m in re.finditer(r"(?<!\]\()<(?=[a-zA-Z/!?])[^>\n]*>?", piece):
-        if not WRITTEN.fullmatch(m[0]) and not re.fullmatch(r"<(https?://|mailto:)[^\s<>\"]+>", m[0]):
-            yield "`%s` is not for a guide: write it between backquotes, or without its < >" % m[0].strip()
+        if not WRITTEN.fullmatch(m[0]) and not re.fullmatch(r"<((https?://|mailto:)[^\s<>\"]+|[\w.+-]+@[\w.-]+)>", m[0]):
+            yield "`%s` is not for a guide: a word in < > goes between backquotes, a tag GitHub shows stands on one line" % m[0].strip()
 
 
 def check(target, guide):
@@ -355,11 +367,16 @@ class Built(html.parser.HTMLParser):
     def __init__(self, page, root):
         super().__init__()
         self.root = re.compile(r"^((\.\./)+|\./|%s)" % re.escape(root))  # 404.html is read from any depth: it says /name/
-        self.open, self.found = None, {}
+        self.open, self.found, self.leads, self.ids, self.inline = None, {}, set(), set(), []
         self.feed(page.read_text(encoding="utf-8"))
         self.close()
 
     def handle_starttag(self, tag, attrs):
+        for n, value in attrs:
+            if n in ("href", "src") and tag != "link" and value:
+                self.leads.add(value)
+            if n == "id" or n == "name" and tag == "a":
+                self.ids.add(value)
         # the way to the site's root changes with the depth of the page, and so does the data the theme reads there
         attrs = tuple((n, self.root.sub("", v or "")) for n, v in attrs)
         first = dict(reversed(attrs))  # a browser keeps the first of two attributes of a name
@@ -368,6 +385,8 @@ class Built(html.parser.HTMLParser):
         if tag not in self.HARMLESS and not data and not way:
             self.found[(tag, attrs)] = "<%s>" % tag
         self.open = (tag, attrs) if tag in ("script", "style") and not data else None
+        if tag == "script" and not data:
+            self.inline.append("")
         for n, value in attrs:
             bare = re.sub(r"[\x00-\x20]", "", value).lower()
             if n.startswith("on") or n in ("srcdoc", "formaction", "ping") or n == "href" and re.match(r"(javascript|vbscript|data):", bare) \
@@ -375,6 +394,8 @@ class Built(html.parser.HTMLParser):
                 self.found[(tag, n, value)] = "<%s %s=...>" % (tag, n)
 
     def handle_data(self, data):
+        if self.open and self.open[0] == "script":
+            self.inline[-1] += data
         if self.open and data.strip():
             self.found[(*self.open, re.sub(r'new URL\("[^"]*",location\)', "", data))] = "<%s>" % self.open[0]
 
@@ -388,6 +409,27 @@ class Built(html.parser.HTMLParser):
     handle_comment = handle_decl = handle_pi = unknown_decl = odd
 
 
+def lost(site, built, page):
+    """The links of a built page that lead nowhere in the site: this program and Zensical did not read the page alike."""
+    for to in sorted(built[page].leads):
+        path, _, anchor = to.partition("#")
+        if ELSEWHERE.match(to):
+            continue
+        real = Path(os.path.normpath(page.parent / unquote(path.partition("?")[0]))) if path else page
+        real = real / "index.html" if real.is_dir() else real
+        if not real.is_file() or anchor and real in built and unquote(anchor) not in built[real].ids:
+            yield "the link `%s` leads nowhere once laid out: is it inside code, or next to a lone backquote?" % to
+
+
+def policy(page):
+    """What a browser may run and fetch for this page: the site's own files and the theme's own scripts, nothing else.
+    It holds for what this program cannot read, such as the labels of a diagram."""
+    scripts = " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode() for s in page.inline if s)
+    return '<meta http-equiv="Content-Security-Policy" content="%s">' % (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; "
+        "base-uri 'none'; form-action 'none'; script-src 'self' " + scripts)
+
+
 def drawing(path, shown):
     """An SVG holds a drawing and nothing that acts, for who opens it alone."""
     try:
@@ -396,12 +438,16 @@ def drawing(path, shown):
             raise ValueError
         for node in ET.fromstring(text).iter():
             tag = node.tag.rpartition("}")[2].lower() if isinstance(node.tag, str) else ""
-            styles = " ".join([node.get("style") or "", (node.text or "") if tag == "style" else ""])
-            if tag in ("script", "foreignobject", "iframe", "handler", "animate", "set", "embed", "object") or re.search(r"@import|url\(\s*[^#\s]|\\", styles, re.I):
+            if "xhtml" in str(node.tag) or tag in ("script", "foreignobject", "iframe", "handler", "animate", "set", "embed", "object"):
                 raise ValueError
-            for n, value in node.attrib.items():
-                n = n.rpartition("}")[2].lower()
-                if n.startswith("on") or n in ("href", "src") and not re.match(r"#|data:image/(png|jpeg|gif|webp);", value):
+            values = {n.rpartition("}")[2].lower(): v for n, v in node.attrib.items()}
+            if tag == "style":
+                values["style"] = "".join(node.itertext())
+            for n, value in values.items():
+                if n in ("href", "src") and re.match(r"#|data:image/(png|jpeg|gif|webp);", value):
+                    continue
+                if n.startswith("on") or n in ("href", "src") or not n.startswith(("aria-", "data-")) and \
+                        re.search(r"@import|url\(\s*[\"']?\s*[^#\s\"']|image-set|https?:|//|\\", value, re.I):
                     raise ValueError
     except (UnicodeDecodeError, ET.ParseError, ValueError):
         raise Refused(["%s: a drawing alone, please: no script, no animation, no address, nothing from another file" % shown]) from None
@@ -491,14 +537,18 @@ def build(target, guide, repo, branch, out, zensical):
             raise Refused(["the site is not built:"] + (run.stdout + run.stderr).strip().splitlines()[-30:])
         site = work / "site"
         theme, wrong = Built(site / "404.html", "/%s/" % address).found, []
-        for page in sorted(site.rglob("*.html")):
-            mine = Built(page, "/%s/" % address).found
-            wrong += ["%s: %s is not for a guide" % (page.relative_to(site).with_suffix(".md"), mine[k]) for k in mine if k not in theme]
+        built = {page: Built(page, "/%s/" % address) for page in sorted(site.rglob("*.html"))}
+        for page, seen in built.items():
+            what = ["%s is not for a guide" % seen.found[k] for k in seen.found if k not in theme]
+            wrong += ["%s: %s" % (page.relative_to(site).with_suffix(".md"), w) for w in what or (lost(site, built, page) if page.name != "404.html" else ())]
             written = page.read_text(encoding="utf-8")
+            head, mark, tail = written.partition('<meta charset="utf-8">')
+            if not mark:
+                raise Refused(["%s: no place for the page's policy: did the theme change?" % page.name])
             if 'class="mermaid"' in written:  # the library, only where there is a diagram
                 script = '<script src="%s"></script>' % os.path.relpath(site / "site/mermaid.js", page.parent)
-                head, end, tail = written.partition("</head>")
-                page.write_text(head + script + end + tail, encoding="utf-8")
+                tail = tail.replace("</head>", script + "</head>", 1)
+            page.write_text(head + mark + policy(seen) + tail, encoding="utf-8")
         if wrong:
             raise Refused(wrong)
         shutil.copytree(site, out)

@@ -4,7 +4,7 @@ name: guide
 on:
   push:
     branches: [main]
-    paths: ["**/guide/**", "guide/**", "**.png", "**.svg", README.md, CHANGELOG.md, .github/workflows/guide.yml]
+    paths: ["**/guide/**", "guide/**", "**.png", "**.jpg", "**.jpeg", "**.gif", "**.webp", "**.avif", "**.svg", README.md, CHANGELOG.md, .github/workflows/guide.yml]
 permissions: {}
 jobs:
   site:

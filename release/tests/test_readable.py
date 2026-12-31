@@ -48,7 +48,7 @@ class Blocks(unittest.TestCase):
                        "`<svg>`\n\n`</svg>`", "- a\n  - b\n    - c\n", "---", "| a |\n|---|\n", "a | b\n---|---\nc | d\n"):
             for eol in ("\n", "\r\n"):
                 self.assertEqual(len(self.dense(f"{before}\n\n{LONG}\n".replace("\n", eol))), 1, before)
-        for text in (f"[^1]: {LONG}", f"# {LONG}", f"- a\n  - b\n    - {LONG}", f"- a\n\n  {LONG}", f"1. a\n\n   {LONG}"):
+        for text in (f"Takes < 10 min {LONG} a -> b", f"[^1]: {LONG}", f"# {LONG}", f"- a\n  - b\n    - {LONG}", f"- a\n\n  {LONG}", f"1. a\n\n   {LONG}"):
             self.assertEqual(len(self.dense(text)), 1, text[:20])
 
     def test_tables(self):
@@ -150,6 +150,11 @@ class PullRequest(unittest.TestCase):
         self.assertIn("README.md, line 1, paragraph of 141 words", log)
         self.commit({"docs/old.md": "word " * 400, "README.md": "Hello.\n"})
         self.commit({"docs/old.md": "short\n", "README.md": "word " * 400})   # moved as it was
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_a_page_put_into_another_passes_when_the_whole_is_lighter(self):
+        self.commit({"docs/old.md": "\n\n".join(["word " * 200] * 4)})
+        self.commit({"docs/old.md": None, "README.md": "\n\n".join(["word " * 150] * 4)})
         self.assertEqual(self.run_it()[0], 0)
 
     def test_a_page_renamed_names_only_what_changed(self):
