@@ -105,7 +105,7 @@ jobs:
           persist-credentials: false
       - name: Renovate's validator (options, values, schedules and patterns; not the name of a preset it extends)
         env:
-          RENOVATE_IMAGE: docker.io/renovate/renovate:45.55.0@sha256:04203d0da3ab0e6c4d8aad6790275f18a934d1569d7194ede403192509b92756
+          RENOVATE_IMAGE: docker.io/renovate/renovate:45.57.0@sha256:bd340e80c21aa82141ee3d6c5514ab161cb373caa92e38dde32cf4268a26a392
         run: >-
           docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$RENOVATE_IMAGE"
           renovate-config-validator --strict --no-global renovate-config.json renovate.json
