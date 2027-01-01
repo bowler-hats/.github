@@ -1,0 +1,18 @@
+/* The colours of the site, light and dark, over the theme of Zensical */
+:root{--md-text-font-family:Inter,system-ui,sans-serif}
+body{--md-text-font-family:Inter,system-ui,sans-serif}
+[data-md-color-scheme=default]{--md-default-bg-color:#fff;--md-default-fg-color:#0b2239;--md-typeset-color:#0b2239;--md-default-fg-color--light:#4f6781;--md-default-fg-color--lightest:#cfdbe8;--md-primary-fg-color:#0a5a92;--md-primary-bg-color:#fff;--md-typeset-a-color:#0a5a92;--md-accent-fg-color:#0a5a92;--md-code-bg-color:#e3edf7;--md-code-fg-color:#0b2239;--band:#e3edf7;--line:#cfdbe8;--top:#f3f7fb;--mark:#b07d00}
+[data-md-color-scheme=slate]{--md-default-bg-color:#071b2f;--md-default-fg-color:#e9f2fb;--md-typeset-color:#e9f2fb;--md-default-fg-color--light:#93b4d2;--md-default-fg-color--lightest:#1f3d5b;--md-primary-fg-color:#7fd4ff;--md-primary-bg-color:#071b2f;--md-typeset-a-color:#7fd4ff;--md-accent-fg-color:#ffd166;--md-code-bg-color:#0f3050;--md-code-fg-color:#e9f2fb;--band:#0f3050;--line:#1f3d5b;--top:#0c2640;--mark:#ffd166}
+body{background:var(--md-default-bg-color)}
+.md-header{background:var(--top);color:var(--md-default-fg-color);border-bottom:1px solid var(--line)}
+.md-typeset h1{color:var(--md-default-fg-color);font-weight:600}
+.md-typeset h2{font-weight:600;border-left:4px solid var(--mark);padding-left:.6rem}
+.md-typeset table:not([class]){border:1px solid var(--line);border-radius:.4rem}
+.md-typeset table:not([class]) th{background:var(--band)}
+.md-typeset img{border:1px solid var(--line);border-radius:.5rem}
+.md-typeset .mermaid{text-align:center}
+.md-typeset a:not(.headerlink):not(.md-button){color:var(--md-typeset-a-color);text-underline-offset:.2em}
+[data-md-color-scheme=default] .md-typeset a:not(.headerlink){color:#0a5a92}
+[data-md-color-scheme=slate] .md-typeset a:not(.headerlink){color:#7fd4ff}
+[data-md-color-scheme=default] .md-nav__link--active{color:#0a5a92}
+[data-md-color-scheme=slate] .md-nav__link--active{color:#7fd4ff}

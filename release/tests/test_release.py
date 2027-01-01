@@ -1371,7 +1371,8 @@ class Workflows(unittest.TestCase):
             "image-scan.yml": {"scan": {"contents": "read", "packages": "read"}},
             "deliver.yml": {"deliver": {"contents": "write", "checks": "write"}}, "runner-choice.yml": {"choose": {}},
             "promote.yml": {"promote": {"contents": "write"}},
-            "before-after.yml": {"before-after": {"contents": "read"}}}
+            "before-after.yml": {"before-after": {"contents": "read"}},
+            "guide-site.yml": {"build": {"contents": "read"}, "publish": {"pages": "write", "id-token": "write"}}}
     # The one secret a shared workflow may receive: declared, passed explicitly by the caller, read in one step (ORG-7.8).
     SECRETS = {"runner-choice.yml": "RUNNER_STATUS_TOKEN"}
 
@@ -1395,11 +1396,12 @@ class Workflows(unittest.TestCase):
 
     def test_jobs_per_file(self):
         """A caller grants the rights of every job of the workflow it calls, a skipped one included: one job each, but
-        for image.yml, whose job without rights builds what the second publishes and the third signs."""
+        for image.yml, whose job without rights builds what the second publishes and the third signs, and guide-site.yml,
+        whose first job, without rights, builds the pages the second publishes."""
         for name in self.WANT:
             text = read(name)
             with self.subTest(workflow=name):
-                self.assertEqual(len(jobs(text)), 3 if name == "image.yml" else 1)
+                self.assertEqual(len(jobs(text)), {"image.yml": 3, "guide-site.yml": 2}.get(name, 1))
                 self.assertNotIn("inputs.mode", text)
                 self.assertNotIn("check", jobs(text), "the name of the job the rulesets require (G6)")
 
@@ -1415,6 +1417,7 @@ class Workflows(unittest.TestCase):
                     for f in os.listdir(os.path.join(ROOT, "kit", "template", ".github", "workflows"))]
         sources += glob.glob(os.path.join(ROOT, "kit", "image", "*", ".github", "workflows", "*.yml"))
         sources += glob.glob(os.path.join(ROOT, "kit", "private", ".github", "workflows", "*.yml"))
+        sources += glob.glob(os.path.join(ROOT, "kit", "guide", "workflow", ".github", "workflows", "*.yml"))
         sources += [os.path.join(RELEASE, "README.md"), os.path.join(ROOT, "before-after", "README.md")]
         for path in sources:
             with open(path, encoding="utf-8") as f:
@@ -1460,6 +1463,9 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("actions/checkout@", text, "it reads nothing of a repository, its script is inline")
                 continue
             for job, body in jobs(text).items():
+                if (name, job) == ("guide-site.yml", "publish"):
+                    self.assertNotRegex(body, r"checkout@|download-artifact@|\.common/", "it runs nothing of a repository")
+                    continue
                 if job == "attest":
                     continue   # reads nothing, its only script is inline (test_attestation_of_public_repositories_only)
                 with self.subTest(workflow=name, job=job):
@@ -1474,7 +1480,8 @@ class Workflows(unittest.TestCase):
 
     def test_writing_jobs_check_their_event(self):
         for name, job in (("version-plan.yml", "plan"), ("version.yml", "release"), ("image.yml", "publish"),
-                          ("image.yml", "attest"), ("deliver.yml", "deliver"), ("promote.yml", "promote")):
+                          ("image.yml", "attest"), ("deliver.yml", "deliver"), ("promote.yml", "promote"),
+                          ("guide-site.yml", "build")):
             body = jobs(read(name))[job]
             with self.subTest(workflow=name, job=job):
                 self.assertIn('[[ $EVENT == push && $REF == "refs/heads/$DEFAULT" ]]', body)
@@ -1483,7 +1490,7 @@ class Workflows(unittest.TestCase):
                                    ("pull_request", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main")):
                     env = {"JOB": json.dumps({"workflow_repository": "bowler-hats/.github", "workflow_sha": "a" * 40}),
                            "EVENT": event, "REF": ref, "DEFAULT": "main", "IMAGE": "app", "VERSION": "v1.2.0", "ASSETS": "",
-                           "FILES": "deploy-files", "PLATFORMS": "linux/amd64", "GITHUB_OUTPUT": os.devnull}
+                           "FILES": "deploy-files", "PLATFORMS": "linux/amd64", "PRIVATE": "false", "GITHUB_OUTPUT": os.devnull}
                     r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env}, capture_output=True, text=True)
                     self.assertEqual(r.returncode == 0, (event, ref) == ("push", "refs/heads/main"), (event, ref, r.stdout))
 
@@ -1506,12 +1513,14 @@ class Workflows(unittest.TestCase):
                  ({"workflow_repository": "bowler-hats/.github", "workflow_sha": "main"}, 1)]
         for name in self.WANT:
             for job_name, body in jobs(read(name)).items():
+                if (name, job_name) == ("guide-site.yml", "publish"):
+                    continue  # it reads no file: it hands over what `build` made
                 title = re.search(r"- name: (Source of this workflow[^\n]*)\n", body).group(1)
                 script = step_run(body, title)
                 for job, want in cases:
                     env = {"JOB": json.dumps(job), "EVENT": "push", "REF": "refs/heads/main", "DEFAULT": "main",
                            "IMAGE": "app", "VERSION": "v1.2.0", "FILES": "deploy-files", "ASSETS": "",
-                           "PLATFORMS": "linux/amd64,linux/arm64"}
+                           "PLATFORMS": "linux/amd64,linux/arm64", "PRIVATE": "false"}
                     with self.subTest(workflow=name, step=job_name, job=job), tempfile.TemporaryDirectory() as d:
                         out = os.path.join(d, "out")
                         r = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, **env, "GITHUB_OUTPUT": out},
@@ -1697,7 +1706,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(permissions(jobs(text)["version"]), {"contents": "write"})
         check = read("check.yml")
         self.assertIn("uses: $/.github/workflows/version-check.yml\n    permissions:\n", check)
-        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests, before-after, renovate\]\n    if: \$\{\{ always\(\) \}\}\n")
+        self.assertRegex(check, r"\n  check:\n    needs: \[common, version, tests, before-after, guide-site, renovate\]\n    if: \$\{\{ always\(\) \}\}\n")
 
 
 class RunnerChoice(unittest.TestCase):

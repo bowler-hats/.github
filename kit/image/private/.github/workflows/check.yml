@@ -1,5 +1,6 @@
 # Check of this repository. Its `check` job, the one the organization's rulesets require, passes only when every job it
-# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor), and
+# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor, pages that
+# stay readable, links of the guide), and
 # `version`, the version the pull request carries, computed by changie (tools/pret.sh writes it), both called at a pinned
 # commit that Renovate advances; `tests`, this repository's own checks; and `image`, which builds the image and scans it,
 # without publishing. `check` always runs (`always()`) and
@@ -7,7 +8,9 @@
 # Read-only token; one secret, passed to the runner choice alone. Private repository: the jobs run on the organization's
 # self-hosted runner, and the image on its machine that has Docker (`docker-vm`), each on GitHub's runner when it is
 # offline. When a choice itself cannot start, the jobs go to the self-hosted runner and the image to GitHub's; `check`
-# thus names the jobs it requires, without the choices.
+# thus names the jobs it requires, without the choices. When one of them did not
+# succeed, `check` can only fail, and goes to GitHub's runner whatever the choice: waiting for a self-hosted runner that
+# is off, in a run that a newer push cancels, it would hold the whole concurrency group, the newer run included.
 name: check
 on:
   pull_request:
@@ -67,7 +70,7 @@ jobs:
   check:
     needs: [runner, common, version, tests, image]
     if: ${{ always() }}
-    runs-on: ${{ fromJSON(needs.runner.result == 'success' && needs.runner.outputs.runner || '["self-hosted", "docker"]') }}
+    runs-on: ${{ fromJSON((needs.common.result != 'success' || needs.version.result != 'success' || needs.tests.result != 'success' || needs.image.result != 'success') && '"ubuntu-slim"' || needs.runner.result == 'success' && needs.runner.outputs.runner || '["self-hosted", "docker"]') }}
     timeout-minutes: 5
     permissions: {}
     steps:

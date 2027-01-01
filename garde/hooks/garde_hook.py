@@ -1136,7 +1136,8 @@ def walk(segs, here, depth, found, moves, aliases, line, state):
                 state["changed"] = True
             if sub in GIT_SAFE:
                 continue
-        elif name not in SAFE_COMMANDS and name != "gh" and script_on_path(d, words[0]):
+        elif name not in SAFE_COMMANDS and name != "gh" and words[0] != "rm" and script_on_path(d, words[0]):
+            # GH-185: `rm` is a long script in a Claude session; its own words are still checked below
             text = read_script(d, script_on_path(d, words[0]))
             if text is not None and depth < 4:
                 outer, what = state.get("script"), named(words, state)

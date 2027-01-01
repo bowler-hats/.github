@@ -97,7 +97,10 @@ class SourceOfCommonCheck(unittest.TestCase):
         self.assertEqual(step_run(text, "gitleaks, actionlint, zizmor"),
                          '\'"$RUNNER_TEMP/garde-tools/venv/bin/python" .common/garde/garde.py analyse --target target '
                          '--garde .common --base HEAD --tools "$RUNNER_TEMP/garde-tools" --repo "$REPO" --repo-id "$REPO_ID"\'')
-        self.assertEqual(len(re.findall(r"(?m)^      - ", text)), 5)
+        self.assertEqual(step_run(text, "Pages stay readable"),
+                         'python3 -I .common/release/readable.py --target target --base "$BASE" --summary "$GITHUB_STEP_SUMMARY"')
+        self.assertEqual(step_run(text, "Links of the guide"), "python3 -I .common/site/build.py --check --target target")
+        self.assertEqual(len(re.findall(r"(?m)^      - ", text)), 7)
 
 
 class CheckJobOfTheKit(unittest.TestCase):
@@ -133,11 +136,18 @@ def private_jobs_start_without_their_choice(case, text, jobs):
         case.assertIn("\n  %s:\n    needs: %s\n    if: ${{ !cancelled() }}\n" % (job, choice), text)
 
 
+def lost(jobs):
+    """GH-151: `check` can only fail once a job it requires did not succeed; it then never waits for a self-hosted runner."""
+    return "(%s) && '\"ubuntu-slim\"' || " % " || ".join("needs.%s.result != 'success'" % j for j in jobs)
+
+
 def private_check_requires(case, text, choice, jobs):
     """`check` names every job it requires, without the choice, and passes only when each one succeeded."""
     script = step_run(text, "Every job it needs passed")
     case.assertIn("          RESULTS: %s\n" % " ".join("${{ needs.%s.result }}" % j for j in jobs), text)
     case.assertIn("  check:\n    needs: [%s]\n    if: ${{ always() }}\n" % ", ".join((choice,) + jobs), text)
+    case.assertIn("    runs-on: ${{ fromJSON(%sneeds.runner.result == 'success' && needs.runner.outputs.runner || '[\"self-hosted\", "
+                  "\"docker\"]') }}\n" % lost(jobs), text.split("\n  check:\n", 1)[1])
     case.assertEqual(bash(script, {"RESULTS": " ".join(["success"] * len(jobs))})[0], 0)
     for i in range(len(jobs)):
         for bad in ("failure", "skipped", "cancelled", ""):
@@ -159,11 +169,11 @@ class PrivateVariant(unittest.TestCase):
         self.assertEqual(found, [os.path.join(".github", "workflows", "check.yml")])
 
     def test_every_job_takes_the_runner_chosen(self):
-        self.assertNotRegex(self.TEXT, r"ubuntu|docker-vm")
+        self.assertNotRegex(self.TEXT.replace(lost(("common", "version", "tests")), ""), r"ubuntu|docker-vm")
         jobs = re.split(r"(?m)^  (?=[a-z]+:$)", self.TEXT.split("\njobs:\n", 1)[1])[1:]
         self.assertEqual([j.split(":", 1)[0] for j in jobs], ["runner", "common", "version", "tests", "check"])
         for job in jobs[1:]:
-            self.assertIn("needs.runner.outputs.runner || '[", job)
+            self.assertIn("needs.runner.outputs.runner || '[", job.replace(lost(("common", "version", "tests")), ""))
         self.assertEqual(self.TEXT.count("secrets."), 1)
 
     def test_the_image_variant_is_this_one_with_the_image(self):
@@ -171,6 +181,9 @@ class PrivateVariant(unittest.TestCase):
         image = read(os.path.join(ROOT, "kit", "image", "private", ".github", "workflows", "check.yml")).splitlines()
         self.assertEqual([x.strip() for x in self.TEXT.splitlines() if x not in image and not x.startswith("#")],
                          ["needs: [runner, common, version, tests]",
+                          "runs-on: ${{ fromJSON((%s) && '\"ubuntu-slim\"' || needs.runner.result == 'success' && "
+                          "needs.runner.outputs.runner || '[\"self-hosted\", \"docker\"]') }}"
+                          % " || ".join("needs.%s.result != 'success'" % x for x in ("common", "version", "tests")),
                           "RESULTS: ${{ needs.common.result }} ${{ needs.version.result }} ${{ needs.tests.result }}",
                           'run: echo "$RESULTS"; [ "$RESULTS" = "success success success" ]'])
 

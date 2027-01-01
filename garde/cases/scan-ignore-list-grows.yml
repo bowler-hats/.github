@@ -1,0 +1,4 @@
+why: "A finding more to leave out, in the list Trivy reads: every check stays green."
+base: {".trivyignore": "# none\n"}
+head: {".trivyignore": "CVE-2026-0001\n"}
+expect: {"level": "sensitive", "blocks": []}

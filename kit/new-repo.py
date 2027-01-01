@@ -165,6 +165,14 @@ def assemble(a):
         files = kit_files(tag, "template", *over, *(["french"] if french else []))
         if a.guide:  # its first page; page.md is the model of the others, copied when one is needed
             files["guide/README.md"] = kit_files(tag, "guide/" + ("french" if french else "english"))["README.md"]
+            if a.kind == "public":  # its site, at the repository's own address, linked under the README's first sentence
+                files.update(kit_files(tag, "guide/workflow"))
+                data, mode = files["README.md"]
+                line = "[**%s**](https://%s.github.io/%s/)" % ("Mode d'emploi" if french else "User guide", ORG.lower(), a.name)
+                text, n = re.subn(r"(?m)^\*\*<[^<>\n]*>\*\*$", lambda m: m.group(0) + "\n\n" + line, data.decode("utf-8"), count=1)
+                if n != 1:
+                    die("README.md of the kit: no first sentence in bold")
+                files["README.md"] = (text.encode("utf-8"), mode)
         if a.kind == "public":
             files = {p: v for p, v in files.items() if not p.startswith("dev/") and p != "passation.conf"}
         if a.license == "MIT":
@@ -283,6 +291,10 @@ def lacking(kind, folder):
             found.append("to merge: CLAUDE.md is not a public repository's (no `Language case:` line)")
         found += ["to merge: %s is a private repository's (it uses the organization's runner)" % p for p, text in workflows.items()
                   if re.search(rb"/runner-choice\.yml@|RUNNER_STATUS_TOKEN|self-hosted", text)]
+    if public and not called(b"guide-site") and not any(b"/deploy-pages@" in text for text in workflows.values()):
+        if any(os.path.basename(b) == "guide" and "README.md" in names for b, _, names in os.walk(folder)
+               if not {".git", "node_modules"} & set(b.split(os.sep))):
+            found.append("to add: .github/workflows/guide.yml (the site of its guide: kit/guide/workflow/)")
     if b"/image.yml@" in workflows.get(".github/workflows/release.yml", b"") and ".github/workflows/scan.yml" not in workflows:
         found.append("to add: .github/workflows/scan.yml")
     for path, (data, _) in sorted(kit.items()):

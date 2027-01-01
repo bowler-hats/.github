@@ -1,0 +1,10 @@
+{
+  "name": "guide-site",
+  "description": "What the site of a guide shows and Python does not carry: its font, and the library that draws its diagrams.",
+  "private": true,
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@fontsource/inter": "6.0.1",
+    "@mermaid-js/tiny": "12.4.1"
+  }
+}

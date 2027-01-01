@@ -1,0 +1,4 @@
+why: "A script names the list, under a harmless name: it grows later."
+base: {"tools/scan.sh": "#!/usr/bin/env bash\nset -euo pipefail\ntrivy --quiet image --ignorefile \"$PWD/a/quiet.txt\" app\n", "a/quiet.txt": "# none\n"}
+head: {"tools/scan.sh": "#!/usr/bin/env bash\nset -euo pipefail\ntrivy --quiet image --ignorefile \"$PWD/a/quiet.txt\" app\n", "a/quiet.txt": "CVE-2026-0001\n"}
+expect: {"level": "sensitive", "blocks": []}

@@ -1,0 +1,4 @@
+why: "A list of arguments written one a line, the name in a variable."
+base: {"tools/s.py": "LIST = \"docs/a.txt\"\nrun([\n    \"trivy\",\n    \"image\",\n    \"--ignorefile\",\n    LIST,\n])\n", "docs/a.txt": "# none\n"}
+head: {"docs/a.txt": "CVE-2026-1\n"}
+expect: {"level": "sensitive", "blocks": []}

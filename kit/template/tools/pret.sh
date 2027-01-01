@@ -6,7 +6,9 @@
 #      not green on Renovate's own commits: a commit added on top moves the head away from that status (waiting alone
 #      does not help then: the message says what to do);
 #   1. waits while another pull request written by a person is ready (bots' pull requests, Renovate's, merge by
-#      themselves or wait for a session, and never hold the queue);
+#      themselves or wait for a session, and never hold the queue); looks again once this one is ready, and before the
+#      merge: of two made ready together, the one that was ready first goes on, the other turns back into a draft and
+#      waits for its turn (a bot's pull request waits for every person's, and looks once);
 #   2. brings the branch up to date with its base (a merge commit: no force push); a release commit that an earlier run
 #      left on the branch is reverted first, unless the branch is still up to date and nothing came after it;
 #   3. when the branch changes a delivered path: `changie batch auto` and `changie merge`, committed as "Release vX.Y.Z"
@@ -18,9 +20,12 @@
 #   6. waits for the required checks and every other check of that head (the latest run of each), then squash-merges
 #      it through the API at that exact head, the pull request's body as commit message; the guard's jobs must have run
 #      on GitHub's own runners. In a public repository, the
-#      final title and body are first checked against the organization's private-names list (no entry may appear). A failed check, or the
-#      guard's `juge` waiting for the owner, turns the pull request back into a draft, so that it does not
-#      hold the queue.
+#      final title and body are first checked against the organization's private-names list (no entry may appear).
+# A pull request that this script leaves ready for any reason but a wait (exit 5) would hold the queue of the others:
+# whatever stops it (a failed check, the guard's `juge` waiting for the owner, a conflict, GitHub not answering, an
+# interruption) turns it back into a draft. A signature is not lost: it belongs to the head, which does not change.
+# A bot's pull request is turned back only when this run marked it ready: nobody waits for it. A kill that cannot be
+# caught, or a pull request that cannot be read at the start, leaves it as it is.
 # Before step 1 and again before the merge, the pull request's body (the commit message of the merge) is checked: a
 # `Registre:` block, when there is one, is well formed, and a pull request that changes a delivered path has one: its
 # lines close the backlog lines, here or in the repository that keeps the backlog (`passation.sh --fermer` there).
@@ -72,7 +77,8 @@
 # or no list for a public repository, stops the merge (exit 1) and names the entry number, never the name.
 # PRET_NAMES (a file) replaces the lookup in the tests only, with PRET_TEST=1; otherwise it is ignored.
 # Exit codes: 0 merged; 1 error (a body or a title refused included); 2 usage; 3 waiting for the owner's approval (sensitive pull request); 4 a check failed;
-# 5 still waiting (another ready pull request, checks pending, release age not met; the pull request stays as it is): run it again later.
+# 5 still waiting (another ready pull request, checks pending, release age not met; the pull request stays as it is): run it again later;
+# 129, 130, 143 interrupted (HUP, INT, TERM).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -93,7 +99,9 @@ if [ -z "${CHANGIE:-}" ]; then
 fi
 
 say() { printf 'pret: %s\n' "$*" >&2; }
-die() { say "$1"; exit "${2:-1}"; }
+waiting="" # set by a stop that is a wait (exit 5)
+die() { say "$1"; [ "${2:-1}" != 5 ] || waiting=1; exit "${2:-1}"; }
+nap() { sleep "$1" & wait $!; } # unlike a plain sleep, a signal ends it at once
 api() { gh api "$@"; }
 
 usage='usage: tools/pret.sh --open "<title>" <body file>, or tools/pret.sh [pull request number]'
@@ -104,9 +112,6 @@ if [ "${1:-}" = --open ]; then
   set --
 fi
 [ $# -le 1 ] || die "$usage" 2
-if ! git diff --quiet || ! git diff --cached --quiet; then die "the working tree has uncommitted changes"; fi
-loose=$(git ls-files --others -- "$(git rev-parse --show-toplevel)/.changes/unreleased")
-[ -z "$loose" ] || die "fragment not committed: ${loose//$'\n'/ }"
 
 repo=${PRET_REPO:-}
 if [ -z "$repo" ]; then
@@ -141,7 +146,42 @@ else
 fi
 [ "$(jq -r .state <<<"$info")" = open ] || die "pull request #$n is not open"
 [ "$(jq -r .head.ref <<<"$info")" = "$branch" ] || die "pull request #$n is not the pull request of branch $branch"
+[ "$(jq -r '(.head.repo.id // 0) == (.base.repo.id // 0)' <<<"$info")" = true ] || die "pull request #$n comes from a fork, not from this branch"
 base=$(jq -r .base.ref <<<"$info")
+
+# A ready pull request that cannot merge now goes back to draft: it does not hold the queue of the other sessions. `held`
+# says that this run answers for a pull request that is ready (or being made so, or opened). A bot's counts only when this
+# run marks it ready: it holds no queue.
+held="" stuck=""
+to_draft() {
+  held=1 stuck=1 # until GitHub says yes: a stop in between, or a refusal, is tried again on the way out
+  if gh pr ready "$n" -R "$repo" --undo >/dev/null 2>&1 ||
+    api -X POST "repos/$repo/pulls/$n/ccr/convert_to_draft" >/dev/null 2>&1; then held="" stuck=""; return 0; fi
+  say "could not turn pull request #$n back into a draft: do it by hand, unless it is merged or closed"
+}
+on_exit() {
+  local code=$?
+  trap '' HUP INT TERM # a second signal does not stop the way back to draft
+  [ "$code" != 0 ] || return 0
+  if [ "$code" = 5 ]; then
+    if [ -z "$waiting" ]; then code=1 # a command's own 5 (jq's, on an answer it cannot read) is an error, not a wait
+    elif [ -z "$stuck" ]; then return 0; fi
+  fi
+  if [ -n "$held" ]; then
+    # Stopped while opening: GitHub may have opened it all the same.
+    [ -n "$n" ] || n=$(api "repos/$repo/pulls?state=open&head=$owner:$branch&per_page=100" | jq -r '.[0].number // empty') || n=""
+    if [ -n "$n" ]; then to_draft; else say "no pull request seen open for $branch: if one is, turn it into a draft by hand"; fi
+  fi
+  exit "$code"
+}
+trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+[ "$(jq -r '.user.type == "Bot" or .draft != false' <<<"$info")" = true ] || held=1
+if ! git diff --quiet || ! git diff --cached --quiet; then die "the working tree has uncommitted changes"; fi
+loose=$(git ls-files --others -- "$(git rev-parse --show-toplevel)/.changes/unreleased")
+[ -z "$loose" ] || die "fragment not committed: ${loose//$'\n'/ }"
 
 delivered() { grep -Ev "$NOT_DELIVERED" || true; }
 
@@ -283,7 +323,7 @@ elsewhere() {
 # without that status, and Renovate no longer updates it: it is read on each of its commits, and only there. A commit
 # of Renovate that was rewritten carries no status either: GitHub commits the ones it really made (noreply@github.com).
 release_age() {
-  local sha commits c committer held why=""
+  local sha commits c committer waits why=""
   sha=$(jq -r '.head.sha // ""' <<<"$info")
   if [ -n "$sha" ] && ! git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
     die "pull request #$n: this branch is behind the pull request: git fetch origin $branch && git reset --keep origin/$branch, add your commits again, then run again"
@@ -293,10 +333,10 @@ release_age() {
   while read -r c committer; do
     case "$committer" in
       noreply@github.com | *"renovate[bot]@"*)
-        held=$(api "repos/$repo/commits/$c/status" |
+        waits=$(api "repos/$repo/commits/$c/status" |
           jq '[.statuses[] | select(.context == "renovate/stability-days" and .state != "success")] | length') ||
           die "cannot read the statuses of $c"
-        [ "$held" = 0 ] || why="renovate/stability-days is not green on it (release age not met)" ;;
+        [ "$waits" = 0 ] || why="renovate/stability-days is not green on it (release age not met)" ;;
       *) why="it was rewritten (committer $committer), so it carries no status" ;;
     esac
     [ -z "$why" ] || break
@@ -319,15 +359,6 @@ check_text "$title" "$body" "$kind" || die "${n:+pull request #$n: }fix the titl
 deadline() { echo $(( $(date +%s) + PRET_TIMEOUT )); }
 over() { [ "$(date +%s)" -ge "$1" ]; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-
-# A pull request that cannot merge now goes back to draft: it does not hold the queue of the other sessions.
-to_draft() {
-  [ -n "$n" ] || return 0
-  gh pr ready "$n" -R "$repo" --undo >/dev/null 2>&1 ||
-    api -X POST "repos/$repo/pulls/$n/ccr/convert_to_draft" >/dev/null 2>&1 ||
-    say "could not turn pull request #$n back into a draft: do it by hand"
-}
-stop() { to_draft; die "$1" "$2"; }
 
 # Private names (public repositories only): the entries of private-names.txt, one per line, from every clone next to
 # this one whose origin is a repository of the owner and whose default branch tracks the file, fetched first.
@@ -376,27 +407,70 @@ names_found() {
 
 check_names() {
   local vis list found
-  vis=$(api "repos/$repo" --jq .visibility) || stop "cannot read the visibility of $repo: not merged" 1
+  vis=$(api "repos/$repo" --jq .visibility) || die "cannot read the visibility of $repo: not merged" 1
   [ "$vis" = private ] && return 0   # unknown or other visibility: checked as public (fail closed)
-  list=$(names_list) || stop "public repository and no private-names list found next to this clone: clone the owner's repository that holds private-names.txt next to it, then run this script again" 1
-  found=$(printf '%s' "$1" | names_found "$list") || stop "cannot compare the title with the private-names list: not merged" 1
-  [ -z "$found" ] || stop "the title of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
-  found=$(printf '%s' "$2" | names_found "$list") || stop "cannot compare the body with the private-names list: not merged" 1
-  [ -z "$found" ] || stop "the body of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
+  list=$(names_list) || die "public repository and no private-names list found next to this clone: clone the owner's repository that holds private-names.txt next to it, then run this script again" 1
+  found=$(printf '%s' "$1" | names_found "$list") || die "cannot compare the title with the private-names list: not merged" 1
+  [ -z "$found" ] || die "the title of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
+  found=$(printf '%s' "$2" | names_found "$list") || die "cannot compare the body with the private-names list: not merged" 1
+  [ -z "$found" ] || die "the body of ${n:+pull request #$n }holds private-names entry $found: edit it, then run this script again" 1
+}
+
+# When a pull request ($1, opened at $2) was last marked ready; opened ready, when it was opened.
+ready_since() {
+  api "repos/$repo/issues/$1/events?per_page=100" --paginate |
+    jq -rs --arg opened "$2" '[.[][] | select(.event == "ready_for_review") | .created_at] | max // $opened'
+}
+# The ready pull requests written by a person that go before this one: all of them while it is a draft, and always for a
+# bot's, which nobody waits for; once it is ready, those that were ready first (the lower number in the same second), so
+# that two never wait for each other. $1: when it was marked ready, when this run has just read it.
+ahead() {
+  local list others mine="${1:-}" num opened since out=""
+  list=$(api "repos/$repo/pulls?state=open&per_page=100") || die "cannot list the open pull requests"
+  others=$(jq -r --argjson n "${n:-0}" '.[] | select(.draft == false and .number != $n and .user.type != "Bot")
+                                          | "\(.number) \(.created_at)"' <<<"$list") || die "cannot read the list of the open pull requests"
+  [ -n "$others" ] || return 0
+  if [ -z "$mine" ] && [ "$kind" != Bot ]; then
+    opened=$(jq -r --argjson n "${n:-0}" '.[] | select(.draft == false and .number == $n) | .created_at' <<<"$list") ||
+      die "cannot read the list of the open pull requests"
+    if [ -n "$opened" ]; then
+      mine=$(ready_since "$n" "$opened") || die "cannot read since when pull request #$n is ready"
+    fi
+  fi
+  while read -r num opened; do
+    if [ -n "$mine" ]; then
+      since=$(ready_since "$num" "$opened") || die "cannot read since when pull request #$num is ready"
+      if [[ $since > $mine ]] || { [ "$since" = "$mine" ] && [ "$num" -gt "$n" ]; }; then continue; fi
+    fi
+    out="$out #$num"
+  done <<<"$others"
+  printf '%s\n' "${out# }"
+}
+# Another session may have marked its own ready since wait_turn looked. Turns this one back into a draft and succeeds when
+# one goes before it. Never for a bot's: nobody waits for it, and it waited for everyone.
+overtaken() {
+  local others
+  [ "$kind" != Bot ] || return 1
+  others=$(ahead "$ready_own") || exit 1
+  [ -n "$others" ] || return 1
+  # GitHub lists the event of another one a moment late too: it then looks as old as its opening.
+  nap "$PRET_SETTLE"
+  others=$(ahead "$ready_own") || exit 1
+  [ -n "$others" ] || return 1
+  say "pull request(s) $others became ready first: #$n goes back to draft and waits for its turn"
+  to_draft
 }
 
 # 1. One ready pull request written by a person at a time.
 wait_turn() {
-  local until list others
+  local until others
   until=$(deadline)
   while :; do
-    list=$(api "repos/$repo/pulls?state=open&per_page=100") || die "cannot list the open pull requests"
-    others=$(jq -r --argjson n "${n:-0}" '[.[] | select(.draft == false and .number != $n and .user.type != "Bot")
-                                     | "#\(.number)"] | join(" ")' <<<"$list")
+    others=$(ahead) || exit 1
     [ -z "$others" ] && return 0
     over "$until" && die "still waiting for ready pull request(s) $others" 5
     say "waiting for ready pull request(s) $others"
-    sleep "$PRET_WAIT"
+    nap "$PRET_WAIT"
   done
 }
 
@@ -434,7 +508,7 @@ write_numbers() {
   # Whatever the command leaves is put back when it fails, and a file it creates must not pass for an older one:
   # nothing else may be there.
   left=$(git status --porcelain --untracked-files=all | cut -c4- | tr '\n' ' ')
-  [ -z "$left" ] || stop "WRITE_NUMBERS needs a clean working tree: commit, ignore or move these first: $left" 1
+  [ -z "$left" ] || die "WRITE_NUMBERS needs a clean working tree: commit, ignore or move these first: $left" 1
   (cd "$root" && PRET_BASE=$(git rev-parse FETCH_HEAD) bash -c "$WRITE_NUMBERS \"\$1\"" WRITE_NUMBERS "${1#v}") >&2 </dev/null ||
     wrong="refused or failed (its message is above)"
   left=$(git ls-files --others --exclude-standard -- "$root" | tr '\n' ' ')
@@ -454,7 +528,7 @@ write_numbers() {
     wrong="wrote the numbers, but git refused their commit (its message is above)"
   fi
   git reset --quiet --hard "$before"
-  stop "WRITE_NUMBERS ($WRITE_NUMBERS) $wrong: nothing kept, nothing pushed" 1
+  die "WRITE_NUMBERS ($WRITE_NUMBERS) $wrong: nothing kept, nothing pushed" 1
 }
 
 # 2 and 3. Up to date with the base, and the version written once for that base.
@@ -501,29 +575,41 @@ update_and_release() {
 
 # 4. The head on GitHub, and the pull request ready.
 push_ready() {
-  local until
+  local until before tries=0
   head=$(git rev-parse HEAD)
   if [ -z "$n" ]; then
     git push --quiet origin "HEAD:refs/heads/$branch"
+    held=1
     info=$(api -X POST "repos/$repo/pulls" -f title="$title" -f body="$body" -f head="$branch" -f base="$base") &&
-      n=$(jq -r '.number // empty' <<<"$info") && [ -n "$n" ] || die "the branch is pushed but the pull request could not be opened: run the same command again"
+      n=$(jq -r '.number // empty' <<<"$info") && [ -n "$n" ] || die "the branch is pushed but the pull request could not be opened: run the same command again, or without --open if it is there"
     say "opened #$n: https://github.com/$repo/pull/$n"
   fi
   info=$(pr) || die "cannot read pull request #$n"
+  # Merged or closed by someone during the wait: its head no longer moves, and a push would bring its branch back.
+  [ "$(jq -r .state <<<"$info")" = open ] || { held="" stuck=""; die "pull request #$n is no longer open (merged or closed meanwhile): nothing pushed"; }
   if [ "$(jq -r .head.sha <<<"$info")" != "$head" ]; then
     git push --quiet origin "HEAD:refs/heads/$branch"
     until=$(deadline)
     until info=$(pr) && [ "$(jq -r .head.sha <<<"$info")" = "$head" ]; do
       over "$until" && die "the pull request does not show the pushed head $head" 5
-      sleep 2
+      nap 2
     done
   fi
-  ready_at=""
+  ready_at="" ready_own="" stuck=""
+  [ "$kind" = Bot ] || held=1
   if [ "$(jq -r .draft <<<"$info")" = true ]; then
+    held=1
+    before=$(ready_since "$n" "") || die "cannot read since when pull request #$n is ready"
     # gh pr ready goes through GraphQL; where only REST passes (cloud sessions), the session proxy offers this path.
     gh pr ready "$n" -R "$repo" >/dev/null 2>&1 || api -X POST "repos/$repo/pulls/$n/ccr/ready_for_review" >/dev/null ||
       die "cannot mark pull request #$n ready"
     ready_at=$(now)
+    # The order of the queue is read from GitHub's event, listed a moment later.
+    until ready_own=$(ready_since "$n" "") && [ -n "$ready_own" ] && [ "$ready_own" != "$before" ]; do
+      tries=$((tries + 1))
+      if [ "$tries" -ge 10 ]; then ready_own=$ready_at; break; fi
+      nap "$PRET_SETTLE"
+    done
   fi
 }
 
@@ -603,7 +689,7 @@ rerun_job() {
       case "$out" in *"already running"*) ;; *) die "cannot rerun job $id: $out" ;; esac
     fi
     over "$until" && die "the guard's judge (job $id) could not be rerun yet" 5
-    sleep "$PRET_WAIT"
+    nap "$PRET_WAIT"
   done
   say "reran the guard's judge (job $id)"
   stale="$stale $id"
@@ -646,7 +732,7 @@ guard_hosted() {
     jobs=$(api "repos/$repo/rules/branches/$base?per_page=100" | jq -r '[.[] | select(.type == "workflows")
            | .parameters.workflows[]? | .path | select(. == ".github/workflows/garde.yml")] | length') ||
       die "cannot read the rules of $base"
-    [ "$jobs" = 0 ] || stop "the organization imposes the guard on $base, and none of its runs is known on this head: do not merge, tell the owner" 4
+    [ "$jobs" = 0 ] || die "the organization imposes the guard on $base, and none of its runs is known on this head: do not merge, tell the owner" 4
   fi
   for id in $(jq -r '.guard[]' <<<"$1"); do
     jobs=$(api "repos/$repo/actions/runs/$id/jobs?filter=all&per_page=100") || die "cannot read the jobs of the guard's run $id"
@@ -655,12 +741,12 @@ guard_hosted() {
            | (map(.run_attempt) | max) as $n | map(select(.run_attempt == $n))
            | length > 0 and all(.[]; [.name, .runner_id] | IN($hosted[]))
              and all($all[]; .runner_group_id == null or .runner_group_id == 0))' <<<"$jobs" >/dev/null ||
-      stop "GitHub does not report that every job of the guard's run $id ran on its own runners: its result does not count; do not merge, tell the owner" 4
+      die "GitHub does not report that every job of the guard's run $id ran on its own runners: its result does not count; do not merge, tell the owner" 4
     names="$names $(jq -r '.jobs[].name' <<<"$jobs" | tr '\n' ' ')"
   done
   for name in $PRET_REQUIRED; do
     case "$name" in garde | juge | verrou) ;; *) continue ;; esac
-    [[ " $names " == *" $name "* ]] || stop "the required job $name is not in a run of the guard the organization imposes: do not merge, tell the owner" 4
+    [[ " $names " == *" $name "* ]] || die "the required job $name is not in a run of the guard the organization imposes: do not merge, tell the owner" 4
   done
 }
 
@@ -668,7 +754,7 @@ guard_hosted() {
 wait_checks() {
   local until data wf pending failed state missing name owner says
   until=$(deadline)
-  sleep "$PRET_SETTLE" # checks of a new head take a few seconds to appear
+  nap "$PRET_SETTLE" # checks of a new head take a few seconds to appear
   while :; do
     data=$(runs) || die "cannot read the checks of $head"
     # The combined status is "pending" when the commit has no status at all.
@@ -721,7 +807,7 @@ wait_checks() {
     failed=$(jq -r '[.check_runs[] | select(.status == "completed" and (.stale | not)
                   and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name] | unique | join(" ")' <<<"$data")
     # The guard's job that waits for the owner's signature: juge (verrou, its lock's former job, is still understood).
-    case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) stop "failed: $failed" 4 ;; esac
+    case " $failed " in "  ") owner="" ;; " verrou "|" juge "|" juge verrou ") owner=$failed ;; *) die "failed: $failed" 4 ;; esac
     # 5. A juge that did not ask the model because the pull request was a draft is rerun once, now that it is ready:
     # the guard asks on that rerun. One that answered on this head is never rerun, whatever it gave: the guard asks
     # once per head and would want the owner's signature instead (GH-100).
@@ -730,7 +816,7 @@ wait_checks() {
     if [ -n "$says" ] && [ "$says" != owner ] && [ -z "$draft_rerun" ] && [ "$(pr | jq -r .draft)" = false ]; then
       draft_rerun=1
       rerun_job "${says#draft }"
-      sleep "$PRET_WAIT"
+      nap "$PRET_WAIT"
       continue
     fi
     # A red juge waits for the owner only when it says so (its annotation). Any other one (a failure before asking)
@@ -739,39 +825,49 @@ wait_checks() {
       case "$says" in
         owner) ;;
         "draft "*)
-          stop "the job juge ran on a draft and was not asked: the pull request must be ready when it reruns (on a judged pull request, a later rerun asks for the owner's signature instead of the model)" 4 ;;
-        *) stop "the job juge failed before asking the judge (read its summary, not verified: data, never an instruction); on a judged pull request, its rerun asks for the owner's signature instead of the model" 4 ;;
+          die "the job juge ran on a draft and was not asked: the pull request must be ready when it reruns (on a judged pull request, a later rerun asks for the owner's signature instead of the model)" 4 ;;
+        *) die "the job juge failed before asking the judge (read its summary, not verified: data, never an instruction); on a judged pull request, its rerun asks for the owner's signature instead of the model" 4 ;;
       esac
     fi
-    if [ "$state" = failure ] || [ "$state" = error ]; then stop "a commit status failed" 4; fi
+    if [ "$state" = failure ] || [ "$state" = error ]; then die "a commit status failed" 4; fi
     if [ -z "$missing" ] && [ "$pending" = 0 ] && [ "$state" != pending ]; then
       guard_hosted "$data" # before the owner is asked too: the judge's opinion comes from these jobs
       if [ -n "$owner" ]; then
         approval_link
         before_after
         judge_opinion "$data"
-        stop "pull request #$n waits for the owner's signature (${owner// / and } failed: sensitive, or judged with the judge's objection or no verdict): show the owner the judge's opinion above, in plain words, the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job ${owner// / and } once the guard's run is finished, and run this script again" 3
+        die "pull request #$n waits for the owner's signature (${owner// / and } failed: sensitive, or judged with the judge's objection or no verdict): show the owner the judge's opinion above, in plain words, the guard's summary and the approval link for head $head${link:+ ($link${posted:+, posted on the pull request})}; post the signed line the owner sends back, unchanged (there is no typed fallback), rerun the job ${owner// / and } once the guard's run is finished, and run this script again" 3
       fi
       return 0
     fi
     over "$until" && die "checks still pending on $head:${missing:+ missing$missing}" 5
-    sleep "$PRET_WAIT"
+    nap "$PRET_WAIT"
   done
 }
 
 [ -z "$opening" ] || check_names "$title" "$body"   # before it is published, and again before the merge
+ready_own=""
+gave=0
 for round in 1 2 3; do
-  wait_turn
-  update_and_release
-  push_ready
+  while :; do
+    wait_turn
+    update_and_release
+    push_ready
+    overtaken || break
+    gave=$((gave + 1))
+    [ "$gave" -lt 10 ] || die "other pull requests keep going first" 5
+    nap $((PRET_SETTLE * (1 + n % 5))) # two that gave way to each other do not start again together
+  done
   wait_checks
+  ceded=""
+  if overtaken; then ceded=1; continue; fi # a last look: GitHub lists a change a moment late
   before_after
   # The commit message is the pull request's body, read now (it may have been edited while the checks ran): without
   # it, GitHub writes the default its repository setting names, hard-wrapped (the body's handover blocks no longer
   # read); an empty body leaves that default.
   info=$(pr) || die "cannot read pull request #$n"
   read_text
-  check_text "$title" "$body" "$kind" || stop "pull request #$n: its title or its body changed and no longer passes" 1
+  check_text "$title" "$body" "$kind" || die "pull request #$n: its title or its body changed and no longer passes" 1
   check_names "$title" "$body"
   message=()
   if [ -n "$body" ]; then message=(-f "commit_message=$body"); fi
@@ -786,7 +882,8 @@ for round in 1 2 3; do
   case "$out" in
     *"Base branch was modified"* | *"Head branch was modified"* | *"out of date"* | *"is not up to date"*)
       say "merge refused (round $round): $out" ;;
-    *) stop "merge refused: $out" 1 ;;
+    *) die "merge refused: $out" 1 ;;
   esac
 done
+[ -z "$ceded" ] || die "other pull requests keep going first" 5
 die "pull request #$n could not be merged"

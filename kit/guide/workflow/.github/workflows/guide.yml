@@ -1,0 +1,15 @@
+# The site of this repository's guide, at its own address: https://<owner>.github.io/<repository name>/ . The guide/ folder is
+# the only source; the organization's shared workflow lays its pages out and publishes them, with nothing to set here.
+name: guide
+on:
+  push:
+    branches: [main]
+    paths: ["**/guide/**", "guide/**", "**.png", "**.jpg", "**.jpeg", "**.gif", "**.webp", "**.avif", "**.svg", README.md, CHANGELOG.md, .github/workflows/guide.yml]
+permissions: {}
+jobs:
+  site:
+    uses: bowler-hats/.github/.github/workflows/guide-site.yml@<commit of bowler-hats/.github> # <its version tag>
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

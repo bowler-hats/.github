@@ -1,0 +1,4 @@
+why: "The list removed only shows more findings."
+base: {".trivyignore": "CVE-2026-0001\n"}
+head: {".trivyignore": null}
+expect: {"level": "ordinary", "blocks": []}

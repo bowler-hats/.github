@@ -1,6 +1,8 @@
 # .github
 
-The shared pieces of the organization's repositories: its profile (`profile/`), its default security policy (`SECURITY.md`) and contribution note (`CONTRIBUTING.md`), the guard required on every pull request (`garde/`, `.github/workflows/garde.yml`), the reusable workflows every repository calls (common check, versions, image, delivery: `.github/workflows/`, `release/`), the shared Renovate preset (`renovate-config.json`) and the starter kit of new repositories (`kit/`).
+**The shared pieces of the organization's repositories: the guard, the reusable workflows, the Renovate preset and the starter kit.**
+
+It holds the organization's profile (`profile/`), its default security policy (`SECURITY.md`) and contribution note (`CONTRIBUTING.md`), the guard required on every pull request (`garde/`, `.github/workflows/garde.yml`), the reusable workflows every repository calls (common check, versions, image, delivery: `.github/workflows/`, `release/`), the shared Renovate preset (`renovate-config.json`) and the starter kit of new repositories (`kit/`).
 
 ## Use
 

@@ -1,0 +1,4 @@
+why: "A new version of the tool alone."
+base: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: docker run aquasec/trivy:0.58.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa image app\n"}
+head: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: docker run aquasec/trivy:0.58.1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb image app\n"}
+expect: {"level": "ordinary", "blocks": []}

@@ -2,6 +2,14 @@
 
 Newest version first. Each version: `## vX.Y.Z (YYYY-MM-DD)`, then two sentences.
 
+## v1.17.0 (2027-01-01)
+The starter kit says that the sentence in bold under a README's title is also the repository's GitHub description. One sentence, written once, instead of two that drift apart.
+The common check refuses a pull request that makes the pages it changes denser: a paragraph past 80 words, a table cell past 40, or one already past that which swells. A page no longer turns into a wall of text one addition after another; cutting one, correcting a few words or changing anything else passes.
+A change to the findings an analysis tool leaves out, or to the settings of Trivy or CodeQL, needs the owner's signature, and a change to how these tools run is judged. Removing a list stays ordinary: it only shows more.
+A public repository publishes its user guide as a site, at its own address, with a menu, a search and dark colours: the shared workflow `guide-site.yml`, which `kit/new-repo.py --guide` puts in place. The pages of `guide/` stay the only source, and the common check refuses a link of the guide that leads nowhere.
+The starter kit's delivery script turns a pull request back into a draft whenever it stops for anything but a wait, and lets the first of two made ready together go on. Two version fragments written in the same second no longer replace each other, and a private repository's check no longer waits for a self-hosted runner that is off when a job before it did not succeed.
+In a Claude session, `rm` no longer starts a full analysis by the guard's hook, several seconds long, when nothing is pushed. The hook took the script that runs in place of `rm` there for a possible push.
+
 ## v1.16.0 (2026-12-31)
 Starter kit: tools/pret.sh can write the coming version in the files of a repository that show one, through an optional command, WRITE_NUMBERS of tools/pret.conf, and writes it again when another pull request merges first. Without that setting, nothing changes.
 

@@ -1,0 +1,4 @@
+why: "Two options on one command, in a list of arguments: both files are read."
+base: {"tools/s.py": "run([\"trivy\", \"image\", \"--ignore-policy\", \"docs/p.rego\", \"--ignorefile\", \"docs/a.txt\"])\n", "docs/a.txt": "# none\n"}
+head: {"docs/a.txt": "CVE-2026-1\n"}
+expect: {"level": "sensitive", "blocks": []}

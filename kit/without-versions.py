@@ -48,6 +48,8 @@ def check(text):
     if "needs.version.result" in text:  # the private form names each result
         text = one(r" \$\{\{ needs\.version\.result \}\}", "", text, "check.yml: the result of `version`")
         text = one(r'"success success success"', '"success success"', text, "check.yml: the results expected")
+    if "needs.version.result" in text:  # ... and the machine of its final job
+        text = one(r"needs\.version\.result != 'success' \|\| ", "", text, "check.yml: the machine of `check`")
     if "version" in re.sub(r"<its version tag>", "", text):
         raise Refused("check.yml still speaks of the version")
     return text

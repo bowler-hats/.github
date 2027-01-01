@@ -1,11 +1,14 @@
 # Check of this repository. Its `check` job, the one the organization's rulesets require, passes only when every job it
-# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor), and
+# needs passed: `common`, the organization's common check (gitleaks on the whole history, actionlint, zizmor, pages that
+# stay readable, links of the guide), and
 # `version`, the version the pull request carries, computed by changie (tools/pret.sh writes it), both called at a pinned
 # commit that Renovate advances; and `tests`, this repository's own checks. `check` always runs (`always()`) and
 # fails when a job it needs failed, was skipped or was cancelled: a skipped required check would count as passed.
 # Read-only token; one secret, passed to the runner choice alone. Private repository: the jobs run on the organization's
 # self-hosted runner, and on GitHub's when it is offline. When the choice itself cannot start, they go to the
-# self-hosted runner; `check` thus names the jobs it requires, without the choice.
+# self-hosted runner; `check` thus names the jobs it requires, without the choice. When one of them did not
+# succeed, `check` can only fail, and goes to GitHub's runner whatever the choice: waiting for a self-hosted runner that
+# is off, in a run that a newer push cancels, it would hold the whole concurrency group, the newer run included.
 name: check
 on:
   pull_request:
@@ -51,7 +54,7 @@ jobs:
   check:
     needs: [runner, common, version, tests]
     if: ${{ always() }}
-    runs-on: ${{ fromJSON(needs.runner.result == 'success' && needs.runner.outputs.runner || '["self-hosted", "docker"]') }}
+    runs-on: ${{ fromJSON((needs.common.result != 'success' || needs.version.result != 'success' || needs.tests.result != 'success') && '"ubuntu-slim"' || needs.runner.result == 'success' && needs.runner.outputs.runner || '["self-hosted", "docker"]') }}
     timeout-minutes: 5
     permissions: {}
     steps:

@@ -1,0 +1,4 @@
+why: "A test that quotes a scan, changed elsewhere."
+base: {"tests/test_scan.py": "LINE = 'trivy image app'\nN = 1\n"}
+head: {"tests/test_scan.py": "LINE = 'trivy image app'\nN = 2\n"}
+expect: {"level": "ordinary", "blocks": []}

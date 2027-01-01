@@ -1,0 +1,4 @@
+why: "A command cut in several lines: the severity is on the second."
+base: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: |\n          trivy image \\\n            --severity HIGH,CRITICAL app\n"}
+head: {".github/workflows/scan.yml": "on: pull_request\npermissions: {}\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - run: |\n          trivy image \\\n            --severity CRITICAL app\n"}
+expect: {"level": "judged", "blocks": []}
