@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -35,10 +36,13 @@ def pull(n):
     p = dict(state["pulls"][str(n)])
     p.setdefault("state", "open")
     p["head"] = {"ref": p["branch"], "sha": head_of(p["branch"]) if p.get("live") else p.get("sha", "0" * 40)}
-    p["base"] = {"ref": "main"}
+    p["base"] = {"ref": "main", "repo": {"id": 4242}}
+    p["head"]["repo"] = {"id": 99 if p.get("fork") else 4242}
     login = p.get("author", "someone")
     p["user"] = {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}
     p.setdefault("title", "A change")
+    p.setdefault("draft", False)
+    p.setdefault("created_at", "2020-01-01T00:00:00Z")
     p["number"] = int(n)
     if "body_when_ready" in state and not p.get("draft"):  # edited while the checks ran
         p["body"] = state["body_when_ready"]
@@ -51,9 +55,19 @@ def out(obj):
 
 
 if args[:2] == ["pr", "ready"]:
-    if state.get("pr_ready_fails"):
+    if "--undo" in args and state.pop("stopped_on_undo", False):  # the session stops the script at that moment
+        save()
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(1)
+    if state.get("pr_ready_fails") or ("--undo" in args and state.get("draft_refused")):
         sys.exit(1)
     state["pulls"][args[2]]["draft"] = "--undo" in args
+    if "--undo" not in args:
+        state["pulls"][args[2]]["ready_at"] = now()
+        if state.get("event_late"):  # the event of this change is listed after a few reads
+            state["pulls"][args[2]]["event_after"] = state["event_late"]
+        for other in state.pop("ready_meanwhile", []):  # another session marks its own ready at the same time
+            state["pulls"][other]["draft"] = False
     save()
     sys.exit(0)
 
@@ -103,6 +117,8 @@ if method == "GET" and route.startswith("pulls?"):
     head = re.search(r"head=[^:&]+:([^&]+)", route)
     found = [pull(n) for n in state["pulls"]]
     found = [p for p in found if p["state"] == "open" and (not head or p["head"]["ref"] == head.group(1))]
+    if state.get("list_odd"):
+        out([{"draft": False, "number": "x", "user": None}, 3])
     out(found)
 if method == "POST" and route == "pulls":
     if state.get("create_fails") or not head_of(fields["head"]):
@@ -110,16 +126,34 @@ if method == "POST" and route == "pulls":
         sys.exit(1)
     state["pulls"]["8"] = {"branch": fields["head"], "live": True, "draft": False, "title": fields["title"], "body": fields["body"]}
     save()
+    if state.get("create_answer_lost"):
+        sys.stderr.write("HTTP 502: Bad Gateway\n")
+        sys.exit(1)
     out(pull(8))
 if method == "GET" and re.fullmatch(r"pulls/\d+", route):
     out(pull(route.split("/")[1]))
+if method == "GET" and re.fullmatch(r"issues/\d+/events\?per_page=100", route):
+    if state.get("events_fail"):
+        sys.stderr.write("HTTP 502: Bad Gateway\n")
+        sys.exit(1)
+    asked = state["pulls"][route.split("/")[1]]
+    at = asked.get("ready_at")
+    if at and asked.get("event_after"):
+        asked["event_after"] -= 1
+        save()
+        at = asked.get("earlier_ready_at")
+    out([{"event": "assigned", "created_at": now()}] + ([{"event": "ready_for_review", "created_at": at}] if at else []))
 if method == "GET" and re.fullmatch(r"pulls/\d+/files\?.*", route):
     out([{"filename": f} for f in state["files"].get(route.split("/")[1], [])])
 if method == "POST" and re.fullmatch(r"pulls/\d+/ccr/ready_for_review", route):
-    state["pulls"][route.split("/")[1]]["draft"] = False
+    state["pulls"][route.split("/")[1]].update(draft=False, ready_at=now())
     save()
     out({})
 if method == "POST" and re.fullmatch(r"pulls/\d+/ccr/convert_to_draft", route):
+    if state.get("draft_refused", 0) > 0:
+        state["draft_refused"] -= 1
+        save()
+        sys.exit(1)
     state["pulls"][route.split("/")[1]]["draft"] = True
     save()
     out({})

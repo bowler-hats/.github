@@ -26,4 +26,9 @@ if [ ! -x "$dir/changie" ]; then
   rm -rf "$tmp"
   trap - EXIT
 fi
+# changie names a fragment to the second: a second one of the same kind would silently replace the first.
+if [ "${1:-}" = new ]; then
+  unreleased=$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.changes/unreleased
+  while compgen -G "$unreleased/*-$(date +%Y%m%d-%H%M%S).yaml" >/dev/null; do sleep 0.2; done
+fi
 exec "$dir/changie" "$@"

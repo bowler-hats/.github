@@ -306,6 +306,182 @@ class Pret(unittest.TestCase):
         self.assertIn("still waiting for ready pull request(s) #8", r.stderr)
         self.assertNotIn("merged", self.after)
 
+    def test_of_two_made_ready_together_the_first_goes_on(self):
+        """GH-105: wait_turn saw nobody, and another session marked its own ready meanwhile."""
+        self.commit("dev/notes.md", "notes\n")
+        for since, number, merged in (("2000-01-01T00:00:00Z", "8", False), ("2999-01-01T00:00:00Z", "8", True),
+                                      ("2999-01-01T00:00:00Z", "6", True), ("2000-01-01T00:00:00Z", "6", False)):
+            with self.subTest(since=since, number=number):
+                self.state["pulls"] = {"7": dict(self.state["pulls"]["7"], draft=True),
+                                       number: {"branch": "other", "draft": True, "author": "someone", "ready_at": since}}
+                self.state["ready_meanwhile"] = [number]
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, 0 if merged else 5, r.stderr)
+                self.assertEqual("merged" in self.after, merged)
+                if not merged:
+                    self.assertIn("#%s became ready first: #7 goes back to draft" % number, r.stderr)
+                    self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_two_pull_requests_already_ready_never_wait_for_each_other(self):
+        """Ready in the same second: the lower number goes first."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["draft"] = False
+        for number, code in (("8", 0), ("6", 5)):
+            with self.subTest(number=number):
+                self.state["pulls"] = {"7": self.state["pulls"]["7"],
+                                       number: {"branch": "other", "draft": False, "author": "someone"}}
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertFalse(self.after["pulls"]["7"]["draft"])  # a wait leaves it as it is
+
+    def test_any_stop_but_a_wait_frees_the_queue(self):
+        """GH-105: GitHub not answering, a conflict or a refused text left the pull request ready."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["8"] = {"branch": "other", "draft": False, "author": "someone", "ready_at": "2999-01-01T00:00:00Z"}
+        self.state["pulls"]["7"]["draft"] = False
+        good = self.state["pulls"]["7"]["body"]
+        for name, change, code in (("unreadable order", {"events_fail": True}, 1), ("text", {"body": "Registre: x\n"}, 1),
+                                   ("conflict", {}, 1)):
+            with self.subTest(name=name):
+                self.state["events_fail"] = change.get("events_fail", False)
+                self.state["pulls"]["7"]["body"] = change.get("body", good)
+                if name == "conflict":
+                    git(self.work, "checkout", "-q", "main")
+                    self.commit("dev/notes.md", "theirs\n")
+                    git(self.work, "push", "-q", "origin", "main")
+                    git(self.work, "checkout", "-q", "feature")
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertTrue(self.after["pulls"]["7"]["draft"], r.stderr)
+                self.assertFalse(self.after["pulls"]["8"]["draft"])
+
+    def test_a_stop_before_the_queue_is_read_frees_it_too(self):
+        """Left ready by a wait, then run again with the base unreachable, a file not committed, or a list nobody can read."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["draft"] = False
+        for name in ("list", "dirty", "base"):
+            with self.subTest(name=name):
+                self.state["list_odd"] = name == "list"
+                self.write("README.md", "changed\n" if name == "dirty" else "readme\n")
+                if name == "base":
+                    git(self.work, "remote", "set-url", "origin", os.path.join(self.tmp, "nowhere"))
+                r = self.run_pret("7")
+                self.assertNotIn(r.returncode, (0, 5), r.stderr)
+                self.assertTrue(self.after["pulls"]["7"]["draft"], r.stderr)
+
+    def test_an_opening_whose_answer_is_lost_frees_the_queue(self):
+        self.commit("dev/notes.md", "notes\n")
+        body = os.path.join(self.tmp, "body.md")
+        with open(body, "w") as f:
+            f.write(self.state["pulls"].pop("7")["body"])
+        self.state["create_answer_lost"] = True
+        r = self.run_pret("--open", "A change", body)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertTrue(self.after["pulls"]["8"]["draft"], r.stderr)
+
+    def test_the_bots_wait_for_every_person_and_never_give_way(self):
+        """A bot's, ready for days, would otherwise go before a person's that became ready this morning."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"].update(draft=False, author="other[bot]")
+        self.state["pulls"]["8"] = {"branch": "other", "draft": False, "author": "someone", "ready_at": "2999-01-01T00:00:00Z"}
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertNotIn("merged", self.after)
+        self.state["pulls"]["7"]["draft"] = True
+        self.state["pulls"]["8"]["draft"] = True
+        self.state["ready_meanwhile"] = ["8"]
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_order_waits_for_the_event_of_this_change(self):
+        """Its earlier event, or none, would put it first although the other one was ready before."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["event_late"] = 3
+        for earlier in (None, "1999-01-01T00:00:00Z"):
+            with self.subTest(earlier=earlier):
+                self.state["pulls"] = {"7": dict(self.state["pulls"]["7"], draft=True, earlier_ready_at=earlier, ready_at=earlier),
+                                       "8": {"branch": "other", "draft": True, "author": "someone", "ready_at": "2021-01-01T00:00:00Z"}}
+                self.state["ready_meanwhile"] = ["8"]
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, 5, r.stderr)
+                self.assertNotIn("merged", self.after)
+
+    def test_a_late_event_of_another_one_does_not_send_this_one_back(self):
+        """Without its event, a pull request opened long ago and made ready this minute looks the older of the two."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["6"] = {"branch": "other", "draft": True, "author": "someone", "ready_at": "2999-01-01T00:00:00Z",
+                                    "event_after": 1}
+        self.state["ready_meanwhile"] = ["6"]
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("goes back to draft", r.stderr)
+
+    def test_a_bot_s_pull_request_found_ready_stays_ready(self):
+        """It holds no queue; one this run marked ready goes back to what it was."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        for draft in (False, True):
+            with self.subTest(draft=draft):
+                self.state["pulls"]["7"].update(draft=draft, author="other[bot]")
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertEqual(self.after["pulls"]["7"]["draft"], draft)
+
+    def test_a_fork_with_the_same_branch_name_is_never_touched(self):
+        self.state["pulls"]["8"] = {"branch": "feature", "draft": False, "author": "someone", "fork": True}
+        r = self.run_pret("8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("comes from a fork", r.stderr)
+        self.assertFalse(self.after["pulls"]["8"]["draft"])
+
+    def test_the_pull_request_of_another_branch_is_never_touched(self):
+        self.state["pulls"]["8"] = {"branch": "other", "draft": False, "author": "someone"}
+        r = self.run_pret("8")
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(self.after["pulls"]["8"]["draft"])
+
+    def test_an_interruption_frees_the_queue(self):
+        self.commit("dev/notes.md", "notes\n")
+        self.state["check_runs"][0].update(status="in_progress", conclusion=None)
+        path = os.path.join(self.tmp, "interrupted.json")
+        stopper = os.path.join(self.bin, "sleep")  # the wait between two polls: where a session stops the script
+        with open(stopper, "w") as f:
+            f.write('#!/bin/sh\n[ "$1" = 9 ] || exit 0\ncp "$FAKE_STATE" "%s"\nkill -TERM $PPID\n' % path)
+        os.chmod(stopper, 0o755)
+        r = self.run_pret("7", PRET_WAIT="9", PRET_TIMEOUT="30")
+        self.assertEqual(r.returncode, 143, r.stderr)
+        self.assertFalse(json.loads(read(path))["pulls"]["7"]["draft"])  # it was ready when it was stopped
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_a_way_back_to_draft_cut_short_is_tried_again(self):
+        """Interrupted or refused while it gives way to #6: the way out tries again, whatever the exit code."""
+        self.commit("dev/notes.md", "notes\n")
+        for cause, code in (({"stopped_on_undo": True}, 143), ({"stopped_on_undo": False, "draft_refused": 1}, 5)):
+            with self.subTest(code=code):
+                self.state.update(cause)
+                self.state["pulls"] = {"7": dict(self.state["pulls"]["7"], draft=True),
+                                       "6": {"branch": "other", "draft": True, "author": "someone", "ready_at": "2021-01-01T00:00:00Z"}}
+                self.state["ready_meanwhile"] = ["6"]
+                r = self.run_pret("7")
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertIn("became ready first", r.stderr)
+                self.assertTrue(self.after["pulls"]["7"]["draft"])
+
+    def test_going_back_to_draft_keeps_the_signed_head(self):
+        """A signature belongs to a head: the run that follows a stop merges that very head."""
+        self.commit("src/app.txt", "two\n")
+        self.commit(".changes/unreleased/a.yaml", "kind: Fix\nbody: Two sentences.\n")
+        self.state["check_runs"][0]["conclusion"] = "failure"
+        self.assertEqual(self.run_pret("7").returncode, 4)
+        self.assertTrue(self.after["pulls"]["7"]["draft"])
+        signed = git(self.work, "rev-parse", "HEAD")
+        self.state = self.after
+        self.state["check_runs"][0]["conclusion"] = "success"
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), signed)
+        self.assertIn("merged", self.after)
+
     def test_ignores_pull_requests_of_bots(self):
         self.commit("dev/notes.md", "notes\n")
         self.state["pulls"]["8"] = {"branch": "renovate/x", "draft": False, "author": "renovate[bot]"}
