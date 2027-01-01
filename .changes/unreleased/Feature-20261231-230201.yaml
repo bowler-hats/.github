@@ -1,0 +1,3 @@
+kind: Feature
+body: 'A public repository publishes its user guide as a site, at its own address, with a menu, a search and dark colours: the shared workflow `guide-site.yml`, which `kit/new-repo.py --guide` puts in place. The pages of `guide/` stay the only source, and the common check refuses a link of the guide that leads nowhere.'
+time: 2026-12-31T23:02:01.0721155Z
