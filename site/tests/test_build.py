@@ -1,6 +1,7 @@
 """Tests of the site of a guide (site/build.py), against small repositories made here; the builds need ZENSICAL."""
 import base64
 import hashlib
+import html.parser
 import importlib.util
 import os
 import re
@@ -16,6 +17,29 @@ spec = importlib.util.spec_from_file_location("build", SCRIPT)
 site = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(site)
 ZENSICAL = os.environ.get("ZENSICAL")
+
+
+class Scripts(html.parser.HTMLParser):
+    """The scripts written in a page, as a browser reads them: any case, any attribute, data blocks left out."""
+    def __init__(self, text):
+        super().__init__()
+        self.found, self.inside = [], False
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.inside = tag == "script" and "src" not in attrs and attrs.get("type") != "application/json"
+        if self.inside:
+            self.found.append("")
+
+    def handle_endtag(self, tag):
+        self.inside = False
+
+    def handle_data(self, data):
+        if self.inside:
+            self.found[-1] += data
+
 
 HOME = """# Mode d'emploi
 
@@ -221,7 +245,9 @@ class Build(Case):
             told = re.search(r'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="([^"]*)">', text)
             self.assertIn("default-src 'self';", told[1])
             self.assertNotIn("http", told[1])
-            for script in re.findall(r"<script>(.*?)</script>", text, re.S):
+            scripts = Scripts(text).found
+            self.assertTrue(scripts)
+            for script in scripts:
                 self.assertIn(base64.b64encode(hashlib.sha256(script.encode()).digest()).decode(), told[1])
 
     def test_an_english_guide(self):
