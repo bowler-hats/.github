@@ -1,3 +1,0 @@
-kind: Fix
-body: The starter kit's delivery script turns a pull request back into a draft whenever it stops for anything but a wait, and lets the first of two made ready together go on. Two version fragments written in the same second no longer replace each other, and a private repository's check no longer waits for a self-hosted runner that is off when a job before it did not succeed.
-time: 2027-01-01T00:07:50.576310881Z
