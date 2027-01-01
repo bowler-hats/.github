@@ -562,6 +562,26 @@ class Push(Hook):
             with self.subTest(command=command):
                 self.assertIsNone(self.call([], command))
 
+    def test_rm_through_a_script_that_stands_in_for_it(self):
+        # GH-185: in a Claude session `rm` is a shell script found on PATH. Its `case` patterns name shells, which read
+        # as shells waiting for commands: every `rm` started a full analysis.
+        change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
+        write(self.tmp, {"bin/rm": '#!/bin/sh\ncase "$1" in\n  /bin/sh|/bin/bash) exit 1;;\nesac\nexec /bin/rm "$@"\n'})
+        write(self.repo, {"rm": "#!/bin/sh\ngit push origin work\n", "d.sh": "#!/bin/sh\ngit push origin work\n"})
+        for f in (os.path.join(self.tmp, "bin/rm"), os.path.join(self.repo, "rm"), os.path.join(self.repo, "d.sh")):
+            os.chmod(f, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"]}):
+            for command in ("rm x.txt", "rm -rf a b && echo done", "sudo rm x", "ls | xargs rm"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.call([], command, cwd=self.repo))
+            for command in ("./rm x.txt", "rm x; git push", "rm x && ./d.sh", 'rm "$(./d.sh)"', "rm `./d.sh`",
+                            "rm() { ./d.sh; }; rm x", "rm -v d.sh | sh", "rm <(./d.sh)", "sh rm", "rm x | ./d.sh",
+                            "parallel rm {} \\; git push ::: a"):
+                with self.subTest(command=command):
+                    self.assertIn("G7", self.call([], command, cwd=self.repo) or "")
+            self.assertIn("changes the remotes or git's configuration",
+                          self.call([], "rm .git/config; git push", cwd=self.repo) or "")
+
     def test_option_push_alone_is_not_a_push(self):
         # The handover script reads the push URL through a git named by a variable, after a `cd` to a computed folder.
         change(self.repo, {"renovate.json": '{"extends": ["config:recommended"]}\n'})
