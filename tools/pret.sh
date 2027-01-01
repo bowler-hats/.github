@@ -157,7 +157,7 @@ to_draft() {
   held=1 stuck=1 # until GitHub says yes: a stop in between, or a refusal, is tried again on the way out
   if gh pr ready "$n" -R "$repo" --undo >/dev/null 2>&1 ||
     api -X POST "repos/$repo/pulls/$n/ccr/convert_to_draft" >/dev/null 2>&1; then held="" stuck=""; return 0; fi
-  say "could not turn pull request #$n back into a draft: do it by hand, unless it is merged"
+  say "could not turn pull request #$n back into a draft: do it by hand, unless it is merged or closed"
 }
 on_exit() {
   local code=$?
@@ -585,6 +585,8 @@ push_ready() {
     say "opened #$n: https://github.com/$repo/pull/$n"
   fi
   info=$(pr) || die "cannot read pull request #$n"
+  # Merged or closed by someone during the wait: its head no longer moves, and a push would bring its branch back.
+  [ "$(jq -r .state <<<"$info")" = open ] || { held="" stuck=""; die "pull request #$n is no longer open (merged or closed meanwhile): nothing pushed"; }
   if [ "$(jq -r .head.sha <<<"$info")" != "$head" ]; then
     git push --quiet origin "HEAD:refs/heads/$branch"
     until=$(deadline)

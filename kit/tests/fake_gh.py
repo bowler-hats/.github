@@ -119,6 +119,9 @@ if method == "GET" and route.startswith("pulls?"):
     found = [p for p in found if p["state"] == "open" and (not head or p["head"]["ref"] == head.group(1))]
     if state.get("list_odd"):
         out([{"draft": False, "number": "x", "user": None}, 3])
+    for n in state.pop("closed_meanwhile", []):  # someone merges or closes it right after this answer
+        state["pulls"][n]["state"] = "closed"
+        save()
     out(found)
 if method == "POST" and route == "pulls":
     if state.get("create_fails") or not head_of(fields["head"]):

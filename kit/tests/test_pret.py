@@ -467,6 +467,17 @@ class Pret(unittest.TestCase):
                 self.assertIn("became ready first", r.stderr)
                 self.assertTrue(self.after["pulls"]["7"]["draft"])
 
+    def test_closed_by_someone_during_the_wait_nothing_is_pushed(self):
+        """Its head no longer moves: the run pushed its branch again, then waited for that head until the deadline."""
+        self.commit("dev/notes.md", "notes\n")
+        self.state["pulls"]["7"]["draft"] = False
+        self.state["closed_meanwhile"] = ["7"]
+        r = self.run_pret("7")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("no longer open", r.stderr)
+        self.assertEqual(git(self.work, "ls-remote", self.origin, "refs/heads/feature"), "")
+        self.assertFalse(self.after["pulls"]["7"]["draft"])  # nothing left to free
+
     def test_going_back_to_draft_keeps_the_signed_head(self):
         """A signature belongs to a head: the run that follows a stop merges that very head."""
         self.commit("src/app.txt", "two\n")
